@@ -3627,6 +3627,7 @@ void BrowserApp::rebuild_three_dots_menu() {
 
     cat("Settings and help");
     add(menu_entry("All settings", key("settings"), "sliders"), false, [this]() { open_settings("general"); });
+    add(menu_entry("Set up Prowseir", "", "sliders"), false, [this]() { open_tab("horeyeus://onboarding/", true); });
     add(menu_entry("View or edit config"), false, [this]() { open_settings("advanced"); });
     add(menu_entry("Extensions (.pext)"), false, [this]() { open_settings("extensions"); });
     add(menu_entry("Check for updates", "", "rotate-cw"), false, [this]() { check_for_updates_now(); });
