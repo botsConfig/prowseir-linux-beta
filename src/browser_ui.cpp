@@ -1245,7 +1245,7 @@ struct PermPending {
     WebKitWebView* view = nullptr;
     std::string host;
     std::vector<std::string> kinds;       // site_prefs kinds to remember
-    std::string what;                     // "your camera"
+    std::string what;                     // "use your camera" (verb phrase after "wants to")
     bool can_remember = false;
 };
 std::deque<PermPending> g_perm_queue;
@@ -1267,7 +1267,7 @@ void perm_show_front() {
     if (!g_perm_bar) return;
     if (g_perm_queue.empty()) { gtk_widget_hide(g_perm_bar); return; }
     const PermPending& p = g_perm_queue.front();
-    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_perm_lbl), (p.host + " wants to use " + p.what).c_str());
+    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_perm_lbl), (p.host + " wants to " + p.what).c_str());  // [fix5] 2: `what` is a verb phrase
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(g_perm_remember), 0);
     gtk_widget_set_no_show_all(g_perm_bar, 0);
     gtk_widget_show_all(g_perm_bar);
@@ -5538,10 +5538,10 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
             const bool audio = for_audio && for_audio(request), video = for_video && for_video(request);
             if (video) kinds.push_back("camera");
             if (audio) kinds.push_back("microphone");
-            what = audio && video ? "your camera and microphone" : video ? "your camera" : "your microphone";
+            what = audio && video ? "use your camera and microphone" : video ? "use your camera" : "use your microphone";
         } else if (t_geo && is_a(request, t_geo)) {
             kinds = {"location"};
-            what = "your location";
+            what = "use your location";
         } else if (t_notif && is_a(request, t_notif)) {
             kinds = {"notifications"};
             what = "show notifications";
