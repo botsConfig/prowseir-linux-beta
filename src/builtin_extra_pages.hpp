@@ -1087,6 +1087,24 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
     return out.str();
 }
 
+// "bookmarks, history and passwords" for the kinds that are set; "" when none is.
+inline std::string import_what_text(bool bookmarks, bool history, bool passwords) {
+    std::vector<std::string> k;
+    if (bookmarks) k.push_back("bookmarks");
+    if (history) k.push_back("history");
+    if (passwords) k.push_back("passwords");
+    std::string r;
+    for (size_t i = 0; i < k.size(); ++i) r += (i == 0 ? "" : (i + 1 == k.size() ? " and " : ", ")) + k[i];
+    return r;
+}
+
+// The browsers data_import::detect_profiles() looks for (the names it puts in SourceProfile::browser).
+inline const std::vector<std::string>& import_known_browsers() {
+    static const std::vector<std::string> k = {"Google Chrome", "Chromium", "Brave", "Microsoft Edge", "Vivaldi", "Opera",
+                                               "Firefox", "LibreWolf", "Floorp", "Zen"};
+    return k;
+}
+
 // ==================== IMPORT PAGE ====================
 // horeyeus://import — import bookmarks, history and saved passwords from other installed browsers.
 // Profile detection happens in native code; the list is passed in. All actions go through the privileged
@@ -1115,7 +1133,14 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
         << "if(document.getElementById('w-hist').checked)f+='h';"
         << "const pw=document.getElementById('w-pass');if(pw&&pw.checked)f+='p';"
         << "if(!f){alert('Choose at least one kind of data to import.');return;}"
-        << "post('import_run:'+r.value+'&'+f);}";
+        << "post('import_run:'+r.value+'&'+f);}"
+        << "function updImportBtn(){const b=document.getElementById('import-btn');if(!b)return;const r=document.querySelector('input[name=src]:checked');"
+        << "const has=r?(r.dataset.has||''):'';const want=[];"
+        << "if(document.getElementById('w-bm').checked&&has.includes('b'))want.push('bookmarks');"
+        << "if(document.getElementById('w-hist').checked&&has.includes('h'))want.push('history');"
+        << "const pw=document.getElementById('w-pass');if(pw&&pw.checked&&has.includes('p'))want.push('passwords');"
+        << "if(!want.length){b.textContent='Choose what to import';return;}"
+        << "const last=want.pop();b.textContent='Import '+(want.length?want.join(', ')+' and '+last:last)+(r&&r.dataset.browser?' from '+r.dataset.browser:'');}";
     // The CSV helpers (and the import_csv: message) exist only where a vault can store the passwords.
     if (vault_available)
         out << "function importCsv(){const t=document.getElementById('csv-box').value;"
@@ -1139,11 +1164,24 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
         << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('import-bookmarks-html')\">Import bookmarks from an HTML file&hellip;</button></div>"
         << "<p id=\"import-done\" role=\"status\" aria-live=\"polite\" hidden></p></section>";
     out << "<section class=\"card\"><h2>Browsers found on this computer</h2>";
+    // Browsers with no profile get a muted "Not installed" row, so every supported browser shows a state.
+    const auto not_installed_rows = [&]() {
+        std::string r;
+        for (const auto& name : import_known_browsers()) {
+            bool found = false;
+            for (const auto& p : profiles) found = found || p.browser == name;
+            if (!found)
+                r += "<div class=\"src\"><div class=\"meta\"><strong>" + extra_html_escape(name) +
+                     "</strong> <span class=\"muted\">&middot; Not installed</span></div></div>";
+        }
+        return r;
+    };
     if (profiles.empty()) {
         out << "<div class=\"empty\">" << art::img("empty/history", pal.is_light, 220, 132)
             << "<p class=\"empty-title\">No other browsers detected</p>"
             << "<p class=\"muted\">Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox, LibreWolf, Floorp and Zen "
-            << "are detected automatically. You can still import a passwords CSV below.</p></div>";
+            << "are detected automatically. You can still import a passwords CSV below.</p></div>"
+            << not_installed_rows();
     } else {
         out << "<form onsubmit=\"return false\">";
         for (size_t i = 0; i < profiles.size(); ++i) {
@@ -1152,18 +1190,24 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
             if (p.has_bookmarks) tags += "<span class=\"badge\">bookmarks</span> ";
             if (p.has_history) tags += "<span class=\"badge\">history</span> ";
             if (p.has_passwords) tags += "<span class=\"badge\">passwords</span> ";
-            out << "<label class=\"src\"><input type=\"radio\" name=\"src\" value=\"" << i << "\""
+            const std::string has = std::string(p.has_bookmarks ? "b" : "") + (p.has_history ? "h" : "") + (p.has_passwords ? "p" : "");
+            out << "<label class=\"src\"><input type=\"radio\" name=\"src\" value=\"" << i << "\" data-has=\"" << has
+                << "\" data-browser=\"" << extra_html_escape(p.browser) << "\" onchange=\"updImportBtn()\""
                 << (i == 0 ? " checked" : "") << "><div class=\"meta\"><strong>" << extra_html_escape(p.browser)
-                << "</strong> <span class=\"muted\">&middot; " << extra_html_escape(p.profile_label)
+                << "</strong> <span class=\"muted\">&middot; Found profile: " << extra_html_escape(p.profile_label)
                 << "</span><div>" << tags << "</div></div></label>";
         }
-        out << "<div class=\"what\"><label><input type=\"checkbox\" id=\"w-bm\" checked> Bookmarks</label>"
-            << "<label><input type=\"checkbox\" id=\"w-hist\" checked> History</label>";
+        out << not_installed_rows();
+        out << "<div class=\"what\"><label><input type=\"checkbox\" id=\"w-bm\" checked onchange=\"updImportBtn()\"> Bookmarks</label>"
+            << "<label><input type=\"checkbox\" id=\"w-hist\" checked onchange=\"updImportBtn()\"> History</label>";
         if (vault_available)
             out << "<label><input type=\"checkbox\" id=\"w-pass\"" << (vault_unlocked ? "" : " disabled")
-                << "> Passwords" << (vault_unlocked ? "" : " (unlock the vault first)") << "</label>";
-        out << "</div><button type=\"button\" class=\"btn btn-primary\" onclick=\"runImport()\">Import selected</button>"
-            << "</form>";
+                << " onchange=\"updImportBtn()\"> Passwords" << (vault_unlocked ? "" : " (unlock the vault first)") << "</label>";
+        const auto& p0 = profiles[0];
+        const std::string first_what = import_what_text(p0.has_bookmarks, p0.has_history, false);
+        out << "</div><button type=\"button\" id=\"import-btn\" class=\"btn btn-primary\" onclick=\"runImport()\">"
+            << extra_html_escape(first_what.empty() ? std::string("Choose what to import") : "Import " + first_what + " from " + p0.browser)
+            << "</button></form>";
     }
     out << "</section>";
 

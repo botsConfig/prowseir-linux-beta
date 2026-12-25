@@ -420,6 +420,43 @@ static int run_pkg3_tests() {
         }
     }
 
+    // ---- B56 import page says what was found and what the button brings in ----
+    {
+        hy::data_import::SourceProfile ff;
+        ff.family = hy::data_import::Family::Firefox;
+        ff.browser = "Firefox"; ff.profile_label = "abc.default-<x>"; ff.has_bookmarks = true; ff.has_history = true; ff.has_passwords = true;
+        hy::data_import::SourceProfile ch;
+        ch.browser = "Brave"; ch.profile_label = "Default"; ch.has_bookmarks = true;
+        const std::vector<hy::data_import::SourceProfile> found{ff, ch};
+        const std::string page = hy::build_import_page_html(found, cfg, true, true);
+        CHECK(has(page, "Found profile: abc.default-&lt;x&gt;") && !has(page, "abc.default-<x>"), "a found browser says Found profile with the escaped name");
+        CHECK(has(page, "<strong>Brave</strong> <span class=\"muted\">&middot; Found profile: Default</span>"), "second browser found");
+        CHECK(has(page, "<strong>Opera</strong> <span class=\"muted\">&middot; Not installed</span>") &&
+                  has(page, "<strong>Zen</strong> <span class=\"muted\">&middot; Not installed</span>") &&
+                  !has(page, "<strong>Firefox</strong> <span class=\"muted\">&middot; Not installed"),
+              "browsers without a profile say Not installed, found ones do not");
+        CHECK(has(page, "id=\"import-btn\" class=\"btn btn-primary\" onclick=\"runImport()\">Import bookmarks and history from Firefox</button>"),
+              "the button says what the first profile brings in");
+        CHECK(has(page, "data-has=\"bhp\" data-browser=\"Firefox\"") && has(page, "data-has=\"b\" data-browser=\"Brave\""), "each profile lists what it has");
+        CHECK(has(page, "function updImportBtn()") && has(page, "onchange=\"updImportBtn()\"") && has(page, "b.textContent='Import '+"), "the button text follows the choices");
+        const std::string none = hy::build_import_page_html({}, cfg, true, true);
+        CHECK(has(none, "<strong>Firefox</strong> <span class=\"muted\">&middot; Not installed</span>") && !has(none, "Found profile") && !has(none, "id=\"import-btn\" class"),
+              "nothing found: every browser is Not installed, no import button");
+        CHECK(hy::import_what_text(true, true, true) == "bookmarks, history and passwords" && hy::import_what_text(true, false, false) == "bookmarks" &&
+                  hy::import_what_text(false, true, true) == "history and passwords" && hy::import_what_text(false, false, false).empty(),
+              "import_what_text joins the kinds");
+        // every browser data_import can detect is in the known list
+        for (const char* n : {"Google Chrome", "Chromium", "Brave", "Microsoft Edge", "Vivaldi", "Opera", "Firefox", "LibreWolf", "Floorp", "Zen"}) {
+            bool in = false;
+            for (const auto& k : hy::import_known_browsers()) in = in || k == n;
+            CHECK(in, std::string("known browser ") + n);
+        }
+        hy::data_import::SourceProfile hostile = ch;
+        hostile.browser = "<img src=x onerror=1>\"";
+        const std::string hp = hy::build_import_page_html({hostile}, cfg, false, false);
+        CHECK(!has(hp, "<img src=x onerror=1>") && has(hp, "data-browser=\"&lt;img src=x onerror=1&gt;&quot;\""), "a hostile browser name is escaped in text and attribute");
+    }
+
     // ---- B46 slash focuses search ----
     {
         const std::vector<hy::VaultEntry> vault = {hy::VaultEntry{}};
