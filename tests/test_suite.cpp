@@ -42,6 +42,9 @@
 #include "../src/vault.hpp"
 #include "../src/data_import.hpp"
 #include "../src/web_suggest.hpp"
+#include "../src/tools_pages.hpp"
+#include "../src/content_scripts.hpp"
+#include "../src/notes_page.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -52,6 +55,7 @@
 #include <regex>
 #include <map>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -136,6 +140,27 @@ static fs::path use_throwaway_profile() {
     setenv("XDG_DATA_HOME", dir.string().c_str(), 1);
 #endif
     return dir;
+}
+
+// Page-message names that a built-in page really posts but that are NOT on the whitelist in src/page_messages.hpp. They are
+// listed here (instead of being added to the whitelist, which this test file does not own) so the scan stays green while the
+// gap is visible; each entry names the page that posts it. Remove an entry as soon as the name is whitelisted: the test below
+// also fails when an entry here is no longer a gap, so this list cannot go stale.
+static const std::pair<const char*, const char*> kPageMessageKnownGaps[] = {
+    // Reading list page (src/builtin_extra_pages.hpp:840-843). Handled in browser_ui.cpp (reading_ block, internal page only)
+    // and browser_ui_windows.cpp, but never added to page_messages.hpp.
+    {"reading_toggle:", "horeyeus://reading (builtin_extra_pages.hpp:840)"},
+    {"reading_remove:", "horeyeus://reading (builtin_extra_pages.hpp:841)"},
+    {"reading_open:", "horeyeus://reading (builtin_extra_pages.hpp:843)"},
+    // Bridge helper injected into internal pages (src/js_payloads.hpp:32); browser_ui.cpp handles it next to theme_import:.
+    {"theme_install:", "horeyeus bridge script window.horeyeusBridge.installTheme (js_payloads.hpp:32)"},
+    // Auto-fullscreen script injected into ordinary web pages, not a built-in page (src/js_payloads.hpp:213/240); it is
+    // accepted before the trusted-page check in browser_ui.cpp (media_fs:enter / media_fs:exit).
+    {"media_fs:", "auto-fullscreen content script (js_payloads.hpp:213, :240)"},
+};
+static bool horeyeus_test_known_gap(const std::string& name) {
+    for (const auto& g : kPageMessageKnownGaps) if (name == g.first) return true;
+    return false;
 }
 
 int main(int argc, char** argv) {
@@ -880,6 +905,105 @@ int main(int argc, char** argv) {
             }
         CHECK(seen > 60, "The page message scan finds the buttons (" + std::to_string(seen) + ")");
 
+        // ---- Second net: the pages above are only the ones this test happens to render. Render every other built-in page
+        // builder as well (tools pages, reading list, onboarding, sessions, cookies, ...), then scan the SOURCE of every file
+        // that holds page or content-script JavaScript, so a page nobody renders still cannot post an unlisted name.
+        horeyeus::ReadingList reading_rl;
+        reading_rl.init((dir / "reading").string());
+        reading_rl.add("https://example.com/a", "A", 1000);
+        horeyeus::PageInfoData pinfo;
+        std::vector<std::string> more_pages = {
+            horeyeus::build_reading_page_html(reading_rl, cfg, 1000),
+            horeyeus::build_onboarding_page_html(cfg), horeyeus::build_onboarding_page_html(cfg, nullptr),
+            horeyeus::build_unavailable_page_html(cfg, "Feature", "Why"),
+            horeyeus::build_load_error_page_html(cfg, "https://a.example/", "Error"),
+            horeyeus::build_http_fallback_page_html(cfg, "https://a.example/", "http://a.example/"),
+            horeyeus::build_history_page_dated_html({}, cfg, 1000, 0),
+            horeyeus::build_ai_page_html(cfg, true), horeyeus::build_notes_page_html(cfg),
+            horeyeus::source_view_html("https://a.example/", "<p>x</p>"), horeyeus::recently_closed_html("[]", 1000),
+            horeyeus::recently_closed_html("[{\"index\":1,\"url\":\"https://c.example/\",\"title\":\"C\",\"closed_at\":990}]", 1000),
+            horeyeus::page_info_html(pinfo, &cfg), horeyeus::site_settings_html("{}", &cfg),
+            horeyeus::site_settings_html("{\"a.example\":{\"reader\":\"1\"}}", &cfg), horeyeus::clear_data_html(&cfg),
+            horeyeus::shortcuts_help_html("[]", &cfg), horeyeus::sessions_html({}, &cfg), horeyeus::sessions_html({"work"}, &cfg),
+            horeyeus::cookies_html("[]", &cfg), horeyeus::privacy_report_html("{}", &cfg)};
+        size_t seen_more = 0;
+        std::set<std::string> unlisted;  // everything missing is reported together, not one name per run
+        for (const auto& pg : more_pages)
+            for (const auto& name : pmsg::posted_by(pg)) {
+                ++seen_more;
+                if (!horeyeus_test_known_gap(name) && !pmsg::find(name) && !horeyeus::ai::AiBridge::wants(name, "horeyeus://ai/"))
+                    unlisted.insert("rendered page posts '" + name + "'");
+            }
+        CHECK(seen_more > 25, "The extra page scan finds the buttons (" + std::to_string(seen_more) + ")");
+
+        // Source scan. Wider than posted_by(): post("x"), post(`x`), post( 'x' ), window.post / bridge.post, postNative, a name
+        // glued to the prefix (BRIDGE_PREFIX+'x:'+...), data-post / data-msg, and the concatenation 'x:'+JSON.stringify(...) /
+        // 'x:'+encodeURIComponent(...) even when it is first stored in a variable. C++ source writes the quotes either plain
+        // or escaped (\"), so both are accepted.
+        const fs::path srcdir = fs::path(__FILE__).parent_path().parent_path() / "src";
+        const char* const page_sources[] = {"builtin_pages.hpp", "builtin_extra_pages.hpp", "tools_pages.hpp", "notes_page.hpp",
+                                            "content_scripts.hpp", "community_pages.hpp", "js_payloads.hpp", "page_actions.hpp",
+                                            "ai_panel.hpp", "page_art.hpp", "page_finish.hpp", "home_layouts.hpp", "reskin_runtime.hpp"};
+        size_t src_seen = 0, src_files = 0;
+        for (const char* file : page_sources) {
+            std::ifstream sf(srcdir / file);
+            if (!sf) continue;  // built outside the checkout
+            ++src_files;
+            std::stringstream sbuf;
+            sbuf << sf.rdbuf();
+            const std::string code = sbuf.str();
+            auto is_name_char = [](char c) { return (c >= 'a' && c <= 'z') || c == '_' || c == '-'; };
+            auto take_name = [&](size_t p, bool must_follow_quote) -> std::string {
+                while (p < code.size() && (code[p] == ' ' || code[p] == '\\')) ++p;
+                if (p >= code.size()) return "";
+                if (must_follow_quote) {
+                    if (code[p] != '\'' && code[p] != '"' && code[p] != '`') return "";
+                    ++p;
+                }
+                std::string n;
+                while (p < code.size() && is_name_char(code[p])) n.push_back(code[p++]);
+                if (n.size() > 1 && p < code.size() && code[p] == ':') n.push_back(':');
+                return n.size() > 1 ? n : std::string();
+            };
+            std::vector<std::pair<std::string, std::string>> found;  // name, how it was found
+            auto scan_after = [&](const std::string& mark, bool must_follow_quote) {
+                for (size_t at = code.find(mark); at != std::string::npos; at = code.find(mark, at + 1)) {
+                    const std::string n = take_name(at + mark.size(), must_follow_quote);
+                    if (!n.empty()) found.emplace_back(n, mark);
+                }
+            };
+            scan_after("post(", true);          // post('x'), post("x"), window.post(...), horeyeusBridge.post(...), postNative(...)
+            scan_after("postNative(", true);
+            scan_after("BRIDGE_PREFIX+", true);  // postMessage(BRIDGE_PREFIX+'x:'+...)
+            scan_after("data-post=", true);
+            scan_after("data-msg=", true);
+            // 'x:'+JSON.stringify( ... ) / 'x:'+encodeURIComponent( ... ) anywhere in the source.
+            for (const char* tail : {"'+JSON.stringify(", "'+encodeURIComponent(", "\"+JSON.stringify(", "\"+encodeURIComponent("}) {
+                const std::string t = tail;
+                for (size_t at = code.find(t); at != std::string::npos; at = code.find(t, at + 1)) {
+                    size_t b = at;
+                    while (b > 0 && (is_name_char(code[b - 1]) || code[b - 1] == ':')) --b;
+                    std::string n = code.substr(b, at - b);
+                    if (n.size() > 1 && n.find(':') == n.size() - 1 && b > 0 && (code[b - 1] == '\'' || code[b - 1] == '"')) found.emplace_back(n, "concat");
+                }
+            }
+            for (const auto& [name, how] : found) {
+                ++src_seen;
+                if (!horeyeus_test_known_gap(name) && !pmsg::find(name) && !horeyeus::ai::AiBridge::wants(name, "horeyeus://ai/"))
+                    unlisted.insert(std::string(file) + " posts '" + name + "' (found by " + how + ")");
+            }
+        }
+        {
+            std::string all_unlisted;
+            for (const auto& u : unlisted) all_unlisted += "\n  " + u;
+            CHECK(unlisted.empty(), "A built-in page or content script posts a name that is not on the page_messages whitelist (add it to "
+                                    "page_messages.hpp or, if it truly is handled elsewhere, to kPageMessageKnownGaps):" + all_unlisted);
+        }
+        // A known gap must really be a gap: once a name is whitelisted, delete it from the list.
+        for (const auto& g : kPageMessageKnownGaps)
+            CHECK(!pmsg::find(g.first), std::string("kPageMessageKnownGaps lists '") + g.first + "' (" + g.second +
+                                            ") but it is on the whitelist now: remove it from the known gaps");
+        CHECK(src_files == 0 || src_seen > 100, "The page source scan finds the posts (" + std::to_string(src_seen) + ")");
         CHECK(pmsg::data_command("clear_cookies") == "rc" && pmsg::data_command("cfg_theme:x").empty(),
               "Delete-browsing-data buttons map to browser commands");
         const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
