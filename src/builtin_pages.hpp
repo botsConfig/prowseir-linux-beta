@@ -1991,6 +1991,9 @@ function gotoHash(){let h='';try{h=decodeURIComponent((location.hash||'').slice(
  if(el)(el.closest('.card')||el).scrollIntoView({block:'start'});
  if(head){head.style.outline='2px solid var(--accent)';head.style.outlineOffset='4px';setTimeout(()=>{head.style.outline='';head.style.outlineOffset='';},1600);}}
 window.addEventListener('hashchange',gotoHash);
+// A privacy change only reaches pages loaded from now on: say so and offer to reload the open tabs. The flag survives the page reload some switches cause.
+function reloadHint(on){const h=document.getElementById('reload-hint');if(h)h.hidden=!on;try{if(on)sessionStorage.setItem('hy_rh','1');else sessionStorage.removeItem('hy_rh');}catch(_){}}
+function reloadTabs(){post('reload_tabs');reloadHint(false);flashSaved();}
 function rsAsk(on){const c=document.getElementById('rs-confirm'),b=document.getElementById('rs-ask');if(c)c.hidden=!on;if(b)b.hidden=on;}
 function rsDo(){post('cfg_reset_defaults');setTimeout(()=>location.reload(),500);}
 function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
@@ -2016,6 +2019,8 @@ document.addEventListener('DOMContentLoaded',()=>{
   if(o&&Date.now()-o.t<5000&&document.getElementById('sec-'+o.s))setSection(o.s);}catch(_){}
  document.querySelectorAll('.navlink').forEach(b=>b.addEventListener('click',()=>setSection(b.dataset.sec)));
  gotoHash();
+ try{if(sessionStorage.getItem('hy_rh'))reloadHint(true);}catch(_){}
+ const ps=document.getElementById('sec-privacy');if(ps)ps.addEventListener('change',e=>{if(e.target&&e.target.closest&&e.target.closest('.row'))reloadHint(true);});
  const q=document.getElementById('s-q');if(q){q.addEventListener('input',()=>filterSettings(q.value));q.addEventListener('keydown',e=>{if(e.key==='Escape'){q.value='';filterSettings('');}});}
  // "/" jumps to the settings search, unless a field is being typed in.
  document.addEventListener('keydown',e=>{if(e.key!=='/'||e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented)return;
@@ -2190,6 +2195,9 @@ document.addEventListener('DOMContentLoaded',()=>{
 
     // ==================== PRIVACY AND SECURITY ====================
     out << sec_open("privacy", "Privacy and security")
+        << "<p class=\"muted\" id=\"reload-hint\" role=\"status\" aria-live=\"polite\" hidden>Applies to pages you load from now on. "
+           "<button type=\"button\" class=\"btn btn-sm\" onclick=\"reloadTabs()\">Reload open tabs</button> "
+           "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"reloadHint(false)\">Dismiss</button></p>"
         << "<div class=\"card\">" << card_title("blocked", "Tracking protection") << ""
         << settings_row("Strict third-party tracker blocking", "Blocks cookies that other sites set while you browse, every time Prowseir starts. Some embedded logins, comments and payment boxes may stop working (off by default).",
                         "tracker blocking strict itp cookies shield third party",

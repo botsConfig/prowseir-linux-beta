@@ -743,6 +743,16 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "Free memory from tabs you haven't used") && pkg2_has(html, "<option value=\"30\" selected>After 30 minutes</option>"), "B78: the select shows the saved time");
     }
 
+    // ---- B79: reload hint after privacy changes ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "privacy", &pm);
+        CHECK(pkg2_has(html, "id=\"reload-hint\"") && pkg2_has(html, "Applies to pages you load from now on.") && pkg2_has(html, "onclick=\"reloadTabs()\">Reload open tabs</button>") &&
+                  pkg2_has(html, "aria-live=\"polite\" hidden>Applies to"),
+              "B79: the note and the Reload open tabs button are in the Privacy section, hidden until a change");
+        CHECK(pkg2_has(html, "function reloadTabs(){post('reload_tabs')") && pkg2_has(html, "ps.addEventListener('change'") && pkg2_has(html, "sessionStorage.getItem('hy_rh')"),
+              "B79: a change in Privacy shows it, and it survives the page reload");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
