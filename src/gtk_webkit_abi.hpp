@@ -243,6 +243,7 @@ void gtk_window_fullscreen(GtkWindow* window);
 void gtk_window_unfullscreen(GtkWindow* window);
 void gtk_window_present(GtkWindow* window);
 gboolean gtk_window_is_active(GtkWindow* window);
+void gtk_window_set_urgency_hint(GtkWindow* window, gboolean setting);  // [save] B91
 void gtk_window_iconify(GtkWindow* window);
 void gtk_window_maximize(GtkWindow* window);
 void gtk_window_unmaximize(GtkWindow* window);
@@ -724,6 +725,46 @@ typedef gint WebKitSaveMode;  // WEBKIT_SAVE_MODE_MHTML = 0
 void webkit_web_view_save_to_file(WebKitWebView* web_view, GFile* file, WebKitSaveMode save_mode, GCancellable* cancellable,
                                   GAsyncReadyCallback callback, gpointer user_data);
 gboolean webkit_web_view_save_to_file_finish(WebKitWebView* web_view, GAsyncResult* result, GError** error);
+// [save] A65: print a page to a PDF file (WebKitPrintOperation + GtkPrintSettings "output-uri"). All present in libwebkit2gtk-4.1 / libgtk-3.
+struct WebKitPrintOperation;
+struct GtkPrintSettings;
+struct GtkPrinter;
+typedef gint WebKitPrintOperationResponse;  // WEBKIT_PRINT_OPERATION_RESPONSE_PRINT = 0, _CANCEL = 1
+WebKitPrintOperation* webkit_print_operation_new(WebKitWebView* web_view);
+void webkit_print_operation_set_print_settings(WebKitPrintOperation* op, GtkPrintSettings* settings);
+void webkit_print_operation_print(WebKitPrintOperation* op);
+WebKitPrintOperationResponse webkit_print_operation_run_dialog(WebKitPrintOperation* op, GtkWindow* parent);
+GtkPrintSettings* gtk_print_settings_new(void);
+void gtk_print_settings_set(GtkPrintSettings* settings, const gchar* key, const gchar* value);
+typedef gboolean (*GtkPrinterFunc)(GtkPrinter* printer, gpointer data);
+void gtk_enumerate_printers(GtkPrinterFunc func, gpointer data, GDestroyNotify destroy, gboolean wait);
+const gchar* gtk_printer_get_name(GtkPrinter* printer);
+const gchar* g_dgettext(const gchar* domain, const gchar* msgid);
+// [save] A66/B91: desktop notifications over the freedesktop notification service (session bus, GIO and GLib, already linked).
+struct GVariant;
+struct GVariantType;
+struct GVariantBuilder;
+struct GDBusConnection;
+typedef void (*GDBusSignalCallback)(GDBusConnection* connection, const gchar* sender_name, const gchar* object_path,
+                                    const gchar* interface_name, const gchar* signal_name, GVariant* parameters, gpointer user_data);
+void g_bus_get(gint bus_type, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer user_data);  // G_BUS_TYPE_SESSION = 2
+GDBusConnection* g_bus_get_finish(GAsyncResult* res, GError** error);
+void g_dbus_connection_call(GDBusConnection* connection, const gchar* bus_name, const gchar* object_path, const gchar* interface_name,
+                            const gchar* method_name, GVariant* parameters, const GVariantType* reply_type, gint flags, gint timeout_msec,
+                            GCancellable* cancellable, GAsyncReadyCallback callback, gpointer user_data);
+GVariant* g_dbus_connection_call_finish(GDBusConnection* connection, GAsyncResult* res, GError** error);
+guint g_dbus_connection_signal_subscribe(GDBusConnection* connection, const gchar* sender, const gchar* interface_name,
+                                         const gchar* member, const gchar* object_path, const gchar* arg0, gint flags,
+                                         GDBusSignalCallback callback, gpointer user_data, GDestroyNotify user_data_free_func);
+GVariant* g_variant_new(const gchar* format_string, ...);
+GVariant* g_variant_new_string(const gchar* string);
+GVariant* g_variant_new_strv(const gchar* const* strv, gssize length);
+void g_variant_get(GVariant* value, const gchar* format_string, ...);
+void g_variant_unref(GVariant* value);
+GVariantBuilder* g_variant_builder_new(const GVariantType* type);
+void g_variant_builder_add(GVariantBuilder* builder, const gchar* format_string, ...);
+GVariant* g_variant_builder_end(GVariantBuilder* builder);
+void g_variant_builder_unref(GVariantBuilder* builder);
 void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, const gchar* base_uri);
 void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
                                          const gchar* base_uri);

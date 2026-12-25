@@ -42,6 +42,7 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "port_common.hpp"
+#include "ui_save.hpp"
 #include "tab_drag.hpp"
 #include "community_api.hpp"
 #include "community_pages.hpp"
@@ -826,6 +827,7 @@ struct TabExtra {
     // unloaded. An unloaded view shows about:blank; `state` keeps its back/forward list for the wake-up.
     int64_t last_active = 0;
     int64_t last_pw_ms = 0;       // password-generate: from the page, rate limit
+    int64_t last_gesture_ms = 0;  // [save] A81: gesture:* from the page, rate limit (one per 300 ms)
     int64_t picker_until_ms = 0;  // the element picker was started from the menu: hide-element: is accepted until then
     bool sleeping = false;
     bool lazy = false;  // [life] A76: restored from a session and never loaded yet; tab->uri is its pending address
@@ -2463,6 +2465,15 @@ void BrowserApp::rebuild_user_scripts() {
         webkit_user_content_manager_add_script(manager, pscript);
         webkit_user_script_unref(pscript);
     }
+    // [save] A81: mouse gestures (right button drag), only when switched on; top frame of http(s) pages.
+    if (config_.mouse_gestures) {
+        const std::string gest_js = web_pages_only_js(gestures_js());
+        WebKitUserScript* gscript = webkit_user_script_new(
+            gest_js.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
+        webkit_user_content_manager_add_script(manager, gscript);
+        webkit_user_script_unref(gscript);
+    }
     if (config_.vim_mode_enabled) {
         const std::string vim_js = web_pages_only_js(vim_scroll_js());
         WebKitUserScript* vscript = webkit_user_script_new(
@@ -2719,6 +2730,185 @@ void BrowserApp::toggle_reader_mode() {
 void BrowserApp::print_current_page() {
     if (!current_tab_ || !current_tab_->web_view) return;
     webkit_web_view_evaluate_javascript(current_tab_->web_view, "try{window.print();}catch(_){}", -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+
+// [save] A56/A65: Save page as (MHTML) and Save as PDF. Both ask for the file with a save dialog that confirms an overwrite;
+// the suggested name is made from the title through port::sanitize_filename (page_save_name).
+static std::string save_dialog_pick(GtkWidget* window, const char* title, const std::string& folder, const std::string& name) {
+    GtkFileChooserNative* dlg = gtk_file_chooser_native_new(title, reinterpret_cast<GtkWindow*>(window),
+                                                            1 /* GTK_FILE_CHOOSER_ACTION_SAVE */, "_Save", "_Cancel");
+    auto* chooser = reinterpret_cast<GtkFileChooser*>(dlg);
+    gtk_file_chooser_set_do_overwrite_confirmation(chooser, 1);
+    gtk_file_chooser_set_current_folder(chooser, folder.c_str());
+    gtk_file_chooser_set_current_name(chooser, name.c_str());
+    std::string picked;
+    if (gtk_native_dialog_run(reinterpret_cast<GtkNativeDialog*>(dlg)) == -3 /* GTK_RESPONSE_ACCEPT */) {
+        if (gchar* n = gtk_file_chooser_get_filename(chooser)) { picked = n; g_free(n); }
+    }
+    g_object_unref(dlg);
+    return picked;
+}
+
+// [save] A66/B91: a notice for a window that is not the focused one: the window manager is asked to flag it (urgency hint, shown
+// in the task bar or tab bar); the flag is cleared again as soon as the window becomes active. Nothing when it is focused.
+static void notice_window_if_unfocused(GtkWidget* window) {
+    if (!window || gtk_window_is_active(reinterpret_cast<GtkWindow*>(window))) return;
+    static bool connected = false;
+    if (!connected) {
+        connected = true;
+        horeyeus_signal_connect(window, "notify::is-active", reinterpret_cast<GCallback>(+[](GObject* w, void*, gpointer) {
+            if (gtk_window_is_active(reinterpret_cast<GtkWindow*>(w))) gtk_window_set_urgency_hint(reinterpret_cast<GtkWindow*>(w), 0);
+        }), nullptr);
+    }
+    gtk_window_set_urgency_hint(reinterpret_cast<GtkWindow*>(window), 1);
+}
+
+// [save] A66/B91: a desktop notification through the freedesktop notification service on the session bus (GIO, no new library, no
+// GApplication). Everything is asynchronous. `on_click` runs when the user clicks the notice (the "default" action), `on_unavailable`
+// when there is no bus or no service (the caller then falls back to the toast and the window flag). Both run on the main thread and
+// only while the app is alive. The texts come from web_notice_text/download_notice_text (plain, capped, body escaped).
+static std::map<guint, std::function<void()>>& notice_click_map() {
+    static std::map<guint, std::function<void()>> m;
+    return m;
+}
+
+static void desktop_notify(const NoticeText& text, std::function<void()> on_click, std::function<void()> on_unavailable) {
+    struct Ctx {
+        std::shared_ptr<std::atomic<bool>> alive;
+        NoticeText text;
+        std::function<void()> click, unavailable;
+    };
+    auto* ctx = new Ctx{app_alive_flag(), text, std::move(on_click), std::move(on_unavailable)};
+    g_bus_get(2 /* G_BUS_TYPE_SESSION */, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
+        std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
+        GError* err = nullptr;
+        GDBusConnection* conn = g_bus_get_finish(res, &err);
+        if (err) g_error_free(err);
+        const bool alive = c->alive && c->alive->load();
+        if (!conn) { if (alive && c->unavailable) c->unavailable(); return; }
+        if (!alive) return;
+        static bool subscribed = false;
+        if (!subscribed) {
+            subscribed = true;  // one subscription for the whole run: a click on a notice, and a notice that went away
+            g_dbus_connection_signal_subscribe(conn, "org.freedesktop.Notifications", "org.freedesktop.Notifications", "ActionInvoked",
+                "/org/freedesktop/Notifications", nullptr, 0,
+                +[](GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*, GVariant* params, gpointer) {
+                    guint id = 0;
+                    const gchar* key = nullptr;
+                    g_variant_get(params, "(u&s)", &id, &key);
+                    auto it = notice_click_map().find(id);
+                    if (it == notice_click_map().end()) return;
+                    auto fn = std::move(it->second);
+                    notice_click_map().erase(it);
+                    if (key && std::string(key) == "default" && app_alive_flag() && app_alive_flag()->load() && fn) fn();
+                }, nullptr, nullptr);
+            g_dbus_connection_signal_subscribe(conn, "org.freedesktop.Notifications", "org.freedesktop.Notifications", "NotificationClosed",
+                "/org/freedesktop/Notifications", nullptr, 0,
+                +[](GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*, GVariant* params, gpointer) {
+                    guint id = 0, reason = 0;
+                    g_variant_get(params, "(uu)", &id, &reason);
+                    notice_click_map().erase(id);
+                }, nullptr, nullptr);
+        }
+        const gchar* const default_action[] = {"default", ""};
+        GVariantBuilder* hints = g_variant_builder_new(reinterpret_cast<const GVariantType*>("a{sv}"));
+        g_variant_builder_add(hints, "{sv}", "desktop-entry", g_variant_new_string("horeyeus-base"));
+        GVariant* hints_v = g_variant_builder_end(hints);
+        g_variant_builder_unref(hints);
+        GVariant* args = g_variant_new("(susss@as@a{sv}i)", "Prowseir", 0u, "horeyeus-base", c->text.summary.c_str(), c->text.body.c_str(),
+                                       g_variant_new_strv(c->click ? default_action : nullptr, c->click ? 2 : 0), hints_v, -1);
+        auto* keep = c.release();
+        g_dbus_connection_call(conn, "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+            "Notify", args, reinterpret_cast<const GVariantType*>("(u)"), 0, 5000, nullptr,
+            +[](GObject* src, GAsyncResult* r, gpointer d2) {
+                std::unique_ptr<Ctx> k(static_cast<Ctx*>(d2));
+                GError* e2 = nullptr;
+                GVariant* reply = g_dbus_connection_call_finish(reinterpret_cast<GDBusConnection*>(src), r, &e2);
+                if (e2) g_error_free(e2);
+                const bool alive2 = k->alive && k->alive->load();
+                if (!reply) { if (alive2 && k->unavailable) k->unavailable(); return; }
+                guint id = 0;
+                g_variant_get(reply, "(u)", &id);
+                g_variant_unref(reply);
+                if (alive2 && k->click && id) {
+                    auto& m = notice_click_map();
+                    if (m.size() >= 32) m.erase(m.begin());  // the oldest notice ids are the smallest
+                    m[id] = std::move(k->click);
+                }
+            }, keep);
+    }, ctx);
+}
+
+void BrowserApp::save_page_as() {
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;
+    const std::string url = current_tab_->uri;
+    if (url.rfind("goudp://", 0) == 0 || url.rfind("go://", 0) == 0) { show_status_toast("This page cannot be saved."); return; }
+    const std::string suggested = page_save_name(current_tab_->title, url, ".mhtml");
+    const std::string picked = save_dialog_pick(window_, "Save page as", config_.download_folder(platform::downloads_dir()).string(), suggested);
+    if (picked.empty()) return;
+    struct Ctx { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; WebKitWebView* view; std::string file; };
+    GFile* gf = g_file_new_for_path(picked.c_str());
+    auto* c = new Ctx{this, app_alive_flag(), current_tab_->web_view, picked};
+    g_object_ref(c->view);
+    show_status_toast("Saving the page...", 2500);
+    webkit_web_view_save_to_file(c->view, gf, 0 /* WEBKIT_SAVE_MODE_MHTML */, nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> ctx(static_cast<Ctx*>(d));
+            GError* err = nullptr;
+            const bool ok = webkit_web_view_save_to_file_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+            if (err) g_error_free(err);
+            g_object_unref(ctx->view);
+            if (!ctx->alive || !ctx->alive->load()) return;
+            ctx->app->show_status_toast(ok ? "SAVED PAGE: " + ctx->file : std::string("The page could not be saved."), ok ? 6000 : 4500);
+        }, c);
+    g_object_unref(gf);
+}
+
+void BrowserApp::save_page_pdf() {
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;
+    const std::string url = current_tab_->uri;
+    if (url.rfind("goudp://", 0) == 0 || url.rfind("go://", 0) == 0) { show_status_toast("This page cannot be saved."); return; }
+    const std::string suggested = page_save_name(current_tab_->title, url, ".pdf");
+    const std::string picked = save_dialog_pick(window_, "Save as PDF", config_.download_folder(platform::downloads_dir()).string(), suggested);
+    if (picked.empty()) return;
+    // GTK prints to a file only through its "Print to File" printer (its name is translated). If that printer cannot be found the job
+    // would go to the default printer, so then the normal print dialog is shown instead (the user picks Print to File there).
+    const std::string file_printer = g_dgettext("gtk30", "Print to File");
+    struct Find { std::string want; bool found = false; } find{file_printer};
+    gtk_enumerate_printers(+[](GtkPrinter* pr, gpointer d) -> gboolean {
+        auto* f = static_cast<Find*>(d);
+        const gchar* n = gtk_printer_get_name(pr);
+        if (n && (f->want == n || std::string("Print to File") == n)) { f->found = true; f->want = n; return 1; }
+        return 0;
+    }, &find, nullptr, 1);
+    WebKitPrintOperation* op = webkit_print_operation_new(current_tab_->web_view);
+    GtkPrintSettings* ps = gtk_print_settings_new();
+    gtk_print_settings_set(ps, "output-uri", path_to_file_uri(fs::path(picked)).c_str());
+    gtk_print_settings_set(ps, "output-file-format", "pdf");
+    gtk_print_settings_set(ps, "printer", find.found ? find.want.c_str() : "Print to File");
+    webkit_print_operation_set_print_settings(op, ps);
+    g_object_unref(ps);
+    struct Ctx { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; std::string file; bool failed = false; };
+    auto* ctx = new Ctx{this, app_alive_flag(), picked};
+    auto destroy = +[](gpointer d, void*) { delete static_cast<Ctx*>(d); };
+    // "failed" is followed by "finished"; the operation is released in "finished" (or here when the dialog is cancelled).
+    g_signal_connect_data(op, "failed", reinterpret_cast<GCallback>(+[](WebKitPrintOperation*, GError*, gpointer d) {
+        auto* c = static_cast<Ctx*>(d);
+        c->failed = true;
+        if (c->alive && c->alive->load()) c->app->show_status_toast("The PDF could not be saved.", 4500);
+    }), ctx, destroy, 0);
+    g_signal_connect_data(op, "finished", reinterpret_cast<GCallback>(+[](WebKitPrintOperation* o, gpointer d) {
+        auto* c = static_cast<Ctx*>(d);
+        if (!c->failed && c->alive && c->alive->load()) c->app->show_status_toast("SAVED PDF: " + c->file, 6000);
+        g_object_unref(o);
+    }), ctx, nullptr, 0);
+    if (find.found) {
+        show_status_toast("Saving the PDF...", 2500);
+        webkit_print_operation_print(op);
+    } else {
+        // Without the file printer: the print dialog, with the file name already filled in (the user picks Print to File there).
+        if (webkit_print_operation_run_dialog(op, reinterpret_cast<GtkWindow*>(window_)) == 1 /* RESPONSE_CANCEL */) g_object_unref(op);
+    }
 }
 
 // ==================== PAGE SCREENSHOT ====================
@@ -3113,6 +3303,23 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Zoom out", key("zoom_out")), false, [this]() { adjust_zoom(-0.1, false); });
     add(menu_entry("Reset zoom", key("zoom_reset")), false, [this]() { adjust_zoom(0.0, true); });
     add(menu_entry("Print or save as PDF", key("print"), "printer"), false, [this]() { print_current_page(); });
+    add(menu_entry("Save page as\xE2\x80\xA6", key("save_page")), false, [this]() { save_page_as(); });
+    add(menu_entry("Save as PDF\xE2\x80\xA6", key("save_pdf")), false, [this]() { save_page_pdf(); });
+    if (current_tab_ && !current_tab_->udp && !current_tab_->isolated && !current_tab_->tor_enabled && !config_.tor_whole_browser &&
+        is_web_uri(current_tab_->uri) && !SitePrefs::host_of(current_tab_->uri).empty()) {
+        // [save] A86: autoplay per site (the same switch as in Site settings); a blocked site needs a click before media plays.
+        const std::string host = SitePrefs::host_of(current_tab_->uri);
+        const bool blocked = g_site_prefs.permission(host, "autoplay") == Perm::Block;
+        add(menu_entry(blocked ? "Allow autoplay on this site" : "Block autoplay on this site"), false, [this, host, blocked]() {
+            g_site_prefs.set_permission(host, "autoplay", blocked ? Perm::Ask : Perm::Block);
+            site_prefs_save();
+            for (const auto& t : tabs_) {
+                if (!t->web_view || t->udp || t->isolated || t->tor_enabled || SitePrefs::host_of(t->uri) != host) continue;
+                apply_site_view_settings(t->web_view, t->uri, false, false, build_user_agent(), config_.allow_popups);
+            }
+            show_status_toast(blocked ? "Autoplay allowed on " + host : "Autoplay blocked on " + host + " (media starts after a click; reload the page)", 4500);
+        });
+    }
     add(menu_entry("Screenshot\xE2\x80\xA6", key("screenshot_full"), "camera"), false, [this]() { take_screenshot(true); });
     add(menu_entry("Share page\xE2\x80\xA6", "", "share"), false, [this]() { share_current_url(); });
     if (config_.password_manager_enabled) {
@@ -4985,12 +5192,25 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         const gchar* uri = webkit_web_view_get_uri(view);
         const std::string host = uri ? SitePrefs::host_of(uri) : std::string();
         if (host.empty() || g_site_prefs.permission(host, "notifications") != Perm::Allow) return 1;
-        std::string text = host + ": " + (title_fn && title_fn(notification) ? title_fn(notification) : "");
-        if (body_fn && body_fn(notification) && *body_fn(notification)) text += " - " + std::string(body_fn(notification));
-        std::string clean;
-        for (unsigned char ch : text) clean.push_back(ch < 0x20 ? ' ' : static_cast<char>(ch));
-        if (clean.size() > 160) { clean.resize(160); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
-        app->show_status_toast(clean, 7000);
+        // [save] A66: a desktop notification for a site set to Allow (title cut at 80, body at 200 characters, plain text, only the
+        // host, no links). A click presents the window and selects the tab. Isolated and Tor tabs get the toast only; so does
+        // everything when the notification service is not there.
+        const std::string ntitle = title_fn && title_fn(notification) ? title_fn(notification) : "";
+        const std::string nbody = body_fn && body_fn(notification) ? body_fn(notification) : "";
+        BrowserTab* ntab = nullptr;
+        for (const auto& t : app->tabs_) if (t->web_view == view) { ntab = t.get(); break; }
+        auto toast = [app, line = notification_line(host, ntitle, nbody)]() {
+            app->show_status_toast(line, 7000);
+            notice_window_if_unfocused(app->window_);
+        };
+        if (!ntab || ntab->isolated || ntab->tor_enabled || app->config_.tor_whole_browser) { toast(); return 1; }
+        desktop_notify(web_notice_text(host, ntitle, nbody),
+                       [app, ntab, view]() {
+                           if (!app->tab_alive(ntab) || ntab->web_view != view) return;
+                           app->select_tab(ntab);
+                           gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_));
+                       },
+                       toast);
         return 1;
     }), this);
     // [life] A44: our entries are added to the end of WebKit's own page menu (the defaults stay).
@@ -8115,6 +8335,8 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "mute") toggle_mute_current_tab();
     else if (id == "pin_tab") toggle_pin_tab(current_tab_);
     else if (id == "print") print_current_page();
+    else if (id == "save_page") save_page_as();
+    else if (id == "save_pdf") save_page_pdf();
     else if (id == "screenshot") take_screenshot(false);
     else if (id == "screenshot_full") take_screenshot(true);
     else if (id == "read_later") save_current_to_reading_list();
@@ -8473,6 +8695,16 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
             }
             webkit_download_set_allow_overwrite(dl, 1);
             webkit_download_set_destination(dl, path_to_file_uri(dest).c_str());
+            {
+                // [save] download defects: the row was built with the placeholder name and an empty path, and the page only
+                // patches the badge and bar of an existing row. Mark this row stale (the page then rebuilds it) and push.
+                const std::string stale = "document.querySelectorAll('#dl-list [data-dl]').forEach(function(r){if(r.dataset.id==='" +
+                                          std::to_string(c->id) + "')delete r.dataset.js;});";
+                for (const auto& t : c->app->tabs_)
+                    if (t->web_view && t->uri.rfind("horeyeus://downloads", 0) == 0)
+                        webkit_web_view_evaluate_javascript(t->web_view, stale.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+                if (g_downloads_push) g_downloads_push(true);
+            }
             return 1;
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -8563,6 +8795,15 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
             c->app->update_downloads_button();
             if (g_downloads_push) g_downloads_push(true);
             if (completed) c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
+            if (completed && c->app->window_ && !gtk_window_is_active(reinterpret_cast<GtkWindow*>(c->app->window_))) {
+                // [save] B91: a desktop notification (file name only) while the window is not focused. A download of an isolated or
+                // Tor tab only flags the window; so does a missing notification service. A click presents the window.
+                BrowserApp* app = c->app;
+                auto flag = [app]() { notice_window_if_unfocused(app->window_); };
+                if (g_download_private.count(c->id)) flag();
+                else desktop_notify(download_notice_text(name),
+                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag);
+            }
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 }
@@ -9409,6 +9650,29 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }
         return;
     }
+    else if (msg.rfind("gesture:", 0) == 0) {
+        // [save] A81: a mouse gesture from an ordinary web page: unprivileged input. Only the four known names, only from the tab
+        // shown, only with the setting on, at most one per 300 ms. Each acts on the sending tab and nothing else.
+        const std::string name = msg.substr(8);
+        if (msg.size() > 20 || !app->config_.mouse_gestures || sender != app->current_tab_ || sender->udp || !is_web_uri(source_uri)) return;
+        if (name != "back" && name != "forward" && name != "reload" && name != "close") return;
+        TabExtra& ex = tab_extra(sender->web_view);
+        const int64_t now_ms = g_get_monotonic_time() / 1000;
+        if (ex.last_gesture_ms != 0 && now_ms - ex.last_gesture_ms < 300) return;
+        ex.last_gesture_ms = now_ms;
+        if (name == "back") { if (webkit_web_view_can_go_back(sender->web_view)) { app->go_step_view_ = sender->web_view; webkit_web_view_go_back(sender->web_view); } }
+        else if (name == "forward") { if (webkit_web_view_can_go_forward(sender->web_view)) { app->go_step_view_ = sender->web_view; webkit_web_view_go_forward(sender->web_view); } }
+        else if (name == "reload") { app->go_step_view_ = sender->web_view; webkit_web_view_reload(sender->web_view); }
+        else if (!sender->pinned && app->tabs_.size() > 1) {  // close: deferred (the page is inside its own message); never the last or a pinned tab
+            struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<Close> c(static_cast<Close*>(p));
+                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab) && !c->tab->pinned && c->app->tabs_.size() > 1) c->app->close_tab(c->tab);
+                return 0;
+            }, new Close{app, sender, app_alive_flag()});
+        }
+        return;
+    }
     else if (msg.rfind("password-generate:", 0) == 0) {
         // The "Use a strong password" button of a sign-up form on an ordinary web page: untrusted. Only the tab shown, only
         // with the password manager on, at most one answer per 300 ms; the payload is ignored (20 characters, with symbols).
@@ -10030,6 +10294,14 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                 return 0;
             }, new R{app, alive, ok});
         }).detach();
+    } else if (msg.rfind("cfg_gestures:", 0) == 0) {
+        // [save] A81: the Settings switch for mouse gestures; the scripts are rebuilt so it takes effect for pages loaded from now on.
+        const std::string v = msg.substr(13);
+        if (v != "1" && v != "0") return;
+        app->config_.mouse_gestures = (v == "1");
+        app->config_.save();
+        app->rebuild_user_scripts();
+        app->show_status_toast(std::string("MOUSE GESTURES -> ") + (app->config_.mouse_gestures ? "ON (applies to pages loaded from now on)" : "OFF"));
     } else if (msg.rfind("cfg_autofill:", 0) == 0) {
         const std::string v = msg.substr(13);
         if (v != "1" && v != "0") return;
@@ -10555,6 +10827,23 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }
         else if (verb == "reading_open") app->reading_.set_read(url, true);  // the link itself navigates; no reload
         if (changed && sender->uri.rfind("horeyeus://reading", 0) == 0) app->load_uri_in_tab(sender, "horeyeus://reading/");
+    } else if (trusted && msg.rfind("reading-open-offline:", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
+        // [save] reading-open-offline: open the offline copy of a reading-list item. The path comes only from the list
+        // (offline_path_of(url)), never from the message, and must be a regular .mhtml file directly inside reading_offline.
+        std::map<std::string, std::string> f;
+        if (msg.size() > 4200 || !json_string_members(msg.substr(21), f) || !f.count("url")) return;
+        const std::string& url = f["url"];
+        if (url.empty() || url.size() > ReadingList::kMaxUrl) return;
+        const std::string stored = app->reading_.offline_path_of(url);
+        if (stored.empty()) { app->show_status_toast("No offline copy of this page.", 4000); return; }
+        std::error_code ec;
+        const fs::path dir = fs::weakly_canonical(fs::path(app->bookmarks_.storage_dir()) / "reading_offline", ec);
+        const fs::path file = ec ? fs::path() : fs::canonical(fs::path(stored), ec);
+        if (ec || file.empty() || dir.empty() || file.parent_path() != dir || file.extension() != ".mhtml" || !fs::is_regular_file(file, ec) || ec) {
+            app->show_status_toast("The offline copy is missing.", 4000);
+            return;
+        }
+        app->open_tab(path_to_file_uri(file), true);
     } else if (msg.rfind("resources:", 0) == 0) {
         const std::vector<std::string> hosts = port::parse_resource_hosts(msg);
         if (!hosts.empty()) {
@@ -10861,6 +11150,11 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     std::string uri = failing_uri ? failing_uri : "";
     std::string msg = (error && error->message) ? error->message : "Load failed";
     if (msg.find("Load request cancelled") != std::string::npos) return 0;
+    // [save] download defects: a navigation that turned into a download is reported as a failed load: no error page, no error mark.
+    if (error && is_download_handoff_failure(g_quark_to_string(error->domain), error->code)) {
+        debuglog::log("load", "load handed over to a download, code " + std::to_string(error->code));
+        return 1;
+    }
     if (error) debuglog::log("load", "load failed, code " + std::to_string(error->code));
     // An action that reloads its page interrupts the horeyeus://act/ load. Its URL carries the action
     // data (including vault passwords), so it must never be shown on an error page.

@@ -5,6 +5,9 @@
 #include "../src/port_common.hpp"
 #include "../src/reading_list.hpp"
 #include "../src/extensions_manager.hpp"
+#include "../src/ui_save.hpp"
+#include "../src/page_messages.hpp"
+#include "../src/keybinds.hpp"
 
 static int run_logic_d_tests() {
     // ==================== B14: engine names ====================
@@ -681,6 +684,91 @@ static int run_logic_d_tests() {
             CHECK(h.size() == 2 && h[0] == "ok.org" && h[1] == "up.example.com", "exclude: damaged list is cleaned on load");
         }
         fs::remove_all(d, ec);
+    }
+    // ==================== [save] download hand-off is not a load failure ====================
+    {
+        using horeyeus::is_download_handoff_failure;
+        CHECK(is_download_handoff_failure("webkit-policy-error-quark", 102), "handoff: policy 102 (Frame load interrupted)");
+        CHECK(is_download_handoff_failure("WebKitPolicyError", 102), "handoff: policy 102, class name");
+        CHECK(is_download_handoff_failure("webkit-network-error-quark", 302), "handoff: network cancelled 302");
+        CHECK(!is_download_handoff_failure("webkit-policy-error-quark", 101), "handoff: policy 101 (cannot show MIME type) is a real failure");
+        CHECK(!is_download_handoff_failure("webkit-policy-error-quark", 100), "handoff: policy 100 is a real failure");
+        CHECK(!is_download_handoff_failure("webkit-network-error-quark", 399), "handoff: network 399 (transport) is a real failure");
+        CHECK(!is_download_handoff_failure("webkit-network-error-quark", 102), "handoff: code 102 in the network domain is not a hand-off");
+        CHECK(!is_download_handoff_failure("g-io-error-quark", 102), "handoff: other domain");
+        CHECK(!is_download_handoff_failure("", 302), "handoff: empty domain");
+    }
+
+    // ==================== [save] A56/A65: suggested file names ====================
+    {
+        using horeyeus::page_save_name;
+        CHECK(page_save_name("My Page", "https://a.example/x", ".mhtml") == "My Page.mhtml", "save name: title");
+        CHECK(page_save_name("a/b\\c", "https://a.example/x", ".pdf") == "a_b_c.pdf", "save name: separators become underscores");
+        CHECK(page_save_name("", "https://www.example.org:8080/x?y", ".pdf") == "www.example.org.pdf", "save name: host when the title is empty");
+        CHECK(page_save_name("   ", "about:blank", ".mhtml") == "page.mhtml", "save name: fallback");
+        CHECK(page_save_name("Q: why? <b>*</b>", "https://a/", ".mhtml") == "Q_ why_ _b____b_.mhtml", "save name: reserved characters");
+        CHECK(page_save_name("CON", "https://a/", ".pdf") == "CON.pdf" || page_save_name("CON", "https://a/", ".pdf") == "_CON.pdf", "save name: reserved device name stays safe");
+        const std::string longname = page_save_name(std::string(500, 'x'), "https://a/", ".mhtml");
+        CHECK(longname.size() <= 200 && longname.size() > 190 && longname.substr(longname.size() - 6) == ".mhtml", "save name: capped at 200 bytes, extension kept");
+        const std::string utf = page_save_name(std::string(300, 'x') + "\xC3\xA9\xC3\xA9", "https://a/", ".pdf");
+        CHECK(utf.size() <= 200 && utf.substr(utf.size() - 4) == ".pdf", "save name: extension kept with UTF-8 title");
+        const std::string ctl = page_save_name(std::string("a\x01\x7f") + "b\n", "https://a/", ".pdf");
+        CHECK(ctl.find('\x01') == std::string::npos && ctl.find('\n') == std::string::npos, "save name: control characters dropped");
+        // Ctrl+S is a new default: it clashes with no other default combination.
+        int owners = 0;
+        for (const auto& a : horeyeus::keybinds::actions())
+            for (const auto& c : a.defaults) if (c == "ctrl+s") ++owners;
+        CHECK(owners == 1, "keybind: ctrl+s is used by exactly one action");
+    }
+
+    // ==================== [save] A66: untrusted notification text ====================
+    {
+        using horeyeus::clean_notification_text;
+        using horeyeus::notification_line;
+        CHECK(clean_notification_text("  Hello\n\t world  ", 80) == "Hello world", "notice: controls and runs of spaces collapse");
+        CHECK(clean_notification_text("<b>x</b>", 80) == "<b>x</b>", "notice: markup is kept as plain text, never interpreted");
+        CHECK(clean_notification_text(std::string(500, 'a'), 80).size() == 80, "notice: title capped at 80");
+        CHECK(clean_notification_text(std::string(500, 'a'), 200).size() == 200, "notice: body capped at 200");
+        std::string e;
+        for (int i = 0; i < 100; ++i) e += "\xC3\xA9";
+        CHECK(clean_notification_text(e, 80).size() == 160, "notice: cap counts characters, not bytes, and never cuts one");
+        CHECK(clean_notification_text("a\xFF" "b\xC3", 80) == "ab", "notice: invalid UTF-8 is dropped");
+        CHECK(clean_notification_text(std::string("a\xC2\x85") + "b", 80) == "a b", "notice: C1 control becomes a space");
+        CHECK(clean_notification_text("", 80).empty() && clean_notification_text("\n\n", 80).empty(), "notice: empty stays empty");
+        CHECK(notification_line("a.example", "Hi", "") == "a.example: Hi", "notice: no body");
+        CHECK(notification_line("a.example", "Hi", "There") == "a.example: Hi - There", "notice: title and body");
+        CHECK(notification_line("a.example", std::string(300, 't'), std::string(300, 'b')).size() == 11 + 80 + 3 + 200, "notice: both parts capped");
+    }
+
+    // ==================== [save] A66/B91: desktop notification texts ====================
+    {
+        using horeyeus::escape_notification_body;
+        using horeyeus::web_notice_text;
+        using horeyeus::download_notice_text;
+        CHECK(escape_notification_body("a & <b>c</b>") == "a &amp; &lt;b&gt;c&lt;/b&gt;", "notify body: markup characters escaped");
+        CHECK(escape_notification_body("&amp;") == "&amp;amp;", "notify body: an entity is not decoded twice");
+        const auto n = web_notice_text("shop.example", "Sale <now>", "Up to 50% & more\nlines");
+        CHECK(n.summary == "Sale <now>", "notify: the summary is the plain title");
+        CHECK(n.body == "Up to 50% &amp; more lines\nshop.example", "notify: body escaped, host on the last line");
+        CHECK(web_notice_text("a.example", "", "").summary == "a.example" && web_notice_text("a.example", "", "").body == "a.example", "notify: empty title and body show the host");
+        const auto big = web_notice_text("a.example", std::string(300, 't'), std::string(300, '<'));
+        CHECK(big.summary.size() == 80, "notify: summary capped at 80");
+        CHECK(big.body.size() == 200 * 4 + 1 + 9, "notify: body capped at 200 characters before escaping, then the host");
+        CHECK(web_notice_text("a.example", "t\x01\x1b[31m", "b\x07").summary == "t [31m" && web_notice_text("a.example", "t", "b\x07x").body == "b x\na.example", "notify: control characters stripped");
+        const auto d = download_notice_text("/home/u/Downloads/a & b.zip");
+        CHECK(d.summary == "Download finished" && d.body == "a &amp; b.zip", "notify: download shows the file name only");
+        CHECK(download_notice_text("x.zip").body == "x.zip", "notify: plain file name");
+    }
+
+    // ==================== [save] whitelist entries for the handlers wired here ====================
+    {
+        namespace pm = horeyeus::page_messages;
+        for (const char* n : {"reading-open-offline:", "gesture:", "cfg_gestures:", "clear-data:", "clear-site-data:"}) {
+            const auto* m = pm::find(n);
+            CHECK(m && (m->ports & pm::kLinux), std::string("whitelist: Linux handles ") + n);
+        }
+        for (const char* n : {"gesture", "gesture:menu", "gesture:menu:", "clear-data", "clear-site-data"})
+            CHECK(!pm::find(n), std::string("whitelist: no entry that no page posts: ") + n);
     }
     return 0;
 }

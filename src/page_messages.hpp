@@ -59,9 +59,9 @@ inline const std::vector<Message>& all() {
         {"import_run:", kAll}, {"import_csv:", kLinux},
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
-        {"reopen-closed:", kLinux},
+        {"reopen-closed:", kLinux}, {"reading-open-offline:", kLinux},
         {"site-pref-set:", kLinux}, {"site-pref-clear:", kLinux},
-        {"clear-data", kPending}, {"clear-data:", kLinux}, {"clear-site-data", kPending}, {"clear-site-data:", kLinux},
+        {"clear-data:", kLinux}, {"clear-site-data:", kLinux},
         {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},
         {"bookmark-edit:", kLinux}, {"bookmark-move:", kLinux},
         {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
@@ -73,13 +73,13 @@ inline const std::vector<Message>& all() {
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
         {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
         {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kLinux}, {"download-retry:", kLinux},
-        {"hide-element:", kLinux}, {"gesture", kPending}, {"gesture:", kPending},
+        {"hide-element:", kLinux}, {"gesture:", kLinux},
         {"vault-export", kLinux}, {"import-bookmarks-html", kLinux},
         {"set-default-browser", kLinux},
         {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
         {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
         {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},
-        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kPending}, {"cfg_autofill:", kLinux},
+        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kLinux}, {"cfg_autofill:", kLinux},
         {"cfg_clear_cookies_exit:", kLinux}, {"cfg_cookie_keep:", kLinux},
     };
     return list;
