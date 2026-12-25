@@ -314,9 +314,13 @@ static int run_pkg3_tests() {
         const std::string pk1 = hy::build_passkeys_page_html({hy::passkeys::PasskeyEntry{}}, cfg, "");
         CHECK(!has(pk1, "No passkeys yet") && !has(pk1, "Sites that support passkeys will offer"), "no empty text when passkeys exist");
         hy::ReadingList rl;
+        const auto rl_dir = hy::platform::temp_root_dir() / "horeyeus_test_pkg3_reading";
+        std::error_code rl_ec;
+        std::filesystem::remove_all(rl_dir, rl_ec);
+        rl.init(rl_dir.string());
         const std::string rd0 = hy::build_reading_page_html(rl, cfg, 1000);
         CHECK(has(rd0, "Use the reading list button or the command palette (Ctrl+K) to add the current page."), "empty reading list text");
-        rl.add("https://a.example/", "A", 10);
+        rl.add("https://pkg3.example/", "A", 10);
         const std::string rd1 = hy::build_reading_page_html(rl, cfg, 1000);
         CHECK(!has(rd1, "command palette (Ctrl+K)") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
     }
