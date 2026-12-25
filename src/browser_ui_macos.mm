@@ -5812,6 +5812,27 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         win.title = @"Prowseir // by roman a. s. arco";
         win.titlebarAppearsTransparent = YES; win.titleVisibility = NSWindowTitleHidden;
         win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+        // Reopen at the last size and place (set before the window is shown). A window of a second browser process
+        // (Open in new window) reads the saved frame but does not write it, and sits a step down and right of it.
+        {
+            static NSString* const kFrameName = @"HoreyeusBaseMainWindow";
+            NSUInteger others = 0;
+            NSString* bundleId = [NSBundle mainBundle].bundleIdentifier;
+            const int me = [NSProcessInfo processInfo].processIdentifier;
+            if (bundleId.length)
+                for (NSRunningApplication* app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId])
+                    if (app.processIdentifier != me) ++others;
+            if (others == 0) {
+                [win setFrameAutosaveName:kFrameName];
+            } else {
+                [win setFrameUsingName:kFrameName];
+                const CGFloat step = 28.0 * static_cast<CGFloat>(std::min<NSUInteger>(others, 8));
+                NSRect f = win.frame;
+                f.origin.x += step;
+                f.origin.y -= step;
+                [win setFrame:f display:NO];
+            }
+        }
         impl_->window = win;
         NSView* root = win.contentView;
 
