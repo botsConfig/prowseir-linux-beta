@@ -15,7 +15,7 @@
 
 namespace horeyeus::history_page {
 
-inline constexpr long long kNoDay = std::numeric_limits<long long>::min();  // Row::day when no time is known
+inline constexpr long long kNoDay = (std::numeric_limits<long long>::min)();  // Row::day when no time is known (brackets: windows.h)
 
 struct Row {
     std::string url;          // the address as recorded
