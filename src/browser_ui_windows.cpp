@@ -66,6 +66,7 @@
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
 #include "ui_data.hpp"
+#include "content_scripts.hpp"
 #include "vault.hpp"
 #include "password_gen.hpp"
 
@@ -795,6 +796,25 @@ int extract_json_int_win(const std::string& json, const std::string& key, int fa
     while (j < json.size() && std::isdigit(static_cast<unsigned char>(json[j]))) ++j;
     if (j == i) return fallback;
     try { return std::stoi(json.substr(i, j - i)); } catch (...) { return fallback; }
+}
+
+// The string members of a JSON object text ("false" for anything else: not an object, other value types, too deep). Same rules as Linux.
+bool json_string_members_win(const std::string& payload, std::map<std::string, std::string>& out) {
+    passkeys::Json j;
+    if (payload.size() > 4096 || !passkeys::json_parse(payload, j, 4) || !j.is_object()) return false;
+    for (const auto& m : j.members) {
+        if (!m.second.is_string()) return false;
+        out[m.first] = m.second.string;
+    }
+    return true;
+}
+
+std::string trim_ws_win(const std::string& s) {
+    size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    size_t j = s.size();
+    while (j > i && std::isspace(static_cast<unsigned char>(s[j - 1]))) --j;
+    return s.substr(i, j - i);
 }
 
 // Wipes every string of a parsed message (a 2FA secret travels in one).
@@ -3157,6 +3177,33 @@ struct BrowserApp::Impl {
         SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
     }
 
+    // autofill-save: of the Addresses card on the passwords page: one address profile in config.ini. Only the known keys, strings,
+    // control characters dropped, 200 characters each (same rules as the Linux port).
+    void handle_autofill_save(const std::string& msg) {
+        if (!config.autofill_enabled) { set_toast("Turn on address autofill in Settings first."); return; }
+        std::map<std::string, std::string> f;
+        if (msg.size() > 4200 || !json_string_members_win(msg.substr(14), f)) return;
+        std::string json = "{";
+        size_t kept = 0;
+        for (const char* key : {"name", "email", "phone", "street", "city", "postcode", "country"}) {
+            auto it = f.find(key);
+            if (it == f.end()) continue;
+            std::string clean;
+            for (unsigned char ch : it->second) if (ch >= 0x20 && ch != 0x7F) clean.push_back(static_cast<char>(ch));
+            clean = trim_ws_win(clean);
+            if (clean.size() > 200) { clean.resize(200); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
+            if (clean.empty()) continue;
+            json += std::string(kept ? "," : "") + "\"" + key + "\":" + content_scripts_detail::js_literal(clean);
+            ++kept;
+        }
+        json += "}";
+        if (!kept) json.clear();
+        if (!UserConfig::valid_autofill_profile(json)) return;
+        config.autofill_profile = json;
+        config.save();
+        set_toast(kept ? "ADDRESS SAVED" : "ADDRESS CLEARED");
+    }
+
     // import_csv: of horeyeus://import: the page read the file itself and posts its text (url-encoded). Needs the vault unlocked.
     void handle_import_csv(WinTab* tab, std::string& msg) {
         std::string csv = page_actions::url_decode(msg.substr(11));
@@ -3273,6 +3320,16 @@ struct BrowserApp::Impl {
         }
         if(trusted && msg=="pwm_toggle" && (tab->url.rfind("horeyeus://extensions",0)==0 || tab->url.rfind("horeyeus://settings",0)==0)) {
             toggle_password_manager();
+            return;
+        }
+        if(trusted && msg.rfind("autofill-save:",0)==0 && tab->url.rfind("horeyeus://passwords",0)==0) {
+            handle_autofill_save(msg);
+            return;
+        }
+        if(trusted && (msg=="autofill-delete" || msg=="autofill-delete:") && tab->url.rfind("horeyeus://passwords",0)==0) {
+            config.autofill_profile.clear();
+            config.save();
+            set_toast("ADDRESS DELETED");
             return;
         }
         if(trusted && msg.rfind("import_csv:",0)==0 && tab->url.rfind("horeyeus://import",0)==0) {
