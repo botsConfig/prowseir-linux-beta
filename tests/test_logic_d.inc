@@ -498,6 +498,14 @@ static int run_logic_d_tests() {
         CHECK(!history_query_matches(parse_history_query("before:2030-01-01"), "https://a.org", "", 0) &&
               !history_query_matches(parse_history_query("after:2000-01-01"), "https://a.org", "", 0), "history match: visited_at 0 fails the date filters");
         CHECK(history_query_matches(parse_history_query(""), "https://a.org", "", 0), "history match: empty query matches everything");
+        q = parse_history_query("title:Rust site:a.org TITLE:book x title: title:");
+        CHECK(q.title == "Rust book" && q.site == "a.org" && q.text == "x title: title:", "history query: title terms are collected, an empty title: stays text");
+        CHECK(history_query_matches(parse_history_query("title:programming"), "https://a.org/x", "The Rust Programming Language", 5), "history match: title: finds a word of the title, any case");
+        CHECK(!history_query_matches(parse_history_query("title:programming"), "https://a.org/programming", "The Book", 5), "history match: title: does not look at the address");
+        CHECK(history_query_matches(parse_history_query("title:rust title:book"), "https://a.org/x", "Book about Rust", 5) &&
+              !history_query_matches(parse_history_query("title:rust title:cook"), "https://a.org/x", "Book about Rust", 5), "history match: every title: word must occur");
+        CHECK(!history_query_matches(parse_history_query("title:rust"), "https://rust.org/x", "", 5), "history match: title: needs a known title");
+        CHECK(history_query_matches(parse_history_query("title:rust site:a.org after:2024-03-05 book"), "https://a.org/book", "Rust", mar5), "history match: title: combines with the other operators");
         CHECK(history_query_matches(parse_history_query("site:a.org after:2024-01-01 before:2025-01-01 guide"), "https://a.org/g", "User guide", mar5), "history match: combined");
     }
 
