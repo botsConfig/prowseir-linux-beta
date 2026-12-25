@@ -3681,16 +3681,31 @@ void BrowserApp::rename_tab(BrowserTab* tab) {
     gtk_entry_set_max_length(reinterpret_cast<GtkEntry*>(entry), 80);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), entry, 1, 1, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(pop), box);
-    struct Ren { BrowserApp* app; BrowserTab* tab; GtkWidget* pop; };
-    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
-        auto* r = static_cast<Ren*>(d);
-        if (r->app->tab_alive(r->tab)) {
-            const gchar* t = gtk_entry_get_text(e);
-            r->tab->custom_title = t ? t : "";
-            r->app->update_tab_label(r->tab);
+    // [fix2] 5: one commit function; "activate" and an explicit Return / KP_Enter key press both call it, and it runs once.
+    struct Ren {
+        BrowserApp* app; BrowserTab* tab; GtkWidget* pop; bool done;
+        static void commit(GtkEntry* e, Ren* r) {
+            if (r->done) return;
+            r->done = true;
+            if (r->app->tab_alive(r->tab)) {
+                const gchar* t = gtk_entry_get_text(e);
+                r->tab->custom_title = t ? t : "";
+                r->app->update_tab_label(r->tab);
+            }
+            gtk_popover_popdown(reinterpret_cast<GtkPopover*>(r->pop));
         }
-        gtk_popover_popdown(reinterpret_cast<GtkPopover*>(r->pop));
-    }), new Ren{this, tab, pop}, +[](gpointer d, void*) { delete static_cast<Ren*>(d); }, 0);
+    };
+    auto* ren = new Ren{this, tab, pop, false};
+    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
+        Ren::commit(e, static_cast<Ren*>(d));
+    }), ren, +[](gpointer d, void*) { delete static_cast<Ren*>(d); }, 0);
+    g_signal_connect_data(entry, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget* w, GdkEvent* ev, gpointer d) -> gboolean {
+        guint keyval = 0;
+        gdk_event_get_keyval(ev, &keyval);
+        if (keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter) return 0;
+        Ren::commit(reinterpret_cast<GtkEntry*>(w), static_cast<Ren*>(d));
+        return 1;  // handled: the entry does not also emit "activate"
+    }), ren, nullptr, 0);
     gtk_widget_show_all(pop);
     gtk_popover_popup(reinterpret_cast<GtkPopover*>(pop));
     gtk_widget_grab_focus(entry);
@@ -6963,16 +6978,31 @@ void BrowserApp::tab_group_new(BrowserTab* tab) {
     gtk_entry_set_max_length(reinterpret_cast<GtkEntry*>(entry), static_cast<gint>(uitabs::kGroupNameChars));
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), entry, 1, 1, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(pop), box);
-    struct Nm { BrowserApp* app; BrowserTab* tab; GtkWidget* pop; };
-    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
-        auto* n = static_cast<Nm*>(d);
-        if (app_alive_flag() && app_alive_flag()->load() && n->app->tab_alive(n->tab)) {
-            const gchar* typed = gtk_entry_get_text(e);
-            const int g = n->app->tab_groups_.create(uitabs::clean_group_name(typed ? typed : ""));
-            if (g) n->app->tab_group_assign(n->tab, g);
+    // [fix2] 5: one commit function; "activate" and an explicit Return / KP_Enter key press both call it, and it runs once.
+    struct Nm {
+        BrowserApp* app; BrowserTab* tab; GtkWidget* pop; bool done;
+        static void commit(GtkEntry* e, Nm* n) {
+            if (n->done) return;
+            n->done = true;
+            if (app_alive_flag() && app_alive_flag()->load() && n->app->tab_alive(n->tab)) {
+                const gchar* typed = gtk_entry_get_text(e);
+                const int g = n->app->tab_groups_.create(uitabs::clean_group_name(typed ? typed : ""));
+                if (g) n->app->tab_group_assign(n->tab, g);
+            }
+            gtk_popover_popdown(reinterpret_cast<GtkPopover*>(n->pop));
         }
-        gtk_popover_popdown(reinterpret_cast<GtkPopover*>(n->pop));
-    }), new Nm{this, tab, pop}, +[](gpointer d, void*) { delete static_cast<Nm*>(d); }, 0);
+    };
+    auto* nm = new Nm{this, tab, pop, false};
+    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
+        Nm::commit(e, static_cast<Nm*>(d));
+    }), nm, +[](gpointer d, void*) { delete static_cast<Nm*>(d); }, 0);
+    g_signal_connect_data(entry, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget* w, GdkEvent* ev, gpointer d) -> gboolean {
+        guint keyval = 0;
+        gdk_event_get_keyval(ev, &keyval);
+        if (keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter) return 0;
+        Nm::commit(reinterpret_cast<GtkEntry*>(w), static_cast<Nm*>(d));
+        return 1;  // handled: the entry does not also emit "activate"
+    }), nm, nullptr, 0);
     gtk_widget_show_all(pop);
     gtk_popover_popup(reinterpret_cast<GtkPopover*>(pop));
     gtk_widget_grab_focus(entry);
