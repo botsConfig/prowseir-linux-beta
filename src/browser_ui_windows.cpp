@@ -141,6 +141,7 @@ constexpr int kIdMenuSetup = 2048;       // Set up Prowseir (the setup tour, hor
 constexpr int kIdMenuPasswords = 2049;   // Passwords (the vault page)
 constexpr int kIdMenuLockVault = 2050;   // Lock passwords
 constexpr int kIdMenuFill = 2051;        // Fill password on this page (the one saved login, or the first)
+constexpr int kIdMenuFillAddress = 2052; // Fill address form (address autofill, http/https pages)
 constexpr int kIdMenuFillBase = 2500;    // + n: Fill password with the n-th saved login of this site (see Impl::fill_menu_ids)
 constexpr int kIdMenuFillMax = 2507;
 constexpr int kIdMenuAccount = 2006;
@@ -1672,6 +1673,7 @@ struct BrowserApp::Impl {
         add(L"Print or save as PDF", false, kIdMenuPrint, L"\xE749", keys("print"));
         add(L"Screenshot\x2026", false, kIdMenuScreenshot, L"\xE722", keys("screenshot_full"));
         add(L"Share page\x2026", false, kIdShare, L"\xE72D");
+        if (address_fill_available(cur)) add(L"Fill address form", false, kIdMenuFillAddress, L"\xE8A5");
         fill_menu_ids.clear();
         if (config.password_manager_enabled) {
             // Fill is user-initiated only; several saved logins for this site get one row each (as on Linux).
@@ -3045,11 +3047,36 @@ struct BrowserApp::Impl {
         SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
     }
 
+    // True for an http(s) website in a normal tab, with address autofill on and an address saved (never a built-in page or a goudp app).
+    bool address_fill_available(WinTab* t) {
+        if (!config.autofill_enabled || config.autofill_profile.empty() || !t || !t->webview || t->internal_doc || t->goudp_view || t->udp) return false;
+        const std::string uri = tab_web_uri(t);
+        return uri.rfind("https://", 0) == 0 || uri.rfind("http://", 0) == 0;
+    }
+
+    // "Fill address form": only on request, only on a web page, only with address autofill on and a saved address.
+    void fill_address(WinTab* t) {
+        if (!address_fill_available(t)) return;
+        std::wstring wide = to_wide(autofill_fill_js(config.autofill_profile));
+        std::shared_ptr<bool> ta = t->alive;
+        t->webview->ExecuteScript(wide.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [this, ta](HRESULT, LPCWSTR result) -> HRESULT {
+                if (!*ta) return S_OK;
+                const std::string n = result ? to_utf8(result) : std::string();
+                const bool has = !n.empty() && n != "null" && n != "0";
+                set_toast(has ? "Filled " + n + (n == "1" ? " field" : " fields") + " from your address" : std::string("No address fields found on this page."));
+                return S_OK;
+            }).Get());
+        SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
+    }
+
     // Adds "Fill password ..." to the page's own context menu (WebView2 ContextMenuRequested), after a separator. Only for
     // https websites in a normal tab and with the manager on; a built-in page or a goudp app never gets it.
     void add_fill_context_items(WinTab* t, ICoreWebView2ContextMenuRequestedEventArgs* args) {
-        if (!t || !args || !config.password_manager_enabled || !t->webview || t->internal_doc || t->goudp_view || t->udp) return;
-        if (tab_web_uri(t).rfind("https://", 0) != 0) return;
+        if (!t || !args || !t->webview || t->internal_doc || t->goudp_view || t->udp) return;
+        const bool want_pw = config.password_manager_enabled && tab_web_uri(t).rfind("https://", 0) == 0;
+        const bool want_addr = address_fill_available(t);
+        if (!want_pw && !want_addr) return;
         ComPtr<ICoreWebView2_2> w2;
         ComPtr<ICoreWebView2Environment> wenv;
         ComPtr<ICoreWebView2Environment9> env9;
@@ -3058,8 +3085,11 @@ struct BrowserApp::Impl {
         if (FAILED(args->get_MenuItems(&items)) || !items) return;
         UINT32 count = 0;
         items->get_Count(&count);
-        std::vector<std::pair<std::string, std::string>> choices = fill_choices(t);
-        if (choices.size() < 2) choices = {{std::string(), std::string()}};  // one entry: locked, no login yet, or a single login
+        std::vector<std::pair<std::string, std::string>> choices;
+        if (want_pw) {
+            choices = fill_choices(t);
+            if (choices.size() < 2) choices = {{std::string(), std::string()}};  // one entry: locked, no login yet, or a single login
+        }
         {
             ComPtr<ICoreWebView2ContextMenuItem> sep;
             if (SUCCEEDED(env9->CreateContextMenuItem(L"", nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, &sep)) && sep)
@@ -3077,6 +3107,18 @@ struct BrowserApp::Impl {
                     return S_OK;
                 }).Get(), &tok);
             items->InsertValueAtIndex(count++, item.Get());
+        }
+        if (want_addr) {
+            ComPtr<ICoreWebView2ContextMenuItem> item;
+            if (SUCCEEDED(env9->CreateContextMenuItem(L"Fill address form", nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, &item)) && item) {
+                EventRegistrationToken tok{};
+                item->add_CustomItemSelected(Callback<ICoreWebView2CustomItemSelectedEventHandler>(
+                    [this, t, ta](ICoreWebView2ContextMenuItem*, IUnknown*) -> HRESULT {
+                        if (*ta) fill_address(t);
+                        return S_OK;
+                    }).Get(), &tok);
+                items->InsertValueAtIndex(count++, item.Get());
+            }
         }
     }
 
@@ -3339,6 +3381,14 @@ struct BrowserApp::Impl {
         }
         if(trusted && msg=="pwm_toggle" && (tab->url.rfind("horeyeus://extensions",0)==0 || tab->url.rfind("horeyeus://settings",0)==0)) {
             toggle_password_manager();
+            return;
+        }
+        if(trusted && msg.rfind("cfg_autofill:",0)==0) {
+            const std::string v=msg.substr(13);
+            if(v!="1" && v!="0")return;
+            config.autofill_enabled=(v=="1");
+            config.save();
+            set_toast(std::string("ADDRESS AUTOFILL -> ")+(config.autofill_enabled?"ON (fill from the menu: Fill address form)":"OFF"));
             return;
         }
         if(trusted && msg.rfind("autofill-save:",0)==0 && tab->url.rfind("horeyeus://passwords",0)==0) {
@@ -6352,6 +6402,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuPasswords) impl->open_page("horeyeus://passwords/");
             else if (id == kIdMenuLockVault) impl->handle_vault_message("vault_lock:");
             else if (id == kIdMenuFill) impl->fill_password(impl->cur, "");
+            else if (id == kIdMenuFillAddress) impl->fill_address(impl->cur);
             else if (id >= kIdMenuFillBase && id <= kIdMenuFillMax) {
                 const size_t n = static_cast<size_t>(id - kIdMenuFillBase);
                 if (n < impl->fill_menu_ids.size()) impl->fill_password(impl->cur, impl->fill_menu_ids[n]);
