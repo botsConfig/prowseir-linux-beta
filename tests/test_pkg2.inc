@@ -511,7 +511,7 @@ static int run_pkg2_round2_tests() {
         const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
         CHECK(pkg2_has(html, "data-keyword=\"wiki\"") && pkg2_has(html, "data-f=\"keyword\" maxlength=\"32\"") && pkg2_has(html, "value=\"wiki\" placeholder=\"Keyword\" aria-label=\"Keyword\""),
               "A97: the edit form has a Keyword field prefilled with the current keyword");
-        CHECK(pkg2_has(html, "<span class=\"meta\" data-kw>Keyword: wiki</span>"), "A97: a row with a keyword shows it as a small label");
+        CHECK(pkg2_has(html, "<span class=\"meta\" data-kw><span>Keyword:</span> <span>wiki</span></span>"), "A97: a row with a keyword shows it as a small label");
         CHECK(pkg2_has(html, "data-keyword=\"\"") && pkg2_has(html, "<span class=\"meta\" data-kw hidden></span>"), "A97: a row without a keyword has an empty hidden label and an empty field");
         CHECK(pkg2_has(html, "Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it."), "A97: the help line sits in the edit form");
         CHECK(pkg2_has(html, "BM_KEYWORD_MSG='bookmark-keyword'") && pkg2_has(html, "JSON.stringify({url:url,keyword:keyword})") && pkg2_has(html, "if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG"),
@@ -519,7 +519,7 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "function bmKeywordOk(k){return k===''||/^[a-z0-9-]{1,20}$/.test(k);}") && pkg2_has(html, "if(!bmKeywordOk(keyword))"), "A97: the page validates the keyword before posting (no spaces, 20 characters at most)");
         CHECK(html.find("post(BM_EDIT_MSG") < html.find("post(BM_KEYWORD_MSG"), "A97: the edit message is posted first");
         CHECK(!pkg2_has(html, "<script>alert(1)</script>") && pkg2_has(html, "data-keyword=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""), "A97: a hostile keyword is escaped in the attributes and the label");
-        CHECK(pkg2_has(html, "Keyword: &quot;&gt;&lt;script&gt;"), "A97: the label text is escaped");
+        CHECK(pkg2_has(html, "<span>Keyword:</span> <span>&quot;&gt;&lt;script&gt;"), "A97: the label text is escaped");
         horeyeus::BookmarkManager bmk;
         bmk.init((dir / "bmk.txt").string());
         bmk.add_or_update_page("https://k.example/", "K");
@@ -1179,6 +1179,21 @@ static int run_pkg2_round2_tests() {
         old.import_config_text("hidden_home_cards=driftline,progress\n");
         CHECK(!old.home_show_driftline && old.hidden_home_cards == "progress", "Clean3: an old list entry for driftline becomes the switch");
         fs::remove_all(root, ec);
+    }
+
+    // ==================== Clean5: the bookmark Keyword texts are translated ====================
+    {
+        const std::vector<horeyeus::BookmarkPageRow> rows = {{"https://wiki.example/?q=%s", "Wiki", "", "2026-12-01", "wiki"}};
+        const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
+        const std::string help = "Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it. Empty clears the keyword.";
+        const std::string err = "A keyword is one word of letters, digits and hyphens, up to 20 characters.";
+        CHECK(pkg2_has(html, ">" + help + "</p>") && pkg2_has(html, "'" + err + "'") && pkg2_has(html, "a.textContent='Keyword:'"),
+              "Clean5: the page texts match the translation keys exactly (own text node, no value glued to the label)");
+        for (const char* lang : {"fr", "de", "ru", "es", "zh"}) {
+            const std::string js = horeyeus::ui_i18n_data::join(horeyeus::ui_i18n_data::dict_parts(lang));
+            for (const std::string& k : {help, err, std::string("Keyword:"), std::string("Keyword")})
+                CHECK(pkg2_has(js, "\"" + k + "\":\""), std::string("Clean5: '") + k.substr(0, 24) + "' is translated into " + lang);
+        }
     }
 
     fs::remove_all(dir, ec);

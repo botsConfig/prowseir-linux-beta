@@ -1443,7 +1443,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
  post(BM_EDIT_MSG+':'+JSON.stringify({old_url:row.dataset.url,title:title,url:url}));
  if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG+':'+JSON.stringify({url:url,keyword:keyword}));
  row.dataset.url=url;row.dataset.title=title;row.dataset.keyword=keyword;const a=row.querySelector('.link');a.textContent=title||url;a.href=url;row.querySelector('.url').textContent=url;
- const kl=row.querySelector('[data-kw]');if(kl){kl.textContent=keyword?'Keyword: '+keyword:'';kl.hidden=!keyword;}if(er)er.textContent='';bmEdit(btn,false);}
+ const kl=row.querySelector('[data-kw]');if(kl){kl.textContent='';if(keyword){const a=document.createElement('span'),b=document.createElement('span');a.textContent='Keyword:';b.textContent=keyword;kl.append(a,' ',b);}kl.hidden=!keyword;}if(er)er.textContent='';bmEdit(btn,false);}
 </script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button><button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
         << rows.size() << " bookmarks</p></section>";
@@ -1494,7 +1494,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
           << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
           << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
           << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span>"
-          << " <span class=\"meta\" data-kw" << (page.keyword.empty() ? " hidden" : "") << ">" << (page.keyword.empty() ? std::string() : "Keyword: " + html_escape(page.keyword)) << "</span></div>"
+          << " <span class=\"meta\" data-kw" << (page.keyword.empty() ? " hidden" : "") << ">" << (page.keyword.empty() ? std::string() : "<span>Keyword:</span> <span>" + html_escape(page.keyword) + "</span>") << "</span></div>"
           << "<div class=\"acts\"><select class=\"ctl-mid\" aria-label=\"Move to folder\" onchange=\"bmMove(this)\">" << move_options << "</select>"
           << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Edit bookmark: " << html_escape(shown) << "\" onclick=\"bmEdit(this,true)\">Edit</button>"
           << "<button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark:" << html_escape(shown)
