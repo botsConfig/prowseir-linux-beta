@@ -184,5 +184,17 @@ static int run_scripts_tests() {
         CHECK(s.find("fetch(") == std::string::npos && s.find("postMessage") == std::string::npos, "search form info sends nothing");
         for (unsigned char c : s) CHECK(c < 0x80, "search form info is ASCII only");
     }
+    // ---- A83 link to highlighted text ----
+    {
+        const std::string u = text_fragment_url_js();
+        for (const char* x : {"#:~:text=", "text.length<=300", "words.slice(0,5)", "words.slice(-5)", "split('#')[0]", "encodeURIComponent", "%2D", "return null"})
+            CHECK(u.find(x) != std::string::npos, std::string("text fragment url has ") + x);
+        const std::string s = text_fragment_scroll_js();
+        for (const char* x : {":~:text=", "createTreeWalker", "scrollIntoView", "createElement('mark')", "data-horeyeus-tf", "addEventListener('click',clear,true)", "__horeyeusTextFragment",
+                              "tries", "toLowerCase"})
+            CHECK(s.find(x) != std::string::npos, std::string("text fragment scroll has ") + x);
+        CHECK(s.find("innerHTML") == std::string::npos && u.find("innerHTML") == std::string::npos, "text fragment scripts use no innerHTML");
+        for (unsigned char c : u + s) CHECK(c < 0x80, "text fragment scripts are ASCII only");
+    }
     return 0;
 }

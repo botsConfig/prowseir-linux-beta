@@ -1338,4 +1338,150 @@ try{
 })();)JS";
 }
 
+// ==================== A83: LINK TO HIGHLIGHTED TEXT ====================
+// Evaluates to the page URL without its old fragment plus "#:~:text=" and the percent-encoded selection
+// (the whole text up to 300 characters, else "first five words,last five words"), or to null when
+// nothing is selected. Top frame only.
+inline std::string text_fragment_url_js() {
+    return R"JS((function(){
+try{
+  var W=window;
+  if(W.top!==W) return null;
+  var sel=W.getSelection&&W.getSelection();
+  if(!sel||sel.rangeCount<1||sel.isCollapsed) return null;
+  var text=String(sel.toString()).replace(/\s+/g,' ').trim();
+  if(!text) return null;
+  function enc(s){
+    return encodeURIComponent(s).replace(/-/g,'%2D').replace(/!/g,'%21').replace(/'/g,'%27')
+      .replace(/\(/g,'%28').replace(/\)/g,'%29').replace(/\*/g,'%2A').replace(/~/g,'%7E');
+  }
+  var frag;
+  if(text.length<=300) frag=enc(text);
+  else{
+    var words=text.split(' ');
+    frag=enc(words.slice(0,5).join(' '))+','+enc(words.slice(-5).join(' '));
+  }
+  var base=String(W.location.href).split('#')[0];
+  return base+'#:~:text='+frag;
+}catch(_){ return null; }
+})();)JS";
+}
+
+// Runs on load. When the URL carries a ":~:text=" directive that the engine did not handle (a
+// handled directive is removed from location.hash by the engine, so nothing is left to find), it
+// looks the text up with a TreeWalker over the visible text, scrolls it to the middle of the window and
+// wraps it in temporary <mark> elements that the next click removes again. Tries again for up to 3 s
+// while the page is still building. Supports "text", "start,end" and the prefix-,start,end,-suffix form
+// (prefix and suffix are ignored). Matching is case-insensitive and ignores white-space differences.
+inline std::string text_fragment_scroll_js() {
+    return R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.top!==W) return;
+  if(W.__horeyeusTextFragment) return;
+  var h=String(W.location.hash||'');
+  var at=h.indexOf(':~:text=');
+  if(at<0) return;
+  W.__horeyeusTextFragment=true;
+  var spec=h.slice(at+8).split('&')[0];
+  var parts=spec.split(',').map(function(p){ try{ return decodeURIComponent(p.replace(/\+/g,' ')); }catch(_){ return ''; } });
+  if(parts.length&&/-$/.test(spec.split(',')[0])) parts.shift();
+  var sp=spec.split(',');
+  if(sp.length>1&&/^-/.test(sp[sp.length-1])) parts.pop();
+  parts=parts.map(function(p){ return p.replace(/\s+/g,' ').trim().toLowerCase(); }).filter(Boolean);
+  if(!parts.length) return;
+  var startText=parts[0],endText=parts.length>1?parts[parts.length-1]:'';
+  var MAXLEN=2000000,SKIP={script:1,style:1,noscript:1,template:1,textarea:1,select:1,option:1,svg:1};
+  function visibleParent(n){
+    for(var p=n.parentElement;p;p=p.parentElement){
+      if(SKIP[p.localName]===1||p.hidden) return false;
+      if(p.localName==='mark'&&p.hasAttribute('data-horeyeus-tf')) return false;
+    }
+    return true;
+  }
+  function build(){
+    var text='',map=[];
+    var w=D.createTreeWalker(D.body,4,null,false),n,prevSpace=true;
+    while((n=w.nextNode())){
+      if(text.length>MAXLEN) break;
+      if(!visibleParent(n)) continue;
+      var v=n.nodeValue;
+      for(var i=0;i<v.length;i++){
+        var c=v.charAt(i);
+        if(/\s/.test(c)){ if(prevSpace) continue; c=' '; prevSpace=true; }
+        else prevSpace=false;
+        text+=c.toLowerCase();
+        map.push(n,i);
+      }
+    }
+    return {text:text,map:map};
+  }
+  var marks=[];
+  function wrap(node,from,to){
+    try{
+      var tn=node;
+      if(from>0) tn=tn.splitText(from);
+      if(to-from<tn.nodeValue.length) tn.splitText(to-from);
+      var m=D.createElement('mark');
+      m.setAttribute('data-horeyeus-tf','1');
+      m.setAttribute('style','background:#ffe58f !important;color:#000 !important;');
+      tn.parentNode.insertBefore(m,tn);
+      m.appendChild(tn);
+      marks.push(m);
+    }catch(_){}
+  }
+  function highlight(idxA,idxB,map){
+    // collect (node, from, to) runs first, then wrap them, because wrapping splits nodes
+    var runs=[],i=idxA;
+    while(i<=idxB){
+      var node=map[2*i],from=map[2*i+1],to=from+1,j=i+1;
+      while(j<=idxB&&map[2*j]===node){ to=map[2*j+1]+1; j++; }
+      runs.push([node,from,to]);
+      i=j;
+    }
+    for(var r=runs.length-1;r>=0;r--) wrap(runs[r][0],runs[r][1],runs[r][2]);
+    marks.reverse();
+  }
+  function attempt(){
+    var b=build(),t=b.text;
+    var s=t.indexOf(startText);
+    if(s<0) return false;
+    var e=s+startText.length-1;
+    if(endText){
+      var f=t.indexOf(endText,s+startText.length);
+      if(f<0) return false;
+      e=f+endText.length-1;
+    }
+    highlight(s,e,b.map);
+    if(marks.length){
+      try{ marks[0].scrollIntoView({block:'center',inline:'nearest'}); }catch(_){ try{ marks[0].scrollIntoView(); }catch(__){} }
+      D.addEventListener('click',clear,true);
+      return true;
+    }
+    return false;
+  }
+  function clear(){
+    try{ D.removeEventListener('click',clear,true); }catch(_){}
+    for(var i=0;i<marks.length;i++){
+      var m=marks[i],p=m.parentNode;
+      if(!p) continue;
+      while(m.firstChild) p.insertBefore(m.firstChild,m);
+      p.removeChild(m);
+      try{ p.normalize(); }catch(_){}
+    }
+    marks=[];
+  }
+  var tries=0;
+  function loop(){
+    try{
+      if(attempt()) return;
+      if(++tries<10) W.setTimeout(loop,300);
+    }catch(_){}
+  }
+  if(D.readyState==='complete') loop();
+  else W.addEventListener('load',function(){ loop(); },{once:true});
+}catch(_){}
+})();)JS";
+}
+
 }  // namespace horeyeus
