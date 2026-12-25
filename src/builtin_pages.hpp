@@ -1682,6 +1682,32 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     return o.str();
 }
 
+// ==================== DEFAULT ZOOM CHOICES ====================
+// The percentages the default-zoom select offers; picking one posts "cfg_zoom:<percent>" and the browser stores percent / 100
+// in config.default_zoom (limits 0.5 .. 2.5).
+inline const std::vector<int>& zoom_percent_options() {
+    static const std::vector<int> list = {50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250};
+    return list;
+}
+inline double zoom_from_percent(int pct) { return std::clamp(pct / 100.0, 0.5, 2.5); }
+
+// The select for the current default_zoom. A value saved by hand (say 120%) stays selectable as an extra choice.
+inline std::string settings_zoom_select(double default_zoom) {
+    const int cur = static_cast<int>(std::lround(default_zoom * 100.0));
+    std::vector<std::pair<std::string, std::string>> opts;
+    bool known = false;
+    for (int z : zoom_percent_options()) {
+        if (z == cur) known = true;
+        opts.push_back({std::to_string(z), std::to_string(z) + "%"});
+    }
+    if (!known) {
+        size_t at = 0;
+        while (at < opts.size() && std::stoi(opts[at].first) < cur) ++at;
+        opts.insert(opts.begin() + static_cast<std::ptrdiff_t>(at), {std::to_string(cur), std::to_string(cur) + "%"});
+    }
+    return settings_choice("cfg_zoom", std::to_string(cur), opts, "Default page zoom");
+}
+
 inline std::string build_settings_page_html(const UserConfig& cfg,
                                             const ExtensionsManager& exts,
                                             const std::string& initial_tab = "general",
@@ -2092,14 +2118,8 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         settings_switch("cfg_force_dark", cfg.force_dark_web, "Make websites dark (experimental)"))
         << settings_row("Split-screen tabs", "View two tabs side by side (Ctrl+\\)", "split screen tabs side by side",
                         "<button type=\"button\" class=\"btn\" onclick=\"post('split_toggle')\">Toggle split screen</button>")
-        << settings_row("Default page zoom (" + std::to_string(zoom_pct) + "%)", "Applied to new tabs", "zoom page size default", [&] {
-               std::string seg = "<div class=\"segmented\" role=\"group\" aria-label=\"Default page zoom\">";
-               for (int z : {80, 90, 100, 110, 125, 150}) {
-                   const bool on = zoom_pct == z;
-                   seg += std::string("<button type=\"button\"") + (on ? " class=\"on\"" : "") + " aria-pressed=\"" + (on ? "true" : "false") + "\" onclick=\"post('cfg_zoom:" + std::to_string(z) + "')\">" + std::to_string(z) + "%</button>";
-               }
-               return seg + "</div>";
-           }());
+        << settings_row("Default page zoom (" + std::to_string(zoom_pct) + "%)", "Applied to new tabs", "zoom page size default percent",
+                        settings_zoom_select(cfg.default_zoom));
 #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     out << settings_row("Smallest tab size", "Tabs get smaller as the window narrows or more tabs open. At this size they stop and the tab strip scrolls.",
                         "tab size width shrink small narrow scroll",

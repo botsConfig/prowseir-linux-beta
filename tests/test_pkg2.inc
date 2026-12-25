@@ -307,6 +307,23 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(horeyeus::build_onboarding_page_html(cfg), "Welcome to Prowseir"), "B32: the page behind it is the onboarding page");
     }
 
+    // ---- B66: default zoom as a select of percentages ----
+    {
+        const std::vector<int> want = {50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250};
+        CHECK(horeyeus::zoom_percent_options() == want, "B66: the zoom choices are 50..250 percent");
+        CHECK(std::fabs(horeyeus::zoom_from_percent(67) - 0.67) < 1e-9 && horeyeus::zoom_from_percent(250) == 2.5 && horeyeus::zoom_from_percent(50) == 0.5 &&
+                  horeyeus::zoom_from_percent(100) == 1.0,
+              "B66: each percentage maps to the stored default_zoom value");
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "browsing", &pm);
+        for (int z : want) CHECK(pkg2_has(html, "<option value=\"" + std::to_string(z) + "\"" + (z == 100 ? " selected" : "") + ">" + std::to_string(z) + "%</option>"),
+                                 "B66: option " + std::to_string(z) + "% is in the select");
+        CHECK(pkg2_has(html, "data-post=\"cfg_zoom\"") && pkg2_has(html, "aria-label=\"Default page zoom\""), "B66: the select posts cfg_zoom");
+        horeyeus::UserConfig odd = cfg;
+        odd.default_zoom = 1.2;
+        const std::string html2 = horeyeus::build_settings_page_html(odd, em, "browsing", &pm);
+        CHECK(pkg2_has(html2, "<option value=\"120\" selected>120%</option>"), "B66: a hand-set zoom stays selectable");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
