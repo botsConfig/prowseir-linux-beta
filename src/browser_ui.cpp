@@ -12765,9 +12765,24 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         for (auto& t : app->tabs_) if (t->web_view == req_view) { sender = t.get(); break; }
         bool replay = false;
         for (const auto& n : app->recent_act_nonces_) if (!act.nonce.empty() && n == act.nonce) replay = true;
+        // [fix4] 2: start-page switches (hide tips, hide a card) are applied BEFORE the answer: the answer sends the page back at
+        // once, and the idle callback below ran after that reload, so the page came back built from the old config.
+        bool applied_early = false;
+        if (act.ok && sender && !replay && ui_fix4::act_applies_before_answer(act.messages)) {
+            if (!act.nonce.empty()) {
+                app->recent_act_nonces_.push_back(act.nonce);
+                if (app->recent_act_nonces_.size() > 64) app->recent_act_nonces_.pop_front();
+            }
+            const std::string early_prefix = "@internal:" + app->config_.bridge_token + ":";
+            for (const auto& m : act.messages) {
+                if (!app->tab_alive(sender)) break;
+                handle_page_message(app, sender, act.back, early_prefix + m);
+            }
+            applied_early = true;
+        }
         // Answer first: an action may rebuild or close the view that owns this request.
         finish_scheme_with_string(request, page_actions::return_page(act.back), html_mime);
-        if (act.ok && sender && !replay) {
+        if (act.ok && sender && !replay && !applied_early) {
             if (!act.nonce.empty()) {
                 app->recent_act_nonces_.push_back(act.nonce);
                 if (app->recent_act_nonces_.size() > 64) app->recent_act_nonces_.pop_front();
