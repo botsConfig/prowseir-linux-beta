@@ -960,7 +960,7 @@ bool cookie_domain_under(const std::string& key, const std::string& site) {
 // cookie file (Save site data) is replaced by the cleaned live file, or removed when the wait ran out.
 void clear_cookies_at_exit(WebKitCookieManager* cm, const UserConfig& cfg, const std::string& live_dir, const std::string& saved_dir) {
     if (!cm) return;
-    struct State { UserConfig keep; WebKitCookieManager* cm = nullptr; int pending = 0; bool listed = false; };
+    struct State { UserConfig keep; WebKitCookieManager* cm = nullptr; int pending = 0; bool listed = false; size_t kept = 0; };  // [fix] item 2: kept counts the cookies that stay
     auto st = std::make_shared<State>();
     st->keep.cookie_keep_sites = cfg.cookie_keep_sites;
     st->cm = cm;
@@ -981,6 +981,8 @@ void clear_cookies_at_exit(WebKitCookieManager* cm, const UserConfig& cfg, const
                     if (e2) g_error_free(e2);
                     --(*h2)->pending;
                 }, new std::shared_ptr<State>(*h));
+            } else {
+                ++s.kept;  // [fix] item 2
             }
             soup_cookie_free(ck);
         }
@@ -993,13 +995,29 @@ void clear_cookies_at_exit(WebKitCookieManager* cm, const UserConfig& cfg, const
     }
     const bool complete = st->listed && st->pending == 0;
     std::error_code ec;
+    // [fix] item 2: the browser's cookie file lives in a per-run folder that is deleted on exit, and only saved_data/webkit_data
+    // comes back at the next start. A site on the keep list is the user's own choice to keep its cookies, so the live file (which
+    // now holds only kept cookies) is stored there, creating the folder with private modes when it does not exist yet.
+    // A site's cookies without an expiry date are session cookies: WebKit never writes them to the file, so they cannot be kept.
     const fs::path saved = fs::path(saved_dir) / "webkit_data";
-    if (!saved_dir.empty() && fs::is_directory(saved, ec)) {
+    const bool live_file = !live_dir.empty() && fs::is_regular_file(fs::path(live_dir) / "cookies.sqlite", ec);
+    const ui_fix::CookieExitPlan plan = ui_fix::cookie_exit_plan(complete, !st->keep.cookie_keep_sites.empty(), st->kept,
+                                                                 !saved_dir.empty() && fs::is_directory(saved, ec), live_file);
+    if (saved_dir.empty()) return;
+    if (plan.remove_saved) {
+        for (const char* suffix : {"", "-wal", "-shm"}) fs::remove(saved / (std::string("cookies.sqlite") + suffix), ec);
+    }
+    if (plan.create_dir) {
+        fs::create_directories(saved, ec);
+        fs::permissions(fs::path(saved_dir), fs::perms::owner_all, fs::perm_options::replace, ec);
+        fs::permissions(saved, fs::perms::owner_all, fs::perm_options::replace, ec);
+    }
+    if (plan.copy) {
         for (const char* suffix : {"", "-wal", "-shm"}) {
             const std::string name = std::string("cookies.sqlite") + suffix;
-            fs::remove(saved / name, ec);
-            if (complete && !st->keep.cookie_keep_sites.empty() && !live_dir.empty() && fs::is_regular_file(fs::path(live_dir) / name, ec))
-                fs::copy_file(fs::path(live_dir) / name, saved / name, fs::copy_options::overwrite_existing, ec);
+            if (!fs::is_regular_file(fs::path(live_dir) / name, ec)) continue;
+            fs::copy_file(fs::path(live_dir) / name, saved / name, fs::copy_options::overwrite_existing, ec);
+            fs::permissions(saved / name, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
         }
     }
 }
@@ -1102,12 +1120,15 @@ std::string site_ua_for(const std::string& url, bool private_tab) {
     return g_site_prefs.user_agent(SitePrefs::host_of(url));
 }
 
+// [fix] item 3: Settings -> smallest text size (set by apply_media_settings); applied here per page, to web pages only.
+int g_min_font_px = 0;
 void apply_site_view_settings(WebKitWebView* view, const std::string& url, bool isolated, bool tor, const std::string& default_ua,
                               bool global_allow_popups) {
     if (!view) return;
     WebKitSettings* st = webkit_web_view_get_settings(view);
     if (!st) return;
     const bool web = is_web_uri(url);
+    webkit_settings_set_minimum_font_size(st, ui_fix::min_font_for_page(web, g_min_font_px));
     const bool use_prefs = web && !isolated && !tor;
     const std::string host = use_prefs ? SitePrefs::host_of(url) : std::string();
     const std::string ua = use_prefs ? g_site_prefs.user_agent(host) : std::string();
@@ -2198,7 +2219,9 @@ void BrowserApp::apply_media_settings(WebKitSettings* settings) {
     webkit_settings_set_media_playback_allows_inline(settings, 1);
     webkit_settings_set_media_playback_requires_user_gesture(settings, 0);
     webkit_settings_set_enable_smooth_scrolling(settings, config_.smooth_scrolling ? 1 : 0);
-    webkit_settings_set_minimum_font_size(settings, static_cast<guint>(std::clamp(config_.min_font_size, 0, 24)));  // 0 = WebKit default
+    // [fix] item 3: the smallest text size is for web pages only; apply_site_view_settings sets it per page (browser pages keep 0).
+    g_min_font_px = config_.min_font_size;
+    webkit_settings_set_minimum_font_size(settings, 0);
     webkit_settings_set_enable_accelerated_2d_canvas(
         settings, (config_.smooth_media_playback || config_.hardware_acceleration) ? 1 : 0);
     webkit_settings_set_hardware_acceleration_policy(
@@ -8238,7 +8261,7 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
     app->active_downloads_.push_back({item.id, download});
     app->update_downloads_button();
     if (g_downloads_push) g_downloads_push(true);
-    app->show_status_toast(app->config_.download_dir.empty() ? "Downloading to the Downloads folder..." : "Downloading to " + app->config_.download_dir + "...", 3500);
+    // [fix] item 4: the "Downloading to ..." toast is shown from decide-destination, once the destination is known.
 
     struct DlCtx {
         BrowserApp* app;
@@ -8267,7 +8290,9 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 }
                 g_object_unref(dlg);
                 if (picked.empty()) {
-                    for (auto& entry : c->app->downloads_) if (entry.id == c->id) { entry.status = "canceled"; break; }
+                    // [fix] item 4: the row and the toast carry the suggested file name, not the placeholder
+                    const std::string sugg_name = fs::path(suggested ? suggested : "").filename().string();
+                    for (auto& entry : c->app->downloads_) if (entry.id == c->id) { entry.status = "canceled"; if (!sugg_name.empty()) entry.filename = sugg_name; break; }
                     webkit_download_cancel(dl);
                     return 1;
                 }
@@ -8282,6 +8307,7 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
             }
             webkit_download_set_allow_overwrite(dl, 1);
             webkit_download_set_destination(dl, path_to_file_uri(dest).c_str());
+            c->app->show_status_toast("Downloading to " + dest.parent_path().string() + "...", 3500);  // [fix] item 4: after the destination is chosen
             {
                 // [save] download defects: the row was built with the placeholder name and an empty path, and the page only
                 // patches the badge and bar of an existing row. Mark this row stale (the page then rebuilds it) and push.
@@ -8349,7 +8375,7 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
             if (g_downloads_push) g_downloads_push(true);
-            c->app->show_status_toast((canceled ? "DOWNLOAD CANCELED: " : "DOWNLOAD FAILED: ") + name, 6000);
+            c->app->show_status_toast((canceled ? "Download cancelled: " : "DOWNLOAD FAILED: ") + name, 6000);  // [fix] item 4
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 
