@@ -89,5 +89,33 @@ static int run_scripts_tests() {
         CHECK(a.find(".submit(") == std::string::npos && a.find("requestSubmit") == std::string::npos &&
                   a.find("'submit'") == std::string::npos, "autofill never submits the form");
     }
+    // ---- A27 reader view ----
+    {
+        const std::string r = reader_extract_js();
+        CHECK(r.rfind("(function(){", 0) == 0, "reader is an IIFE");
+        CHECK(r.find("__horeyeus_reader_root") != std::string::npos, "reader guards double injection and names its layer");
+        CHECK(r.find("return false") != std::string::npos && r.find("<500") != std::string::npos, "reader evaluates to false without an article");
+        for (const char* skip : {"nav:1", "aside:1", "footer:1", "header:1", "form:1", "comments?", "aria-hidden", "script:1", "style:1", "iframe:1"})
+            CHECK(r.find(skip) != std::string::npos, std::string("reader skips ") + skip);
+        for (const char* el : {"createElement('p')", "createElement('figure')", "createElement('blockquote')", "createElement('pre')",
+                               "createElement('figcaption')", "createElement(tag)", "createElement('h'+", "createElement('hr')", "createElement('img')",
+                               "createElement('a')", "'Back to page'"})
+            CHECK(r.find(el) != std::string::npos, std::string("reader builds ") + el);
+        CHECK(r.find("byline") != std::string::npos && r.find("[rel=\"author\"]") != std::string::npos, "reader finds a byline");
+        CHECK(r.find("prefers-color-scheme:dark") != std::string::npos, "reader respects prefers-color-scheme");
+        CHECK(r.find("attachShadow({mode:'closed'})") != std::string::npos, "reader isolates its styles in a shadow root");
+        CHECK(r.find("RE_LINK=/^(https?:|mailto:)/i") != std::string::npos, "reader limits link schemes");
+        CHECK(r.find("data:image") != std::string::npos, "reader limits image sources");
+        CHECK(r.find("innerHTML") == std::string::npos && r.find("outerHTML") == std::string::npos && r.find("insertAdjacentHTML") == std::string::npos &&
+                  r.find("cloneNode") == std::string::npos && r.find("eval(") == std::string::npos && r.find("document.write") == std::string::npos,
+              "reader never copies page markup (no innerHTML, cloneNode, eval)");
+        CHECK(r.find("setAttribute('on") == std::string::npos && r.find("createElement('script')") == std::string::npos,
+              "reader creates no script or event-handler attributes");
+        CHECK(r.find("fetch(") == std::string::npos && r.find("XMLHttpRequest") == std::string::npos && r.find("postMessage") == std::string::npos &&
+                  r.find("sendBeacon") == std::string::npos, "reader sends nothing anywhere");
+        CHECK(r.find("e.key==='Escape'") != std::string::npos && r.find("btn.addEventListener('click'") != std::string::npos,
+              "reader has a Back to page control and Escape");
+        for (unsigned char c : r) CHECK(c < 0x80, "reader script is ASCII only");
+    }
     return 0;
 }
