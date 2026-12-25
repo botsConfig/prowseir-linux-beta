@@ -823,6 +823,15 @@ static int run_logic_b_gaps_tests() {
     CHECK(gp::notice_action_kind("open") == 1 && gp::notice_action_kind("folder") == 2, "B91: our two action keys");
     CHECK(gp::notice_action_kind("default") == 0 && gp::notice_action_kind("") == 0 && gp::notice_action_kind("OPEN") == 0 && gp::notice_action_kind("rm -rf") == 0,
           "B91: any other key is ignored");
+    // A48: the privacy panel rows
+    {
+        const std::vector<std::pair<std::string, int>> top = {{"ads.example", 12}, {"t.example", 1}, {"", 5}, {"x.example", 0}, {"y.example", 3}, {"z.example", 2}};
+        const auto rows = gp::top_blocked_rows(top, 3);
+        CHECK(rows.size() == 3 && rows[0] == "ads.example \xE2\x80\x94 12 blocks" && rows[1] == "t.example \xE2\x80\x94 1 block" && rows[2] == "y.example \xE2\x80\x94 3 blocks",
+              "A48: three rows, singular and plural, empty host and zero count skipped");
+        CHECK(gp::top_blocked_rows({}, 3).empty(), "A48: no rows when nothing was blocked");
+        CHECK(gp::top_blocked_rows({{"a\nb.example", 2}}, 3)[0].find('\n') == std::string::npos, "A48: a host is one line");
+    }
     // A59: the autosave the menu entry reads. Newest first, and clearing removes every file.
     {
         const fs::path dir = test_tmp_path("gaps-autosave");

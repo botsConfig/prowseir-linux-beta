@@ -111,5 +111,19 @@ inline int notice_action_kind(const std::string& key) {
     return 0;
 }
 
+// ---- A48: the top blocked trackers in the privacy panel ---------------------------------------------------------------------
+// Plain rows "host - N blocked" for the first `n` entries (already sorted by PrivacyManager::top_blocked). Hosts come from
+// network requests: one line, capped, control characters dropped. Entries without a host or count are skipped.
+inline std::vector<std::string> top_blocked_rows(const std::vector<std::pair<std::string, int>>& top, size_t n = 3) {
+    std::vector<std::string> out;
+    for (const auto& e : top) {
+        if (out.size() >= n) break;
+        const std::string host = uitabs::plain_line(e.first, 60);
+        if (host.empty() || e.second <= 0) continue;
+        out.push_back(host + " \xE2\x80\x94 " + std::to_string(e.second) + (e.second == 1 ? " block" : " blocks"));
+    }
+    return out;
+}
+
 }  // namespace ui_gaps
 }  // namespace horeyeus
