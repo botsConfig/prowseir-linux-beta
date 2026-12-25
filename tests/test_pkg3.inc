@@ -298,6 +298,29 @@ static int run_pkg3_tests() {
         CHECK(!has(hy::build_load_error_page_html(cfg, "javascript:alert(1)", "Network is unreachable"), "addEventListener('online'"), "never for an address that gets no retry");
     }
 
+    // ---- B55 / B65 / B96 empty states ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        const std::string pw0 = hy::build_passwords_page_html(true, true, {}, on, "");
+        CHECK(has(pw0, "No saved passwords yet") && has(pw0, ">Import from a CSV file</a>") && has(pw0, ">Import from another browser</a>") && has(pw0, "href=\"horeyeus://import/#csv-import\"") &&
+                  has(pw0, "href=\"horeyeus://import/\""),
+              "empty passwords page text and import buttons");
+        const std::string pw1 = hy::build_passwords_page_html(true, true, {hy::VaultEntry{}}, on, "");
+        CHECK(!has(pw1, "No saved passwords yet") && !has(pw1, "Import from a CSV file"), "no empty text when passwords exist");
+        CHECK(has(hy::build_import_page_html({}, on, true, true), "id=\"csv-import\""), "the import page has the CSV section the button points at");
+        const std::string pk0 = hy::build_passkeys_page_html({}, cfg, "");
+        CHECK(has(pk0, "No passkeys yet") && has(pk0, "Sites that support passkeys will offer to create one when you sign in."), "empty passkeys text");
+        const std::string pk1 = hy::build_passkeys_page_html({hy::passkeys::PasskeyEntry{}}, cfg, "");
+        CHECK(!has(pk1, "No passkeys yet") && !has(pk1, "Sites that support passkeys will offer"), "no empty text when passkeys exist");
+        hy::ReadingList rl;
+        const std::string rd0 = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(has(rd0, "Use the reading list button or the command palette (Ctrl+K) to add the current page."), "empty reading list text");
+        rl.add("https://a.example/", "A", 10);
+        const std::string rd1 = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(!has(rd1, "command palette (Ctrl+K)") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
+    }
+
     // ---- B46 slash focuses search ----
     {
         const std::vector<hy::VaultEntry> vault = {hy::VaultEntry{}};
