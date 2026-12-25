@@ -2054,6 +2054,16 @@ document.addEventListener('DOMContentLoaded',()=>{
         << settings_row("Strip tracking parameters from links", "Remove utm_*, fbclid, gclid, msclkid, igshid, yclid and mc_* tags when you navigate (off by default)",
                         "strip tracking parameters utm fbclid gclid clean urls",
                         settings_switch("cfg_cleantrack", cfg.strip_tracking_params, "Strip tracking parameters from links"))
+        << settings_row("Block ads and trackers with a filter list", "Prowseir never downloads a list by itself. Download one in EasyList format yourself and give its file below.",
+                        "ads trackers filter list easylist adblock block ublock",
+                        settings_switch("cfg_adblock", cfg.adblock_enabled, "Block ads and trackers with a filter list"))
+        << settings_row("Filter list file", cfg.filter_list_path.empty() || cfg.filter_list_file_exists()
+                                                ? "Full path of the list file, for example /home/you/easylist.txt"
+                                                : "The file was not found. Check the path.",
+                        "filter list file path easylist adblock",
+                        "<input id=\"cfg-filter-list\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" +
+                            html_escape(UserConfig::valid_filter_list_path(cfg.filter_list_path) ? cfg.filter_list_path : std::string()) + "\" aria-label=\"Filter list file\">"
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_filter_list:'+document.getElementById('cfg-filter-list').value.trim());flashSaved()\">Save</button>")
         << settings_row("Progress and badges on the home page", "Daily streak, progress rings and badges. Counted and stored only on this computer, never sent anywhere (on by default)",
                         "engagement streak badges achievements progress rings home stats",
                         settings_switch("cfg_engage", cfg.engagement_badges_enabled, "Progress and badges on the home page"))

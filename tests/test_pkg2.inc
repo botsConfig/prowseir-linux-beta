@@ -408,6 +408,35 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "data-post=\"cfg_spell\" checked"), "A42: the toggle is on by default");
     }
 
+    // ---- A40: filter-list blocking ----
+    {
+        using horeyeus::UserConfig;
+        UserConfig fresh;
+        CHECK(!fresh.adblock_enabled && fresh.filter_list_path.empty(), "A40: blocking is off and no list is set by default");
+        CHECK(UserConfig::valid_filter_list_path("/home/me/easylist.txt") && !UserConfig::valid_filter_list_path("") && !UserConfig::valid_filter_list_path("relative/list.txt") &&
+                  !UserConfig::valid_filter_list_path("/a\nb") && !UserConfig::valid_filter_list_path(std::string(1100, '/')),
+              "A40: only an absolute one-line path is accepted");
+        const fs::path list = dir / "easylist.txt";
+        { std::ofstream(list) << "||ads.example^\n"; }
+        UserConfig a;
+        a.adblock_enabled = true;
+        a.filter_list_path = list.string();
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.adblock_enabled && b.filter_list_path == a.filter_list_path && b.filter_list_file_exists(), "A40: both fields round-trip and the file is found");
+        UserConfig c;
+        c.import_config_text("filter_list_path=not/absolute\nadblock_enabled=1\n");
+        CHECK(c.adblock_enabled && c.filter_list_path.empty(), "A40: a bad path in the file is dropped");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "privacy", &pm);
+        CHECK(pkg2_has(html, "Block ads and trackers with a filter list") && pkg2_has(html, "Prowseir never downloads a list by itself.") &&
+                  pkg2_has(html, "data-post=\"cfg_adblock\" checked") && pkg2_has(html, "id=\"cfg-filter-list\"") && pkg2_has(html, "post('cfg_filter_list:'"),
+              "A40: the toggle, the path field and the note are in Privacy");
+        UserConfig gone = a;
+        gone.filter_list_path = (dir / "missing.txt").string();
+        CHECK(pkg2_has(horeyeus::build_settings_page_html(gone, em, "privacy", &pm), "The file was not found. Check the path."), "A40: a missing file is pointed out");
+        CHECK(pkg2_has(horeyeus::build_settings_page_html(cfg, em, "privacy", &pm), "data-post=\"cfg_adblock\" onchange"), "A40: the toggle is off by default");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

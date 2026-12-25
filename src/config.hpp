@@ -248,6 +248,8 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool adblock_enabled = false;     // block ads and trackers with the filter list below (never downloads a list itself)
+    std::string filter_list_path;     // "" or the absolute path of an EasyList-format file the user downloaded
     bool spell_check = true;                  // check spelling in text fields with dictionaries installed on this computer
     std::string spell_check_languages;        // "" = the interface language; else a comma list like "en_US,de_DE" (see sanitize_spell_languages)
     std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
@@ -320,6 +322,18 @@ struct UserConfig {
         std::string item;
         while (std::getline(in, item, ',')) out.push_back(item);
         return out;
+    }
+
+    // A path the filter-list setting accepts: absolute, one line, no control characters. The file need not exist yet
+    // (it may sit on a drive that is not mounted); use filter_list_file_exists() before reading it.
+    static bool valid_filter_list_path(const std::string& p) {
+        if (p.empty() || p.size() > 1024) return false;
+        for (unsigned char c : p) if (c < 0x20 || c == 0x7F) return false;
+        return path_from_utf8(p).is_absolute();
+    }
+    bool filter_list_file_exists() const {
+        std::error_code ec;
+        return valid_filter_list_path(filter_list_path) && std::filesystem::is_regular_file(path_from_utf8(filter_list_path), ec);
     }
 
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
@@ -1067,6 +1081,10 @@ struct UserConfig {
                 spell_check = !(v == "0" || v == "false" || v == "off");
             } else if (k == "spell_check_languages") {
                 spell_check_languages = sanitize_spell_languages(v);
+            } else if (k == "adblock_enabled") {
+                adblock_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "filter_list_path") {
+                filter_list_path = valid_filter_list_path(v) ? v : "";
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1148,6 +1166,8 @@ struct UserConfig {
             << "startup_url=" << startup_url << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
+            << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
+            << "filter_list_path=" << filter_list_path << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1240,6 +1260,8 @@ struct UserConfig {
             << "startup_url=" << startup_url << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
+            << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
+            << "filter_list_path=" << filter_list_path << "\n"
             << beta.export_text();
     }
 };
