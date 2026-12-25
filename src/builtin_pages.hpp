@@ -20,6 +20,7 @@
 #include "gtk_icons.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <ctime>
 #include <cctype>
 #include <cmath>
@@ -1015,7 +1016,8 @@ inline std::string home_progress_html(const EngagementStats& s, int today, size_
 
     std::ostringstream out;
     out << "<section class=\"prog\" aria-labelledby=\"prog-h\"><div class=\"prog-head\"><h2 id=\"prog-h\">" << art::img("deco/sparkle", false, 24, 24) << "Your progress</h2>"
-        << "<a href=\"horeyeus://settings/?tab=privacy\">Progress settings</a></div><div class=\"rings\">"
+        << "<span><a href=\"horeyeus://settings/?tab=privacy\">Progress settings</a>"
+        << "<a href=\"#\" role=\"button\" data-hide-card=\"progress\">Hide this card</a></span></div><div class=\"rings\">"
         << ring(p1, std::to_string(cur), title1, sub1, label1)
         << ring(p2, std::to_string(w), title2, sub2, label2)
         << ring(p3, std::to_string(earned), title3, sub3, label3)
@@ -1073,13 +1075,20 @@ inline std::string home_background_css(const UserConfig& cfg) {
     return css;
 }
 
+// "Hide this card" at the bottom of a start page card. The click handler (home script) posts the existing cfg_home_show message
+// with "card-<id>:0" and removes the card; Settings -> Start page -> "Show hidden cards" brings every hidden card back.
+inline std::string home_hide_card_row(const std::string& id) {
+    return "<div class=\"row\"><span class=\"row-desc\">You can show it again in Settings.</span><button type=\"button\" class=\"btn btn-ghost btn-sm\" data-hide-card=\"" + id +
+           "\">Hide this card</button></div>";
+}
+
 // Extensions card of the reskins' start pages: a switch and the extension's own buttons per row.
 inline std::string home_extensions_card_html(const std::vector<HoreyeusExtension>* exts, bool open) {
     std::ostringstream o;
     o << "<details class=\"card home-ext\"" << (open ? " open" : "") << "><summary>Extensions</summary>";
     if (!exts || exts->empty()) {
         o << "<div class=\"row\"><div><span class=\"row-title\">No extensions yet</span><span class=\"row-desc\">Add tools that change how websites look and work.</span></div>"
-             "<a class=\"btn\" href=\"horeyeus://extensions/\">Add extensions</a></div></details>";
+             "<a class=\"btn\" href=\"horeyeus://extensions/\">Add extensions</a></div>" << home_hide_card_row("extensions") << "</details>";
         return o.str();
     }
     for (const auto& e : *exts) {
@@ -1098,7 +1107,7 @@ inline std::string home_extensions_card_html(const std::vector<HoreyeusExtension
         o << "<label class=\"switch\"><span class=\"sr-only\">Enable " << name << "</span><input type=\"checkbox\" role=\"switch\" data-ext-toggle data-ext-id=\"" << id
           << "\"" << (e.enabled ? " checked" : "") << "><span class=\"track\"></span></label></div></div>";
     }
-    o << "<div class=\"row\"><span class=\"row-desc\">Actions run on your most recent website tab.</span><a class=\"btn btn-sm\" href=\"horeyeus://extensions/\">Manage extensions</a></div></details>";
+    o << "<div class=\"row\"><span class=\"row-desc\">Actions run on your most recent website tab.</span><a class=\"btn btn-sm\" href=\"horeyeus://extensions/\">Manage extensions</a></div>" << home_hide_card_row("extensions") << "</details>";
     return o.str();
 }
 
@@ -1108,6 +1117,33 @@ document.addEventListener('click',function(e){const t=e.target&&e.target.closest
 if(t.hasAttribute('data-ext-toggle')){post('ext_toggle:'+id);setTimeout(function(){location.reload();},180);return;}
 const act=t.dataset.extAction||'';if(!/^[a-z0-9_-]{1,24}$/.test(act))return;post('ext_action:'+id+':'+act);});
 )JS";
+}
+
+// ==================== START PAGE TIPS ====================
+// One short tip under the search box, a different one on each load, with a "Hide tips" link. Plain text and <kbd> only (trusted, built here).
+// The link posts the existing cfg_home_show message ("tips:0"); Settings -> Start page has the switch that brings the tips back (show_tips).
+inline const std::vector<std::string>& home_tips() {
+    static const std::vector<std::string> tips = {
+        "Tip: <kbd>Ctrl+K</kbd> opens Quick find for tabs, actions and bookmarks",
+        "Tip: <kbd>Ctrl+Shift+T</kbd> reopens the tab you closed last",
+        "Tip: <kbd>Ctrl+L</kbd> jumps to the address bar",
+        "Tip: type a search keyword and your words in the address bar, for example <kbd>w cats</kbd>, to search one site",
+        "Tip: <kbd>Ctrl+Shift+Delete</kbd> clears your browsing data"};
+    return tips;
+}
+
+// The next tip to show: every load takes the following one, starting at a different tip on each run of the browser.
+inline size_t home_next_tip_index() {
+    static std::atomic<size_t> counter{static_cast<size_t>(std::time(nullptr))};
+    return counter.fetch_add(1) % home_tips().size();
+}
+
+// "" when the tips are off. Same look as the keyboard hint above it (class hint, kbd, a plain link).
+inline std::string home_tip_html(const UserConfig& cfg, size_t index) {
+    if (!cfg.show_tips) return std::string();
+    const auto& tips = home_tips();
+    return "<p class=\"hint home-tip\" id=\"home-tip\">" + tips[index % tips.size()] +
+           " &nbsp;&middot;&nbsp; <a href=\"#\" role=\"button\" onclick=\"return hideTips()\">Hide tips</a></p>";
 }
 
 // Placeholder of the start page search box: names the search engine in use ("Search with DuckDuckGo or type an address").
@@ -1187,6 +1223,11 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
 document.addEventListener('click',e=>{const d=document.getElementById('eng');if(d&&d.open&&!d.contains(e.target))d.open=false;});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.getElementById('eng');if(d&&d.open){d.open=false;document.getElementById('q').focus();}}});
+// Hide tips: the link under the search box posts the cfg_home_show switch with tips:0 and drops the tip at once.
+function hideTips(){post('cfg_home_show:tips:0');const t=document.getElementById('home-tip');if(t)t.remove();return false;}
+// Hide a card: "Hide this card" posts the cfg_home_show switch with card-<id>:0 and removes the card at once.
+document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('[data-hide-card]'):null;if(!b)return;e.preventDefault();
+ const id=b.dataset.hideCard||'';if(!/^[a-z]{1,16}$/.test(id))return;post('cfg_home_show:card-'+id+':0');const c=b.closest('details.card,section.prog');if(c)c.remove();});
 // Remove a top site: the x on a tile hides it; Undo stays for 5 seconds. Both post the same message.
 const TOP_SITE_MSG='top-site-hide';let tsTimer=0,tsLast=null;
 function tsPost(host,undo){post(TOP_SITE_MSG+':'+JSON.stringify(undo?{host:host,undo:true}:{host:host}));}
@@ -1257,7 +1298,8 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
         << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"" << html_escape(home_search_placeholder(engine_label, cur_engine == "custom" && engine_label == "Custom")) << "\">"
         << "<button class=\"go\" type=\"submit\" aria-label=\"Search\" title=\"Search\">&rarr;</button>" << home_suggest_markup(cfg.suggestion_animation_enabled) << "</form>"
-        << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
+        << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p>"
+        << home_tip_html(cfg, home_next_tip_index()) << "</section>";
 
     // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
     if (cfg.home_show_sites) {
@@ -1298,23 +1340,23 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         else out << "<p class=\"hint tiles-empty\">Sites you visit often will show up here.</p>";
     }
 
-    const std::string progress = ((eng && cfg.engagement_badges_enabled) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
+    const std::string progress = ((eng && cfg.engagement_badges_enabled && !cfg.is_home_card_hidden("progress")) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
     std::ostringstream cards;
-    if (cfg.home_show_tools) cards
+    if (cfg.home_show_tools && !cfg.is_home_card_hidden("tools")) cards
         << "<details class=\"card\"" << card_open << "><summary>Workspace tools</summary>"
         << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("type") << "</span><div class=\"grow\"><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, checklists, images and mind maps on one board.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://bookmarks/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("archive") << "</span><div class=\"grow\"><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://history/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("history") << "</span><div class=\"grow\"><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << " pages saved on this device</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://downloads/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("storage") << "</span><div class=\"grow\"><span class=\"row-title\">Downloads</span><span class=\"row-desc\">Files saved from this session.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
-        << "</details>";
-    if (cfg.home_show_driftline) cards
+        << home_hide_card_row("tools") << "</details>";
+    if (cfg.home_show_driftline && !cfg.is_home_card_hidden("driftline")) cards
         << "<details class=\"card\"" << card_open << "><summary>Driftline</summary>"
         << "<div class=\"row\">" << art::img("drift/chat", false, 56, 56) << "<div class=\"grow\"><span class=\"row-title\">Private chat</span><span class=\"row-desc\">End-to-end encrypted conversations over goudp://. Paste a chat address, find a friend or run your own server.</span></div>"
         << "<div class=\"row-ctl\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"showDriftline()\" aria-haspopup=\"dialog\">Driftline chat</button></div></div>"
         << "<div class=\"row\"><div><span class=\"row-title\">Learn more</span><span class=\"row-desc\">Hosted servers, the Android app and docs.</span></div>"
         << "<div class=\"row-ctl\"><a class=\"btn\" href=\"https://horeyeus.com/#dl-hub\">horeyeus.com</a></div></div>"
-        << "</details>";
-    if (!layout.empty()) cards << home_extensions_card_html(exts, *card_open != 0);
+        << home_hide_card_row("driftline") << "</details>";
+    if (!layout.empty() && !cfg.is_home_card_hidden("extensions")) cards << home_extensions_card_html(exts, *card_open != 0);
     // The reskins place the progress card among the other cards; the classic page prints it under its home cards.
     if (!cards.str().empty()) out << "<div class=\"home-cards\">" << (layout.empty() ? std::string() : progress) << cards.str() << "</div>";
     if (layout.empty()) out << progress;
@@ -1813,9 +1855,13 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     }
     o << "</div><div class=\"card\" id=\"start-page\" data-keywords=\"start page home greeting sites tools driftline background picture\">" << card_title("flag", "Start page") << ""
       << settings_row("Greeting", "", "greeting hello start page", settings_switch("cfg_home_show:greeting", cfg.home_show_greeting, "Show the greeting"))
+      << settings_row("Tips", "One short tip under the search box", "tips hints start page", settings_switch("cfg_home_show:tips", cfg.show_tips, "Show tips on the start page"))
       << settings_row("Top sites", "Your bookmarks and recent sites", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"))
       << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
       << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
+      << settings_row("Hidden cards", "Cards you hid with Hide this card on the start page", "hidden cards show restore start page",
+                      std::string("<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_show:cards:1');this.disabled=true;flashSaved()\"") +
+                          (UserConfig::sanitize_hidden_home_cards(cfg.hidden_home_cards).empty() ? " disabled" : "") + ">Show hidden cards</button>")
       << settings_row("Background colour", "Replaces the theme colour behind the start page", "background colour color start page",
                       "<input id=\"cfg-home-bg\" type=\"color\" aria-label=\"Start page background colour\" value=\"" +
                           html_escape(cfg.home_background.empty() ? cfg.palette().bg : cfg.home_background) + "\">"
