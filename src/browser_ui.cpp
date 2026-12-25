@@ -613,6 +613,29 @@ bool spawn_browser_window(const std::string& url) {
 #endif
 }
 
+// Runs xdg-open on a path or address, detached (same double fork as the AI folder button).
+void open_path_detached(const std::string& path) {
+#if !defined(_WIN32)
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::setsid();
+        if (::fork() != 0) ::_exit(0);
+        char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
+        ::execvp("xdg-open", argv);
+        ::_exit(127);
+    } else if (child > 0) {
+        int st = 0;
+        ::waitpid(child, &st, 0);
+    }
+#else
+    (void)path;
+#endif
+}
+
+// Set by BrowserApp::init_ui: sends the current download list to every open downloads tab. force=false is
+// throttled to about 4 per second (progress); every state change passes force=true.
+std::function<void(bool)> g_downloads_push;
+
 std::shared_ptr<std::atomic<bool>>& app_alive_flag() {
     static auto* flag = new std::shared_ptr<std::atomic<bool>>(std::make_shared<std::atomic<bool>>(true));
     return *flag;
@@ -637,6 +660,7 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
 }
 
 BrowserApp::~BrowserApp() {
+    g_downloads_push = nullptr;
     if (app_alive_flag()) app_alive_flag()->store(false);
     passkeys_.reset();  // cancels open passkey ceremonies and joins their worker threads
     ai_bridge_.reset();
@@ -2898,6 +2922,16 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     site_rules_.load(UserConfig::data_root_dir());
     keymap_.load(UserConfig::data_root_dir());
 
+    g_downloads_push = [this](bool force) {
+        static gint64 last_push = 0;
+        const gint64 now = g_get_monotonic_time();
+        if (!force && now - last_push < 250000) return;
+        last_push = now;
+        const std::string js = build_downloads_update_js(downloads_);
+        for (const auto& t : tabs_)
+            if (t->web_view && t->uri.rfind("horeyeus://downloads", 0) == 0)
+                webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+    };
     wdm_ = webkit_website_data_manager_new(
         "base-data-directory", privacy_.data_dir().c_str(),
         "base-cache-directory", privacy_.cache_dir().c_str(),
@@ -6717,6 +6751,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
     app->downloads_.push_back(item);
     app->active_downloads_.push_back({item.id, download});
     app->update_downloads_button();
+    if (g_downloads_push) g_downloads_push(true);
     app->show_status_toast(app->config_.download_dir.empty() ? "Downloading to the Downloads folder..." : "Downloading to " + app->config_.download_dir + "...", 3500);
 
     struct DlCtx {
@@ -6759,6 +6794,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
                     break;
                 }
             }
+            if (g_downloads_push) g_downloads_push(false);
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 
@@ -6782,6 +6818,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
                                [&](const ActiveDownload& a) { return a.id == c->id; }),
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
+            if (g_downloads_push) g_downloads_push(true);
             c->app->show_status_toast((canceled ? "DOWNLOAD CANCELED: " : "DOWNLOAD FAILED: ") + name, 6000);
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -6812,9 +6849,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
                                [&](const ActiveDownload& a) { return a.id == c->id; }),
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
-            if (c->app->current_tab_ && c->app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0) {
-                c->app->load_uri_in_tab(c->app->current_tab_, "horeyeus://downloads/");
-            }
+            if (g_downloads_push) g_downloads_push(true);
             if (completed) c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -7648,8 +7683,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg == "dl_clear_done:") {
         port::drop_finished_downloads(app->downloads_);
         app->update_downloads_button();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://downloads/");
+        if (g_downloads_push) g_downloads_push(true);
     } else if (msg.rfind("dl_cancel:", 0) == 0) {
         const std::string id = msg.substr(10);
         for (auto& d : app->downloads_) {
@@ -7661,8 +7695,36 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             break;
         }
         app->update_downloads_button();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://downloads/");
+        if (g_downloads_push) g_downloads_push(true);
+    } else if (trusted && (msg.rfind("download-open:", 0) == 0 || msg.rfind("download-show:", 0) == 0 ||
+                           msg.rfind("download-copy-link:", 0) == 0)) {
+        // Row actions: the id must be one of our own list entries; the page never supplies a path.
+        const bool open_it = msg.rfind("download-open:", 0) == 0, show_it = msg.rfind("download-show:", 0) == 0;
+        const std::string id = msg.substr(msg.find(':') + 1);
+        const DownloadItemInfo* hit = nullptr;
+        for (const auto& d : app->downloads_) if (std::to_string(d.id) == id) { hit = &d; break; }
+        if (!hit) return;
+        if (!open_it && !show_it) {
+            if (!hit->url.empty()) { app->copy_text_to_clipboard(hit->url); app->show_status_toast("LINK COPIED", 2500); }
+        } else if (hit->status != "completed" || hit->dest_path.empty()) {
+            app->show_status_toast("That download is not finished.", 3500);
+        } else {
+            std::error_code fec;
+            const fs::path dest(hit->dest_path);
+            if (!fs::exists(dest, fec)) {
+                app->show_status_toast("The file is gone: " + dest.filename().string(), 5000);
+            } else if (show_it) {
+                open_path_detached(dest.parent_path().string());  // the folder that holds it
+            } else {
+                std::string ext = dest.extension().string();
+                for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                static const char* kRisky[] = {".desktop", ".sh", ".run", ".bin", ".appimage", ".jar", ".exe", ".bat", ".cmd", ".com", ".scr", ".ps1", ".command"};
+                bool risky = false;
+                for (const char* r : kRisky) if (ext == r) risky = true;
+                if (risky) app->show_status_toast("Programs are not opened from here; use Show in folder.", 6000);
+                else open_path_detached(dest.string());
+            }
+        }
     } else if (msg == "dl_open_dir:") {
         app->show_status_toast("Downloads folder: " + platform::downloads_dir().string(), 7500);
     } else if (msg.rfind("site_save:", 0) == 0) {
@@ -8549,7 +8611,8 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         return;
     }
     if (host == "downloads") {
-        send_html(build_downloads_page_html(app->downloads_, app->config_));
+        send_html(build_downloads_page_html(app->downloads_, app->config_,
+                                            app->config_.download_folder(platform::downloads_dir()).string()));
         return;
     }
     if (host == "history") {
