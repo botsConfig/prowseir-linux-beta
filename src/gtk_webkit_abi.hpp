@@ -322,6 +322,12 @@ struct GtkFileFilter;
 GtkFileChooserNative* gtk_file_chooser_native_new(const gchar* title, GtkWindow* parent, gint action,
                                                   const gchar* accept_label, const gchar* cancel_label);
 gint gtk_native_dialog_run(GtkNativeDialog* self);
+struct GtkDialog;
+GtkWidget* gtk_dialog_new(void);
+GtkWidget* gtk_dialog_add_button(GtkDialog* dialog, const gchar* button_text, gint response_id);
+GtkWidget* gtk_dialog_get_content_area(GtkDialog* dialog);
+void gtk_dialog_set_default_response(GtkDialog* dialog, gint response_id);
+gint gtk_dialog_run(GtkDialog* dialog);
 GtkFileFilter* gtk_file_filter_new(void);
 void gtk_file_filter_set_name(GtkFileFilter* filter, const gchar* name);
 void gtk_file_filter_add_pattern(GtkFileFilter* filter, const gchar* pattern);

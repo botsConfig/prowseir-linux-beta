@@ -3250,6 +3250,35 @@ void BrowserApp::build_window() {
             if (e) g_error_free(e);
         }
     }
+    // Closing a window that holds several tabs asks first (Settings: confirm closing many tabs). Not when the tabs
+    // come back at the next start anyway. Returning TRUE keeps the window.
+    horeyeus_signal_connect(window_, "delete-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        static bool asking = false;
+        if (asking || !app->config_.confirm_close_tabs || app->config_.restore_tabs || app->tabs_.size() < 2) return 0;
+        asking = true;
+        GtkWidget* dlg = gtk_dialog_new();
+        gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "Close tabs");
+        gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(app->window_));
+        gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
+        gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
+        GtkWidget* box = gtk_dialog_get_content_area(reinterpret_cast<GtkDialog*>(dlg));
+        GtkWidget* lbl = gtk_label_new(("Close " + std::to_string(app->tabs_.size()) + " tabs?").c_str());
+        GtkWidget* again = gtk_check_button_new_with_label("Don't ask again");
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), lbl, 0, 0, 12);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), again, 0, 0, 6);
+        gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), "Cancel", 1);
+        gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), "Close tabs", 2);
+        gtk_dialog_set_default_response(reinterpret_cast<GtkDialog*>(dlg), 1);
+        gtk_widget_show_all(box);
+        const gint answer = gtk_dialog_run(reinterpret_cast<GtkDialog*>(dlg));
+        const bool never_ask = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(again)) != 0;
+        gtk_widget_destroy(dlg);
+        asking = false;
+        if (answer != 2) return 1;  // cancelled or the dialog was dismissed: keep the window
+        if (never_ask) { app->config_.confirm_close_tabs = false; app->config_.save(); }
+        return 0;
+    }), this);
     horeyeus_signal_connect(window_, "destroy", reinterpret_cast<GCallback>(on_window_destroy), this);
     horeyeus_signal_connect(window_, "key-press-event", reinterpret_cast<GCallback>(on_window_key_press), this);
     horeyeus_signal_connect(window_, "key-release-event", reinterpret_cast<GCallback>(on_window_key_release), this);
