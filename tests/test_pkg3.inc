@@ -253,7 +253,8 @@ static int run_pkg3_tests() {
         const std::string page = hy::build_downloads_page_html({}, cfg);
         CHECK(has(page, "window.__dlUpdate=function(rows)") && has(page, "function dlRender()"), "the page defines window.__dlUpdate");
         CHECK(has(page, "r.dataset.status!==d.status") && has(page, "dlPatch(r,d)"), "rows are updated in place, not the whole page");
-        CHECK(!has(page, "location.reload"), "an update never reloads the page");
+        // The update script only: the "Remember downloads" switch in the header reloads the page on purpose.
+        CHECK(!has(page.substr(0, page.find("</script>")), "location.reload"), "an update never reloads the page");
         std::vector<hy::DownloadItemInfo> dls = {{3, "ev\"il</script>.zip", "https://e.org/x?a=1&b=2", "/d/x\\y.zip", "failed: no <space>\n", 0.25, 99},
                                                   {4, "ok.zip", "https://e.org/ok", "/d/ok.zip", "downloading", 1.5, 5}};
         const std::string json = hy::build_downloads_rows_json(dls);
