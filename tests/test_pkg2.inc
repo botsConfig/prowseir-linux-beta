@@ -635,6 +635,24 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(horeyeus::build_reskins_page_html(cfg, true, &found), "data-step=\"import\""), "B59: the first-run reskins page passes the list on");
     }
 
+    // ---- A63: smooth scrolling ----
+    {
+        using horeyeus::UserConfig;
+        UserConfig fresh;
+        CHECK(fresh.smooth_scrolling, "A63: smooth scrolling is on by default");
+        UserConfig a;
+        a.smooth_scrolling = false;
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(!b.smooth_scrolling && pkg2_has(a.export_config_text(), "smooth_scrolling=0\n"), "A63: the choice round-trips");
+        UserConfig c;
+        c.import_config_text("smooth_scrolling=off\n");
+        CHECK(!c.smooth_scrolling, "A63: off is read");
+        CHECK(pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "data-post=\"cfg_smooth_scroll\" checked") &&
+                  !pkg2_has(horeyeus::build_settings_page_html(a, em, "browsing", &pm), "data-post=\"cfg_smooth_scroll\" checked"),
+              "A63: the toggle follows the setting");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

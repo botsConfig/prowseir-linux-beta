@@ -248,6 +248,7 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool smooth_scrolling = true;     // animated scrolling in web pages (Settings -> Tabs and browsing -> Media); applies webkit enable-smooth-scrolling
     bool autofill_enabled = false;    // offer "Fill address" on forms (Settings -> Writing); off by default
     std::string autofill_profile;     // the saved address as one JSON object (the passwords page, Addresses); "" = none
     bool adblock_enabled = false;     // block ads and trackers with the filter list below (never downloads a list itself)
@@ -1122,6 +1123,8 @@ struct UserConfig {
             } else if (k == "autofill_profile") {
                 const std::string text = unescape_config_line(v);
                 autofill_profile = valid_autofill_profile(text) ? text : "";
+            } else if (k == "smooth_scrolling") {
+                smooth_scrolling = !(v == "0" || v == "false" || v == "off");
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1207,6 +1210,7 @@ struct UserConfig {
             << "filter_list_path=" << filter_list_path << "\n"
             << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
             << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
+            << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1303,6 +1307,7 @@ struct UserConfig {
             << "filter_list_path=" << filter_list_path << "\n"
             << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
             << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
+            << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
             << beta.export_text();
     }
 };

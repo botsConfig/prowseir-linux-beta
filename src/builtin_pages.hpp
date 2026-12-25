@@ -2303,6 +2303,8 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << "</div><div class=\"card\">" << card_title("camera", "Media") << ""
         << settings_row("Smooth media playback", "GPU video compositing, MediaSource, WebAudio, WebGL, accelerated canvas and smooth scrolling", "media video smooth playback gpu mse webgl",
                         settings_switch("cfg_smooth_media", cfg.smooth_media_playback, "Smooth media playback"))
+        << settings_row("Smooth scrolling", "Pages glide when you scroll with the wheel or keys. Turn off for instant jumps.", "smooth scrolling animation scroll glide wheel",
+                        settings_switch("cfg_smooth_scroll", cfg.smooth_scrolling, "Smooth scrolling"))
         << settings_row("Full-screen videos automatically", "Off by default so videos play inline. Turn on to expand playing videos automatically", "auto fullscreen full-screen video",
                         settings_switch("cfg_autofs", cfg.auto_fullscreen_videos, "Full-screen videos automatically"))
         << "</div><div class=\"card\">" << card_title("code", "Power users") << ""
