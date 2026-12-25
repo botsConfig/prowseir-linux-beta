@@ -157,7 +157,7 @@ static int run_scripts_tests() {
         const std::string p = element_picker_js();
         CHECK(p.rfind("(function(){", 0) == 0 && p.find("__horeyeusPicker") != std::string::npos, "picker: IIFE with guard");
         for (const char* x : {"hide-element:", "JSON.stringify({host:", "selector:sel", "stopImmediatePropagation", "e.key==='Escape'", "attachShadow({mode:'closed'})",
-                              "setProperty('display','none','important')", ":nth-of-type(", "stableId", "sel.length<=300", "/[{}<]|\\\\*\\\\//"})
+                              "setProperty('display','none','important')", ":nth-of-type(", "stableId", "sel.length<=300", "/[{}<]|\\*\\//"})
             CHECK(p.find(x) != std::string::npos, std::string("picker has ") + x);
         CHECK(p.find("'click'") != std::string::npos && p.find("'mousedown'") != std::string::npos && p.find("'pointerdown'") != std::string::npos,
               "picker keeps mouse events from the page");
@@ -213,10 +213,10 @@ static int run_scripts_tests() {
         CHECK(m.find("function extractArticle()") != std::string::npos, "markdown shares the reader's article finder");
         const std::string r = reader_extract_js();
         const size_t at = r.find("function extractArticle()");
-        const size_t end_at = r.find("var A=extractArticle();");
-        CHECK(at != std::string::npos && end_at != std::string::npos && m.find(r.substr(at, end_at - at - 1)) != std::string::npos,
+        const size_t end_at = r.find("\ntry{\n  if(W.top!==W) return false;", at);
+        CHECK(at != std::string::npos && end_at != std::string::npos && m.find(r.substr(at, end_at - at)) != std::string::npos,
               "markdown and reader embed the identical article finder text");
-        for (const char* x : {"'# '+mdEsc(", "mdBlocks", "'!['+", "replace(/\\\\[/g,'\\\\\\\\[')", "'- '", "'> '", "mdUrl", "return null"})
+        for (const char* x : {"'# '+mdEsc(", "mdBlocks", "'!['+", "replace(/\\[/g,'\\\\[')", "'- '", "'> '", "mdUrl", "return null"})
             CHECK(m.find(x) != std::string::npos, std::string("markdown has ") + x);
         CHECK(m.find("innerHTML") == std::string::npos && m.find("fetch(") == std::string::npos && m.find("postMessage") == std::string::npos, "markdown sends and shows nothing");
         for (unsigned char c : m) CHECK(c < 0x80, "markdown script is ASCII only");
@@ -229,7 +229,11 @@ static int run_scripts_tests() {
                               "password-generate:'+JSON.stringify({length:20,symbols:true})", "__horeyeusPasswordReceiver", "'focusin'", "'focusout'", "getOwnPropertyDescriptor",
                               "new Event('change'", "e.preventDefault()", "setTimeout(function(){", "60000"})
             CHECK(o.find(x) != std::string::npos, std::string("password offer has ") + x);
-        CHECK(o.find(".value") == std::string::npos || o.find(".value;") == std::string::npos, "password offer never reads a field value");
+        {
+            size_t n = 0;
+            for (size_t at = o.find(".value"); at != std::string::npos; at = o.find(".value", at + 1)) ++n;
+            CHECK(n == 1 && o.find("el.value=pw") != std::string::npos, "password offer only ever writes .value");
+        }
         CHECK(o.find(".submit(") == std::string::npos && o.find("requestSubmit") == std::string::npos && o.find(".focus(") == std::string::npos, "password offer never submits or focuses");
         for (unsigned char c : o) CHECK(c < 0x80, "password offer script is ASCII only");
     }
