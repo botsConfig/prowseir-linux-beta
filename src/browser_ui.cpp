@@ -3092,6 +3092,8 @@ void BrowserApp::save_page_pdf() {
         webkit_print_operation_print(op);
     } else {
         // Without the file printer: the print dialog, with the file name already filled in (the user picks Print to File there).
+        // [gaps] A65: say why the dialog appears; sending the job without it could reach a real printer (GTK falls back to one).
+        show_status_toast("No \"Print to File\" printer found: choose it in the print dialog to save the PDF.", 7000);
         if (webkit_print_operation_run_dialog(op, reinterpret_cast<GtkWindow*>(window_)) == 1 /* RESPONSE_CANCEL */) g_object_unref(op);
     }
 }
@@ -8932,6 +8934,15 @@ void BrowserApp::render_privacy_panel() {
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_body_box_),
                        make_wrapped_lbl("All settings & site data controls are built into Settings (Ctrl+,).", "panel-meta"), 0, 1, 4);
+
+    {   // [gaps] A48: the top 3 blocked trackers of this session (memory only) as plain rows, and a link row to the full page
+        const std::vector<std::string> rows = ui_gaps::top_blocked_rows(privacy_.top_blocked(3), 3);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_body_box_),
+                           make_wrapped_lbl("TOP BLOCKED TRACKERS (THIS SESSION):", "panel-title"), 0, 1, 4);
+        if (rows.empty()) gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_body_box_), make_wrapped_lbl("Nothing blocked yet.", "panel-meta"), 0, 1, 2);
+        for (const auto& r : rows) gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_body_box_), make_wrapped_lbl(r, "panel-meta"), 0, 1, 2);
+        add_btn("PRIVACY REPORT", "", [this]() { open_tab("horeyeus://privacy-report/", true); });
+    }
 
     if (!privacy_.observed_trackers().empty()) {
         std::ostringstream tl;
