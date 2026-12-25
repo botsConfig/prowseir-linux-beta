@@ -872,5 +872,11 @@ static int run_logic_c_tests() {
                   ul::search_engine_label("") == "DuckDuckGo" && ul::search_engine_label("custom") == "your search engine",
               "life: engine names");
     }
+    // [fix2] 4: the download name Linux uses (port::sanitize_filename) keeps spaces: an underscore in a saved name comes from WebKit's suggestion.
+    {
+        using horeyeus::port::sanitize_filename;
+        CHECK(sanitize_filename("\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 2026.pdf") == "\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 2026.pdf", "fix2: a space in a download name stays a space");
+        CHECK(sanitize_filename("  my  report 1.pdf ") == "my  report 1.pdf", "fix2: inner spaces stay, the ends are trimmed");
+    }
     return 0;
 }
