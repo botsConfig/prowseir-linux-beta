@@ -9,13 +9,15 @@
 // that must reach JavaScript travel through data-* attributes and are posted with JSON.stringify.
 //
 // Messages posted (format "name:<json>"; names are on the whitelist in page_messages.hpp):
-//   reopen_closed:{index}  clear_site_data:{host}  site_pref_set:{host,kind,value}  site_pref_clear:{host}
-//   clear_data:{items:[...],range}  session_save:{name}  session_open:{name}  session_delete:{name}
-//   cookie_delete:{domain,name?}  clear_cookies (no payload; delete all cookies)
+//   reopen-closed:{index}  clear-site-data:{host}  site-pref-set:{host,kind,value}  site-pref-clear:{host}
+//   clear-data:{items:[...],range}  session-save:{name}  session-open:{name}  session-delete:{name}
+//   cookie-delete:{domain,name?}  clear_cookies (no payload; delete all cookies)
 
 #include "builtin_extra_pages.hpp"
 #include "passkeys.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <ctime>
 #include <map>
 #include <set>
@@ -145,7 +147,7 @@ inline std::string source_view_html(const std::string& url, const std::string& s
 }
 
 // ==================== A8: RECENTLY CLOSED TABS ====================
-// items_json: array of {title, url, closed_at (unix seconds)}. "Reopen" posts reopen_closed:{index} where index is the
+// items_json: array of {title, url, closed_at (unix seconds)}. "Reopen" posts reopen-closed:{index} where index is the
 // position in this array (as rendered; the button then turns into "Reopened", so indexes stay valid until the page is
 // drawn again). `now` (unix seconds, 0 = current time) only decides the "5 min ago" text.
 inline std::string recently_closed_html(const std::string& items_json, long long now = 0,
@@ -192,7 +194,7 @@ inline std::string recently_closed_html(const std::string& items_json, long long
     const std::string actions = "<a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
                                 "<a class=\"btn\" href=\"horeyeus://history/\">History</a>";
     const std::string script =
-        "function reopenClosed(b){post('reopen_closed:'+JSON.stringify({index:Number(b.dataset.index)}));"
+        "function reopenClosed(b){post('reopen-closed:'+JSON.stringify({index:Number(b.dataset.index)}));"
         "b.disabled=true;b.textContent='Reopened';}";
     return d::page("Recently closed tabs", "Tabs you closed recently", actions, body.str(), script,
                    "Recently closed", cfg);
@@ -222,7 +224,7 @@ inline std::string state_label(const std::string& v) {
 }
 }  // namespace tools_pages_detail
 
-// Sends: clear_site_data:{host}. "Site settings" is a plain link to horeyeus://site-settings.
+// Sends: clear-site-data:{host}. "Site settings" is a plain link to horeyeus://site-settings.
 inline std::string page_info_html(const PageInfoData& info, const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
     std::ostringstream body;
@@ -267,7 +269,7 @@ inline std::string page_info_html(const PageInfoData& info, const UserConfig* cf
          << "<button type=\"button\" class=\"btn btn-del\" data-host=\"" << d::esc(info.host) << "\" onclick=\"clearSiteData(this)\""
          << (info.host.empty() ? " disabled" : "") << ">Clear data for this site</button></div></section>";
     const std::string script =
-        "function clearSiteData(b){post('clear_site_data:'+JSON.stringify({host:b.dataset.host}));"
+        "function clearSiteData(b){post('clear-site-data:'+JSON.stringify({host:b.dataset.host}));"
         "b.disabled=true;b.textContent='Clearing\\u2026';}";
     return d::page(info.host.empty() ? "Page info" : "Page info: " + info.host, "", "", body.str(), script, "Page info", cfg);
 }
@@ -276,7 +278,7 @@ inline std::string page_info_html(const PageInfoData& info, const UserConfig* cf
 // prefs_json: object {host: {...}} or array [{host, ...}]. Each entry may hold zoom (percent, 100 = normal; values of
 // 5 or less are read as a factor), camera, microphone, location, notifications, popups, autoplay ("ask" | "allow" |
 // "block"; missing or unknown shows Ask) and user_agent ("default" | "desktop" | "mobile").
-// Sends: site_pref_set:{host,kind,value} (value is always a string; zoom is the percent) and site_pref_clear:{host}.
+// Sends: site-pref-set:{host,kind,value} (value is always a string; zoom is the percent) and site-pref-clear:{host}.
 inline std::string site_settings_html(const std::string& prefs_json, const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
     struct Entry { std::string host; passkeys::Json prefs; };
@@ -345,15 +347,15 @@ inline std::string site_settings_html(const std::string& prefs_json, const UserC
     body << "</tbody></table></div></section>";
     const std::string actions = "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>";
     const std::string script =
-        "function setPref(s){post('site_pref_set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}));}"
-        "function resetSite(b){const r=b.closest('tr');post('site_pref_clear:'+JSON.stringify({host:r.dataset.host}));r.remove();"
+        "function setPref(s){post('site-pref-set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}));}"
+        "function resetSite(b){const r=b.closest('tr');post('site-pref-clear:'+JSON.stringify({host:r.dataset.host}));r.remove();"
         "if(!document.querySelector('#sites tr')){document.getElementById('sites-wrap').hidden=true;document.getElementById('no-sites').hidden=false;}}";
     return d::page("Site settings", "Zoom, permissions and user agent for individual sites", actions, body.str(), script,
                    "Site settings", cfg);
 }
 
 // ==================== A18: CLEAR BROWSING DATA ====================
-// Sends: clear_data:{"items":[...],"range":"hour|day|week|all"}.
+// Sends: clear-data:{"items":[...],"range":"hour|day|week|all"}.
 // Items: history, cookies (cookies and site data), cache, downloads (the download list), closed_tabs.
 inline const std::vector<std::string>& clear_data_items() {
     static const std::vector<std::string> v = {"history", "cookies", "cache", "downloads", "closed_tabs"};
@@ -409,7 +411,7 @@ inline std::string clear_data_html(const UserConfig* cfg = nullptr) {
         "function picked(){return Array.prototype.map.call(document.querySelectorAll('input[name=item]:checked'),function(e){return e.value;});}"
         "function updateClear(){document.getElementById('clear-btn').disabled=picked().length===0;}"
         "function doClear(){const items=picked();if(!items.length)return;const r=document.querySelector('input[name=range]:checked');"
-        "post('clear_data:'+JSON.stringify({items:items,range:r?r.value:'hour'}));"
+        "post('clear-data:'+JSON.stringify({items:items,range:r?r.value:'hour'}));"
         "document.getElementById('clear-status').textContent='Request sent to the browser.';}";
     return d::page("Clear browsing data", "Choose what to remove from this computer", "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>",
                    body.str(), script, "Clear browsing data", cfg);
@@ -462,7 +464,7 @@ inline std::string shortcuts_help_html(const std::string& rows_json, const UserC
 }
 
 // ==================== A26: SAVED SESSIONS ====================
-// Sends: session_save:{name}, session_open:{name}, session_delete:{name} (after an in-page confirmation).
+// Sends: session-save:{name}, session-open:{name}, session-delete:{name} (after an in-page confirmation).
 inline std::string sessions_html(const std::vector<std::string>& names, const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
     auto row = [&](const std::string& name) {
@@ -493,23 +495,23 @@ inline std::string sessions_html(const std::vector<std::string>& names, const Us
         "function updateSave(){document.getElementById('s-save').disabled=!document.getElementById('s-name').value.trim();}"
         "function syncEmpty(){document.getElementById('s-empty').hidden=!!document.querySelector('#s-list [data-session]');}"
         "function saveSession(){const i=document.getElementById('s-name');const name=i.value.trim();if(!name)return;"
-        "post('session_save:'+JSON.stringify({name:name}));"
+        "post('session-save:'+JSON.stringify({name:name}));"
         "let have=false;document.querySelectorAll('#s-list [data-session]').forEach(function(r){if(r.dataset.name===name)have=true;});"
         "if(!have){const n=document.getElementById('s-tpl').content.firstElementChild.cloneNode(true);n.dataset.name=name;"
         "n.querySelector('.s-name').textContent=name;document.getElementById('s-list').appendChild(n);}"
         "i.value='';updateSave();syncEmpty();}"
         "function rowOf(b){return b.closest('[data-session]');}"
-        "function openSession(b){post('session_open:'+JSON.stringify({name:rowOf(b).dataset.name}));}"
+        "function openSession(b){post('session-open:'+JSON.stringify({name:rowOf(b).dataset.name}));}"
         "function askDelete(b){const r=rowOf(b);b.hidden=true;r.querySelector('.confirm').classList.add('show');}"
         "function cancelDelete(b){const r=rowOf(b);r.querySelector('.confirm').classList.remove('show');r.querySelector('.s-del').hidden=false;}"
-        "function confirmDelete(b){const r=rowOf(b);post('session_delete:'+JSON.stringify({name:r.dataset.name}));r.remove();syncEmpty();}";
+        "function confirmDelete(b){const r=rowOf(b);post('session-delete:'+JSON.stringify({name:r.dataset.name}));r.remove();syncEmpty();}";
     return d::page("Saved sessions", "Save your open tabs and bring them back later", "<a class=\"btn\" href=\"horeyeus://home/\">Start page</a>",
                    body.str(), script, "Sessions", cfg);
 }
 
 // ==================== A37: COOKIE MANAGER ====================
 // rows_json: array of {domain, name, expires (unix seconds, 0 or missing = session), secure, http_only, same_site, path}.
-// Cookie values are never shown. Sends cookie_delete:{domain} (whole site), cookie_delete:{domain,name} (one cookie) and,
+// Cookie values are never shown. Sends cookie-delete:{domain} (whole site), cookie-delete:{domain,name} (one cookie) and,
 // after an in-page confirmation, clear_cookies (all cookies; the message the privacy page already uses).
 inline std::string cookies_html(const std::string& rows_json, const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
@@ -578,9 +580,9 @@ inline std::string cookies_html(const std::string& rows_json, const UserConfig* 
         "document.getElementById('ck-empty').hidden=s.length>0;}"
         "function filterCookies(){const q=(document.getElementById('ck-q').value||'').toLowerCase().trim();"
         "document.querySelectorAll('#ck-list [data-site]').forEach(function(e){e.hidden=!!q&&e.dataset.q.indexOf(q)<0;});}"
-        "function delSite(b){const s=b.closest('[data-site]');post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain}));s.remove();counts();}"
+        "function delSite(b){const s=b.closest('[data-site]');post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain}));s.remove();counts();}"
         "function delCookie(b){const r=b.closest('[data-cookie]');const s=r.closest('[data-site]');"
-        "post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}));r.remove();"
+        "post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}));r.remove();"
         "if(!s.querySelector('[data-cookie]'))s.remove();counts();}"
         "function askAll(on){document.getElementById('all-confirm').classList.toggle('show',on);document.getElementById('all-ask').hidden=on;}"
         "function confirmAll(){post('clear_cookies');document.querySelectorAll('#ck-list [data-site]').forEach(function(e){e.remove();});askAll(false);counts();}";

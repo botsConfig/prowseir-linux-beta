@@ -39,7 +39,7 @@ static int tools_test_recently_closed() {
     CHECK(html.find("just now") != std::string::npos, "recently closed: 10 s is just now");
     CHECK(html.find("data-index=\"0\"") != std::string::npos && html.find("data-index=\"2\"") != std::string::npos &&
           html.find("data-index=\"1\"") == std::string::npos, "recently closed: index is the position in the array");
-    CHECK(html.find("post('reopen_closed:'+JSON.stringify({index:") != std::string::npos, "recently closed: posts reopen_closed with the index");
+    CHECK(html.find("post('reopen-closed:'+JSON.stringify({index:") != std::string::npos, "recently closed: posts reopen-closed with the index");
     CHECK(html.find("Closed tabs (2)") != std::string::npos, "recently closed: count skips invalid items");
     return 0;
 }
@@ -66,7 +66,7 @@ static int tools_test_page_info() {
     CHECK(html.find("Camera: <strong>Allowed</strong>") != std::string::npos, "page info: permission shown");
     CHECK(html.find("User agent: <strong>&lt;i&gt;x&lt;/i&gt;</strong>") != std::string::npos, "page info: permission value escaped");
     CHECK(html.find("href=\"horeyeus://site-settings\"") != std::string::npos && html.find("Site settings") != std::string::npos, "page info: site settings link");
-    CHECK(html.find("Clear data for this site") != std::string::npos && html.find("post('clear_site_data:'+JSON.stringify({host:") != std::string::npos, "page info: clear data button posts the host");
+    CHECK(html.find("Clear data for this site") != std::string::npos && html.find("post('clear-site-data:'+JSON.stringify({host:") != std::string::npos, "page info: clear data button posts the host");
     d.secure = false;
     d.perms_json = "";
     d.cookie_count = 1;
@@ -97,8 +97,8 @@ static int tools_test_site_settings() {
     CHECK(html.find("data-kind=\"microphone\"") != std::string::npos && html.find("data-kind=\"notifications\"") != std::string::npos &&
           html.find("data-kind=\"popups\"") != std::string::npos && html.find("data-kind=\"autoplay\"") != std::string::npos &&
           html.find("data-kind=\"user_agent\"") != std::string::npos, "site settings: all kinds present");
-    CHECK(html.find("post('site_pref_set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}))") != std::string::npos, "site settings: posts site_pref_set");
-    CHECK(html.find("post('site_pref_clear:'+JSON.stringify({host:") != std::string::npos && html.find(">Reset</button>") != std::string::npos, "site settings: reset posts site_pref_clear");
+    CHECK(html.find("post('site-pref-set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}))") != std::string::npos, "site settings: posts site-pref-set");
+    CHECK(html.find("post('site-pref-clear:'+JSON.stringify({host:") != std::string::npos && html.find(">Reset</button>") != std::string::npos, "site settings: reset posts site-pref-clear");
     const std::string arr = site_settings_html("[{\"host\":\"z.example\",\"autoplay\":\"block\"},{\"nohost\":1}]");
     CHECK(tools_count(arr, "<tr data-host=") == 1 && arr.find("id=\"no-sites\" hidden") != std::string::npos, "site settings: array form");
     return 0;
@@ -118,7 +118,7 @@ static int tools_test_clear_data() {
     CHECK(html.find("Cookies and site data") != std::string::npos && html.find("Download list") != std::string::npos, "clear data: item labels");
     CHECK(html.find("id=\"clear-btn\" onclick=\"doClear()\" disabled>Clear</button>") != std::string::npos, "clear data: Clear starts disabled");
     CHECK(html.find("disabled=picked().length===0") != std::string::npos, "clear data: button enabled only with a ticked box");
-    CHECK(html.find("post('clear_data:'+JSON.stringify({items:items,range:") != std::string::npos, "clear data: posts clear_data");
+    CHECK(html.find("post('clear-data:'+JSON.stringify({items:items,range:") != std::string::npos, "clear data: posts clear_data");
     CHECK(valid_clear_data_payload("{\"items\":[\"history\",\"cache\"],\"range\":\"day\"}"), "clear data: good payload accepted");
     CHECK(valid_clear_data_payload("{\"range\":\"all\",\"items\":[\"closed_tabs\",\"cookies\",\"downloads\"]}"), "clear data: key order does not matter");
     CHECK(!valid_clear_data_payload(""), "clear data: empty rejected");
@@ -164,9 +164,9 @@ static int tools_test_sessions() {
     CHECK(html.find("data-name=\"Q&quot;uote\"") != std::string::npos, "sessions: attribute escaped");
     CHECK(tools_count(html, ">Open</button>") == 4, "sessions: Open per row (three rows plus the template)");
     CHECK(html.find("Save current tabs as&hellip;") != std::string::npos && html.find(">Save</button>") != std::string::npos, "sessions: save field and button");
-    CHECK(html.find("post('session_save:'+JSON.stringify({name:name}))") != std::string::npos, "sessions: posts session_save");
-    CHECK(html.find("post('session_open:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session_open");
-    CHECK(html.find("post('session_delete:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session_delete");
+    CHECK(html.find("post('session-save:'+JSON.stringify({name:name}))") != std::string::npos, "sessions: posts session-save");
+    CHECK(html.find("post('session-open:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session-open");
+    CHECK(html.find("post('session-delete:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session-delete");
     CHECK(html.find("Yes, delete") != std::string::npos && html.find("confirm(") == std::string::npos, "sessions: in-page confirm row");
     return 0;
 }
@@ -189,8 +189,8 @@ static int tools_test_cookies() {
     CHECK(html.find("<b>x") == std::string::npos && html.find("&lt;b&gt;x") != std::string::npos, "cookies: name escaped");
     CHECK(html.find("data-domain=\".b.example&quot;\"") != std::string::npos, "cookies: domain attribute escaped");
     CHECK(html.find("id=\"ck-q\"") != std::string::npos, "cookies: search box");
-    CHECK(html.find("post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}))") != std::string::npos, "cookies: posts per-cookie delete");
-    CHECK(html.find("post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain}))") != std::string::npos, "cookies: posts per-site delete");
+    CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}))") != std::string::npos, "cookies: posts per-cookie delete");
+    CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain}))") != std::string::npos, "cookies: posts per-site delete");
     CHECK(html.find("Delete all") != std::string::npos && html.find("Yes, delete all") != std::string::npos, "cookies: delete all with confirmation");
     return 0;
 }
