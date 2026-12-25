@@ -4,6 +4,9 @@
 #include "../src/find_options.hpp"
 #include "../src/closed_tabs_store.hpp"
 #include "../src/password_gen.hpp"
+#include "../src/vault.hpp"
+#include "../src/data_import.hpp"
+#include "../src/passkeys_openssl.hpp"
 
 #include <set>
 
@@ -247,9 +250,302 @@ static int logic_a_password_tests() {
     return 0;
 }
 
+static int logic_a_vault_tests() {
+    using namespace horeyeus;
+    // ---- A34 health ----
+    std::vector<VaultEntry> v = {
+        {"id1", "a.test", "u", "Xk9#mQ2!vL7@pR4$wT6%"},  // strong, unique
+        {"id2", "b.test", "u", "Sh4red!Pass#word99xy"},  // reused with id4
+        {"id3", "c.test", "u", "abc"},                    // weak, unique
+        {"id4", "d.test", "u", "Sh4red!Pass#word99xy"},  // reused with id2
+        {"id5", "e.test", "u", "hunter2"},                // weak, reused with id6
+        {"id6", "f.test", "u", "hunter2"},
+        {"id7", "g.test", "u", ""},                       // empty is not "reused"
+        {"id8", "h.test", "u", ""},
+    };
+    VaultHealth h = vault_health(v);
+    CHECK((h.reused_ids == std::vector<std::string>{"id2", "id4", "id5", "id6"}), "health: reused ids in input order");
+    CHECK((h.weak_ids == std::vector<std::string>{"id3", "id5", "id6", "id7", "id8"}), "health: weak ids (empty counts as weak)");
+    std::string hj = vault_health_json(h);
+    CHECK(hj == "{\"reused\":[\"id2\",\"id4\",\"id5\",\"id6\"],\"weak\":[\"id3\",\"id5\",\"id6\",\"id7\",\"id8\"],"
+                "\"reused_count\":4,\"weak_count\":5}",
+          "health: json shape");
+    CHECK(hj.find("hunter2") == std::string::npos && hj.find("Sh4red") == std::string::npos, "health: json holds no password");
+    VaultHealth none = vault_health({});
+    CHECK(none.reused_ids.empty() && none.weak_ids.empty() && vault_health_json(none) ==
+              "{\"reused\":[],\"weak\":[],\"reused_count\":0,\"weak_count\":0}", "health: empty vault");
+    VaultHealth q;
+    q.weak_ids = {"a\"b"};
+    CHECK(vault_health_json(q).find("[\"a\\\"b\"]") != std::string::npos, "health: ids are JSON escaped");
+
+    // ---- A68 TOTP: RFC 6238 appendix B, SHA1, secret "12345678901234567890" ----
+    const std::string sec = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    CHECK(totp_code(sec, 59, 8) == "94287082", "totp: RFC t=59");
+    CHECK(totp_code(sec, 1111111109, 8) == "07081804", "totp: RFC t=1111111109 (leading zero)");
+    CHECK(totp_code(sec, 1111111111, 8) == "14050471", "totp: RFC t=1111111111");
+    CHECK(totp_code(sec, 1234567890, 8) == "89005924", "totp: RFC t=1234567890");
+    CHECK(totp_code(sec, 2000000000, 8) == "69279037", "totp: RFC t=2000000000");
+    CHECK(totp_code(sec, 20000000000LL, 8) == "65353130", "totp: RFC t=20000000000");
+    CHECK(totp_code(sec, 59) == "287082" && totp_code(sec, 59, 7) == "4287082", "totp: 6 and 7 digit truncations");
+    CHECK(totp_code(sec, 59) == totp_code(sec, 30) && totp_code(sec, 59) != totp_code(sec, 60), "totp: 30 s steps");
+    CHECK(totp_code(sec, 59, 8, 60) == totp_code(sec, 0, 8, 60), "totp: custom period");
+    // base32 variants: lower case, spaces, hyphens, padding present or missing
+    CHECK(totp_code("gezd gnbv gy3t qojq gezd gnbv gy3t qojq", 59, 8) == "94287082", "totp: lower case + spaces");
+    CHECK(totp_code("GEZDGNBV-GY3TQOJQ-GEZDGNBV-GY3TQOJQ", 59, 8) == "94287082", "totp: hyphens");
+    CHECK(totp_code("MFRGGZDFMY", 59, 8) == totp_code("MFRGGZDFMY======", 59, 8) && !totp_code("MFRGGZDFMY", 59, 8).empty(),
+          "totp: padding optional");
+    std::string raw;
+    CHECK(totp_base32_decode("MZXW6===", raw) && raw == "foo" && totp_base32_decode("MZXW6", raw) && raw == "foo" &&
+              totp_base32_decode("MZXW6YQ=", raw) && raw == "foob" && totp_base32_decode("MZXW6YQ", raw) && raw == "foob",
+          "totp: base32 RFC 4648 vectors with and without padding");
+    CHECK(totp_code("", 59).empty() && totp_code("!!!!", 59).empty() && totp_code("ABC1", 59).empty() &&
+              totp_code("AB=CD", 59).empty() && totp_code("====", 59).empty(),
+          "totp: invalid secret gives empty");
+    CHECK(totp_code(sec, 59, 5).empty() && totp_code(sec, 59, 9).empty() && totp_code(sec, 59, 6, 0).empty() &&
+              totp_code(sec, 59, 6, -30).empty() && totp_code(sec, -1).empty(),
+          "totp: invalid digits/period/time gives empty");
+    CHECK(totp_seconds_left(0) == 30 && totp_seconds_left(1) == 29 && totp_seconds_left(29) == 1 &&
+              totp_seconds_left(30) == 30 && totp_seconds_left(59, 60) == 1 && totp_seconds_left(5, 0) == 0 &&
+              totp_seconds_left(-1) == 1,
+          "totp: seconds left");
+
+    std::string s_secret, s_issuer, s_account;
+    int s_digits = 0, s_period = 0;
+    CHECK(parse_otpauth_uri("otpauth://totp/Example:alice@example.com?secret=gezd-gnbv gy3t&issuer=Example&period=60&digits=8",
+                            s_secret, s_issuer, s_account, s_digits, s_period) &&
+              s_secret == "GEZDGNBVGY3T" && s_issuer == "Example" && s_account == "alice@example.com" && s_digits == 8 &&
+              s_period == 60,
+          "otpauth: full uri");
+    CHECK(parse_otpauth_uri("OTPAUTH://TOTP/ACME%20Co%3Ajohn.doe%40email.com?secret=JBSWY3DPEHPK3PXP&issuer=ACME%20Co&algorithm=sha1",
+                            s_secret, s_issuer, s_account, s_digits, s_period) &&
+              s_secret == "JBSWY3DPEHPK3PXP" && s_issuer == "ACME Co" && s_account == "john.doe@email.com" &&
+              s_digits == 6 && s_period == 30,
+          "otpauth: percent decoding, defaults, case-insensitive scheme");
+    CHECK(parse_otpauth_uri("otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP===", s_secret, s_issuer, s_account, s_digits, s_period) &&
+              s_issuer.empty() && s_account == "bob" && s_secret == "JBSWY3DPEHPK3PXP",
+          "otpauth: no issuer, padded secret normalized");
+    CHECK(parse_otpauth_uri("otpauth://totp/Old:bob?secret=JBSWY3DPEHPK3PXP&issuer=New", s_secret, s_issuer, s_account,
+                            s_digits, s_period) && s_issuer == "New" && s_account == "bob",
+          "otpauth: issuer parameter wins");
+    const std::string keep = "KEEP";
+    s_secret = keep;
+    for (const char* bad : {"otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1", "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256",
+                            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512", "otpauth://totp/x", "otpauth://totp/x?secret=!!",
+                            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=5", "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=9",
+                            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&period=0", "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&period=abc",
+                            "otpauth://totp/%zz?secret=JBSWY3DPEHPK3PXP", "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&issuer=%4",
+                            "https://totp/x?secret=JBSWY3DPEHPK3PXP", "otpauth://totp?secret=JBSWY3DPEHPK3PXP", "", "otpauth://"}) {
+        CHECK(!parse_otpauth_uri(bad, s_secret, s_issuer, s_account, s_digits, s_period), std::string("otpauth: rejected: ") + bad);
+    }
+    CHECK(s_secret == keep, "otpauth: outputs untouched on failure");
+
+    // ---- A80 export ----
+    std::vector<VaultEntry> ev = {
+        {"1", "example.com", "alice", "pa,ss"},
+        {"2", "b.test", "bob \"B\"", "line1\nline2\r\nend"},
+        {"3", "c.test", "+420123", "=cmd|' /C calc'!A0\"'"},
+        {"4", "d.test", "plain", "  spaced  "},
+        {"5", "e.test", "", "only-pass"},
+    };
+    std::string csv = export_vault_csv(ev);
+    CHECK(csv.rfind("name,url,username,password,note\r\n", 0) == 0, "export: header");
+    CHECK(csv.find("example.com,https://example.com,alice,\"pa,ss\",\r\n") != std::string::npos, "export: comma quoted");
+    CHECK(csv.find("\"bob \"\"B\"\"\"") != std::string::npos, "export: quotes doubled");
+    CHECK(csv.find("\"line1\nline2\r\nend\"") != std::string::npos, "export: CR/LF quoted");
+    CHECK(csv.find(",+420123,\"=cmd|' /C calc'!A0\"\"'\",") != std::string::npos, "export: no formula prefix on username or password");
+    CHECK(export_vault_csv({}) == "name,url,username,password,note\r\n", "export: empty vault is header only");
+    std::vector<data_import::ImportedLogin> back = data_import::parse_passwords_csv(csv);
+    CHECK(back.size() == ev.size(), "export: all rows re-import");
+    for (size_t i = 0; i < ev.size() && i < back.size(); ++i) {
+        CHECK(back[i].host == "https://" + ev[i].host && back[i].username == ev[i].username && back[i].password == ev[i].password,
+              "export: round trip exact for row " + std::to_string(i));
+    }
+
+    // ---- real vault sample: create, add, health, export, import into a second vault ----
+    namespace fs = std::filesystem;
+    const fs::path dir = platform::temp_root_dir() / "horeyeus-logic-a-vault";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    passkeys::OpenSslCryptoBackend crypto;
+    Vault a(crypto, dir / "a.bin");
+    CHECK(a.create("correct horse battery").empty(), "vault sample: create");
+    CHECK(a.add("one.test", "u1", "Xk9#mQ2!vL7@pR4$wT6%").empty() && a.add("two.test", "u2", "samepass-123").empty() &&
+              a.add("three.test", "u3", "samepass-123").empty() && a.add("four.test", "u4", "abc").empty(),
+          "vault sample: add");
+    std::vector<VaultEntry> listed = a.list();
+    CHECK(listed.size() == 4, "vault sample: list");
+    VaultHealth vh = vault_health(listed);
+    CHECK(vh.reused_ids.size() == 2 && vh.weak_ids.size() == 1, "vault sample: health counts");
+    std::string vcsv = export_vault_csv(listed);
+    Vault b(crypto, dir / "b.bin");
+    CHECK(b.create("another master pass").empty(), "vault sample: second vault");
+    data_import::ImportResult ir = data_import::apply_passwords_csv(vcsv, &b);
+    CHECK(ir.error.empty() && ir.passwords == 4, "vault sample: CSV re-imports through apply_passwords_csv");
+    std::vector<VaultEntry> bl = b.list();
+    CHECK(bl.size() == 4 && bl[0].host == "one.test" && bl[0].username == "u1" && bl[0].password == "Xk9#mQ2!vL7@pR4$wT6%" &&
+              bl[3].password == "abc",
+          "vault sample: entries identical after round trip");
+    Vault::wipe(vcsv);
+    Vault::wipe(listed);
+    Vault::wipe(bl);
+    fs::remove_all(dir);
+    return 0;
+}
+
+static std::string logic_a_slurp(const std::filesystem::path& f) {
+    std::ifstream in(f, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// Decrypts a vault file with the master password and returns the entries JSON ("" on failure).
+static std::string logic_a_vault_plain(horeyeus::passkeys::CryptoBackend& crypto, const std::filesystem::path& f,
+                                       const std::string& master) {
+    using namespace horeyeus;
+    const std::string raw = logic_a_slurp(f);
+    if (raw.size() < 52) return std::string();
+    passkeys::Bytes file(raw.begin(), raw.end());
+    const passkeys::Bytes salt(file.begin() + 8, file.begin() + 24);
+    passkeys::Bytes key, plain;
+    if (!crypto.pbkdf2_sha256(master, salt, Vault::kIterations, 32, key)) return std::string();
+    const passkeys::Bytes aad(file.begin(), file.begin() + 24);
+    const passkeys::Bytes iv(file.begin() + 24, file.begin() + 36);
+    const passkeys::Bytes ct(file.begin() + 36, file.end());
+    if (!crypto.aes256gcm_decrypt(key, iv, aad, ct, plain)) return std::string();
+    return std::string(plain.begin(), plain.end());
+}
+
+static int logic_a_totp_storage_tests() {
+    using namespace horeyeus;
+    namespace fs = std::filesystem;
+    const fs::path dir = platform::temp_root_dir() / "horeyeus-logic-a-totp";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string master = "correct horse battery";
+    const std::string sec = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    passkeys::OpenSslCryptoBackend crypto;
+
+    // A vault file written by the pre-2FA format: entries JSON with only id/host/user/pass.
+    {
+        const fs::path f = dir / "old.bin";
+        passkeys::Bytes salt(16), iv(12), key, ct;
+        for (size_t i = 0; i < salt.size(); ++i) salt[i] = static_cast<uint8_t>(i + 1);
+        for (size_t i = 0; i < iv.size(); ++i) iv[i] = static_cast<uint8_t>(0x40 + i);
+        CHECK(crypto.pbkdf2_sha256(master, salt, Vault::kIterations, 32, key), "totp: derive key for the old-format file");
+        const std::string json = "[{\"id\":\"oldid1\",\"host\":\"old.test\",\"user\":\"olduser\",\"pass\":\"oldpass-123\"},"
+                                 "{\"id\":\"oldid2\",\"host\":\"two.test\",\"user\":\"\",\"pass\":\"p2\"}]";
+        const char magic[] = "HYVAULT1";
+        passkeys::Bytes file(magic, magic + 8);
+        file.insert(file.end(), salt.begin(), salt.end());
+        const passkeys::Bytes aad = file;
+        const passkeys::Bytes plain(json.begin(), json.end());
+        CHECK(crypto.aes256gcm_encrypt(key, iv, aad, plain, ct), "totp: encrypt the old-format file");
+        file.insert(file.end(), iv.begin(), iv.end());
+        file.insert(file.end(), ct.begin(), ct.end());
+        { std::ofstream out(f, std::ios::binary); out.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size())); }
+        Vault v(crypto, f);
+        CHECK(v.unlock(master).empty(), "totp: old-format vault unlocks");
+        std::vector<VaultEntry> e = v.list();
+        CHECK(e.size() == 2 && e[0].id == "oldid1" && e[0].host == "old.test" && e[0].username == "olduser" &&
+                  e[0].password == "oldpass-123" && e[0].totp.empty() && !e[0].has_totp() && !e[1].has_totp(),
+              "totp: old-format entries load identically with no secret");
+        CHECK(v.totp_now("oldid1", 59).empty(), "totp: no secret gives no code");
+        CHECK(v.set_totp("oldid1", sec), "totp: set on an old-format vault");
+        e = v.list();
+        CHECK(e.size() == 2 && e[0].password == "oldpass-123" && e[1].password == "p2" && e[0].has_totp() && !e[1].has_totp(),
+              "totp: other fields and entries intact after set");
+    }
+
+    // Vault created by the current code path.
+    const fs::path f = dir / "v.bin";
+    Vault v(crypto, f);
+    CHECK(v.create(master).empty(), "totp: create");
+    CHECK(v.add("one.test", "alice", "Xk9#mQ2!vL7@pR4$wT6%").empty() && v.add("two.test", "bob", "Another-Pass-77").empty(),
+          "totp: add");
+    std::vector<VaultEntry> list = v.list();
+    CHECK(list.size() == 2, "totp: two entries");
+    const std::string id1 = list[0].id, id2 = list[1].id;
+    std::string plain0 = logic_a_vault_plain(crypto, f, master);
+    CHECK(!plain0.empty() && plain0.find("totp") == std::string::npos, "totp: a vault without secrets has no totp key");
+
+    // set, reload from disk, code matches totp_code
+    CHECK(v.set_totp(id1, "gezd-gnbv gy3t qojq gezd-gnbv gy3t qojq=") , "totp: set a bare secret (spaces, hyphens, padding)");
+    CHECK(v.totp_now(id1, 59) == totp_code(sec, 59) && v.totp_now(id1, 59) == "287082", "totp: totp_now matches totp_code");
+    CHECK(v.totp_now(id1, 1111111109) == totp_code(sec, 1111111109), "totp: another time step");
+    CHECK(v.totp_now(id2, 59).empty() && v.totp_now("nope", 59).empty(), "totp: no secret or unknown id gives empty");
+    {
+        Vault r(crypto, f);
+        CHECK(r.unlock(master).empty(), "totp: reload unlock");
+        std::vector<VaultEntry> e = r.list();
+        CHECK(e.size() == 2 && e[0].id == id1 && e[0].totp == sec && e[0].has_totp() && !e[1].has_totp(),
+              "totp: secret normalized and persisted");
+        CHECK(r.totp_now(id1, 1234567890) == totp_code(sec, 1234567890), "totp: code after reload");
+    }
+    std::string plain1 = logic_a_vault_plain(crypto, f, master);
+    CHECK(plain1.find("\"totp\":\"" + sec + "\"") != std::string::npos, "totp: key written when set");
+
+    // update keeps the secret; add of another entry keeps it
+    CHECK(v.update(id1, "one.test", "alice2", "New-Password-Value-9").empty(), "totp: update username and password");
+    CHECK(v.update(id1, "one.test", "alice3", "").empty(), "totp: update with empty password");
+    CHECK(v.add("three.test", "carol", "Third-Pass-123").empty(), "totp: add another");
+    std::vector<VaultEntry> after = v.list();
+    CHECK(after.size() == 3 && after[0].username == "alice3" && after[0].password == "New-Password-Value-9" &&
+              after[0].totp == sec && !after[1].has_totp() && !after[2].has_totp(),
+          "totp: update and add keep the secret");
+    CHECK(v.totp_now(id1, 59) == "287082", "totp: code still works after update");
+
+    // invalid input rejected, file untouched
+    const std::string before = logic_a_slurp(f);
+    CHECK(!v.set_totp(id1, "not base32 !!") && !v.set_totp(id1, "ABC1") && !v.set_totp(id1, "====") &&
+              !v.set_totp(id1, "   ") && !v.set_totp(id1, std::string(2000, 'A')),
+          "totp: invalid secrets rejected");
+    CHECK(!v.set_totp(id1, "otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1") &&
+              !v.set_totp(id1, "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256") &&
+              !v.set_totp(id1, "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=8") &&
+              !v.set_totp(id1, "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&period=60") && !v.set_totp(id1, "otpauth://totp/x"),
+          "totp: bad or non-default otpauth uris rejected");
+    CHECK(!v.set_totp("nope", sec) && !v.set_totp("nope", ""), "totp: unknown id rejected");
+    CHECK(logic_a_slurp(f) == before, "totp: rejected input leaves the file byte-identical");
+    CHECK(v.list()[0].totp == sec, "totp: secret survives rejected input");
+
+    // otpauth uri
+    CHECK(v.set_totp(id2, "otpauth://totp/Example:bob?secret=jbsw y3dp-ehpk3pxp&issuer=Example&digits=6&period=30"),
+          "totp: set from an otpauth uri");
+    CHECK(v.list()[1].totp == "JBSWY3DPEHPK3PXP" && v.totp_now(id2, 59) == totp_code("JBSWY3DPEHPK3PXP", 59),
+          "totp: uri secret normalized");
+
+    // the secret never reaches page-facing output
+    std::vector<VaultEntry> now = v.list();
+    CHECK(now[0].has_totp() && now[1].has_totp(), "totp: has_totp for pages");
+    const std::string csv = export_vault_csv(now);
+    const std::string hj = vault_health_json(vault_health(now));
+    CHECK(csv.find(sec) == std::string::npos && csv.find("JBSWY3DPEHPK3PXP") == std::string::npos && csv.find("totp") == std::string::npos,
+          "totp: not in the CSV export");
+    CHECK(hj.find(sec) == std::string::npos && hj.find("JBSWY3DPEHPK3PXP") == std::string::npos, "totp: not in the health json");
+    const std::string html = build_passwords_page_html(true, true, now, UserConfig{});
+    CHECK(html.find(sec) == std::string::npos && html.find("JBSWY3DPEHPK3PXP") == std::string::npos, "totp: not in the passwords page html");
+
+    // clear
+    CHECK(v.set_totp(id1, ""), "totp: clear");
+    CHECK(!v.list()[0].has_totp() && v.totp_now(id1, 59).empty() && v.list()[1].has_totp(), "totp: cleared only that entry");
+    CHECK(v.set_totp(id2, ""), "totp: clear the other");
+    const std::string plain2 = logic_a_vault_plain(crypto, f, master);
+    CHECK(!plain2.empty() && plain2.find("totp") == std::string::npos, "totp: key disappears when all secrets are cleared");
+
+    // locked / disabled
+    v.lock();
+    CHECK(!v.set_totp(id1, sec) && v.totp_now(id1, 59).empty(), "totp: locked vault refuses");
+    Vault::wipe(now);
+    Vault::wipe(list);
+    Vault::wipe(after);
+    fs::remove_all(dir);
+    return 0;
+}
+
 static int run_logic_a_tests() {
     if (logic_a_find_tests() != 0) return 1;
     if (logic_a_closed_tests() != 0) return 1;
     if (logic_a_password_tests() != 0) return 1;
+    if (logic_a_vault_tests() != 0) return 1;
+    if (logic_a_totp_storage_tests() != 0) return 1;
     return 0;
 }
