@@ -248,6 +248,7 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    int min_font_size = 0;            // smallest text size on websites in px: 0 = off, otherwise 9..24 (Settings -> Appearance -> Text and motion)
     bool smooth_scrolling = true;     // animated scrolling in web pages (Settings -> Tabs and browsing -> Media); applies webkit enable-smooth-scrolling
     bool autofill_enabled = false;    // offer "Fill address" on forms (Settings -> Writing); off by default
     std::string autofill_profile;     // the saved address as one JSON object (the passwords page, Addresses); "" = none
@@ -346,6 +347,12 @@ struct UserConfig {
         if (s.size() > kMaxAutofillProfile || s.front() != '{' || s.back() != '}') return false;
         for (unsigned char c : s) if (c < 0x20 || c == 0x7F) return false;
         return true;
+    }
+
+    // 0 (off) or 9..24: anything under 1 is off, 1..8 becomes 9, above 24 becomes 24.
+    static int clamp_min_font_size(long long n) {
+        if (n < 1) return 0;
+        return static_cast<int>(std::clamp<long long>(n, 9, 24));
     }
 
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
@@ -1125,6 +1132,8 @@ struct UserConfig {
                 autofill_profile = valid_autofill_profile(text) ? text : "";
             } else if (k == "smooth_scrolling") {
                 smooth_scrolling = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "min_font_size") {
+                try { min_font_size = clamp_min_font_size(std::stoll(v)); } catch (...) { min_font_size = 0; }
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1211,6 +1220,7 @@ struct UserConfig {
             << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
             << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
             << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
+            << "min_font_size=" << min_font_size << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1308,6 +1318,7 @@ struct UserConfig {
             << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
             << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
             << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
+            << "min_font_size=" << min_font_size << "\n"
             << beta.export_text();
     }
 };

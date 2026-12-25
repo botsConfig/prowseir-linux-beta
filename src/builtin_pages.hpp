@@ -1798,6 +1798,10 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
       << settings_row("Text size", "Size of text on the built-in pages", "text size bigger smaller zoom",
                       settings_choice("cfg_text_size", std::to_string(cfg.page_text_size),
                                       {{"90", "90%"}, {"100", "100%"}, {"110", "110%"}, {"125", "125%"}, {"150", "150%"}}, "Text size", true))
+      << settings_row("Smallest text on websites", "Websites cannot show text smaller than this. Helpful if small print is hard to read.", "minimum font size small text accessibility readable",
+                      settings_choice("cfg_min_font", std::to_string(UserConfig::clamp_min_font_size(cfg.min_font_size)),
+                                      {{"0", "Off"}, {"9", "9 px"}, {"10", "10 px"}, {"12", "12 px"}, {"14", "14 px"}, {"16", "16 px"}, {"18", "18 px"}, {"20", "20 px"}, {"24", "24 px"}},
+                                      "Smallest text on websites"))
       << settings_row("Animations", "Fades and slides on the built-in pages", "animations motion reduce transitions",
                       settings_switch("cfg_motion", cfg.page_animations, "Animations"))
       << "</div>";

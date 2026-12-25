@@ -653,6 +653,29 @@ static int run_pkg2_round2_tests() {
               "A63: the toggle follows the setting");
     }
 
+    // ---- A64: minimum font size ----
+    {
+        using horeyeus::UserConfig;
+        CHECK(UserConfig().min_font_size == 0, "A64: off by default");
+        CHECK(UserConfig::clamp_min_font_size(-3) == 0 && UserConfig::clamp_min_font_size(0) == 0 && UserConfig::clamp_min_font_size(5) == 9 && UserConfig::clamp_min_font_size(9) == 9 &&
+                  UserConfig::clamp_min_font_size(16) == 16 && UserConfig::clamp_min_font_size(24) == 24 && UserConfig::clamp_min_font_size(99) == 24,
+              "A64: 0 or 9..24");
+        UserConfig a;
+        a.min_font_size = 14;
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.min_font_size == 14, "A64: round trip");
+        UserConfig c;
+        c.import_config_text("min_font_size=4\n");
+        UserConfig d;
+        d.import_config_text("min_font_size=abc\n");
+        UserConfig e;
+        e.import_config_text("min_font_size=500\n");
+        CHECK(c.min_font_size == 9 && d.min_font_size == 0 && e.min_font_size == 24, "A64: a hand-edited value is clamped");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "appearance", &pm);
+        CHECK(pkg2_has(html, "Smallest text on websites") && pkg2_has(html, "<option value=\"14\" selected>14 px</option>"), "A64: the select shows the saved size");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
