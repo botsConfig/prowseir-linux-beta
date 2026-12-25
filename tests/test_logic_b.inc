@@ -253,6 +253,64 @@ static int run_logic_b_keyword_tests() {
     return 0;
 }
 
+static int run_logic_b_form_keyword_tests() {
+    using namespace horeyeus;
+    using Fields = std::vector<std::pair<std::string, std::string>>;
+
+    // plain GET form
+    auto k = keyword_from_form("https://www.Example.com/search", "GET", "q", {});
+    CHECK(k && k->key.empty() && k->name == "example.com" && k->url_template == "https://www.Example.com/search?q=%s",
+          "plain GET form");
+    // the result must be usable as a keyword
+    {
+        SearchKeyword use = *k;
+        use.key = "ex";
+        auto r = expand_keyword({use}, "ex hello world");
+        CHECK(r && *r == "https://www.Example.com/search?q=hello%20world", "built template expands");
+        CHECK(!parse_keywords(serialize_keywords({use})).empty() && parse_keywords(serialize_keywords({use}))[0].key == "ex",
+              "built template survives serialize/parse");
+    }
+    // method: empty and any case of get are GET
+    CHECK(keyword_from_form("http://a.com/s", "", "q", {}), "empty method is GET");
+    CHECK(keyword_from_form("http://a.com/s", " get ", "q", {}), "lowercase get with space");
+    CHECK(!keyword_from_form("http://a.com/s", "POST", "q", {}), "POST rejected");
+    CHECK(!keyword_from_form("http://a.com/s", "post", "q", {}), "post rejected");
+    CHECK(!keyword_from_form("http://a.com/s", "dialog", "q", {}), "other method rejected");
+    // only absolute http(s) actions
+    CHECK(!keyword_from_form("/search", "get", "q", {}), "relative action rejected");
+    CHECK(!keyword_from_form("javascript:void(0)", "get", "q", {}), "javascript rejected");
+    CHECK(!keyword_from_form("ftp://a.com/s", "get", "q", {}), "ftp rejected");
+    CHECK(!keyword_from_form("", "get", "q", {}), "empty action rejected");
+    CHECK(!keyword_from_form("https://user:pw@a.com/s", "get", "q", {}), "credentials in action rejected");
+    CHECK(!keyword_from_form("https://a.com/s", "get", "", {}), "empty field name rejected");
+    CHECK(!keyword_from_form("https://a.com/s", "get", "password", {}), "password search field rejected");
+    CHECK(keyword_from_form("https://a.com/s", "get", "keyword", {}), "'keyword' is a fine search field name");
+    // existing query kept, other fields kept and encoded, search field last
+    k = keyword_from_form("https://search.example.org:8080/find?lang=en&safe=1#frag", "get", "query",
+                          Fields{{"cat", "a b&c"}, {"t\xc3\xa9", "\xe2\x82\xac"}});
+    CHECK(k && k->name == "search.example.org" &&
+              k->url_template == "https://search.example.org:8080/find?lang=en&safe=1&cat=a%20b%26c&t%C3%A9=%E2%82%AC&query=%s",
+          "existing query and other fields kept");
+    k = keyword_from_form("https://a.com", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/?q=%s", "empty path becomes /");
+    k = keyword_from_form("https://a.com/s?q=old&x=1", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/s?x=1&q=%s", "old value of the search field replaced");
+    k = keyword_from_form("https://a.com/s?", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/s?q=%s", "empty query");
+    // sensitive fields dropped, in other fields and in the action's own query
+    k = keyword_from_form("https://a.com/s?sessionid=1&token=abc&ok=1", "get", "q",
+                          Fields{{"password", "x"}, {"Passwd", "x"}, {"pwd", "x"}, {"csrf_token", "x"}, {"_csrf", "x"},
+                                 {"auth", "x"}, {"X-Auth-Key", "x"}, {"session", "x"}, {"api_key", "x"}, {"apikey", "x"},
+                                 {"lang", "en"}});
+    CHECK(k && k->url_template == "https://a.com/s?ok=1&lang=en&q=%s", "sensitive fields dropped");
+    // a literal %s in the action cannot create a second placeholder
+    k = keyword_from_form("https://a.com/%s/s?a=%s", "get", "q", Fields{{"v", "%s"}});
+    CHECK(k && k->url_template == "https://a.com/%25s/s?a=%25s&v=%25s&q=%s", "literal %s defused");
+    auto r = expand_keyword({{"a", "A", k->url_template}}, "a hi");
+    CHECK(r && *r == "https://a.com/%25s/s?a=%25s&v=%25s&q=hi", "only the search field is replaced");
+    return 0;
+}
+
 static int run_logic_b_sessions_tests() {
     using namespace horeyeus;
     namespace fs = std::filesystem;
@@ -498,6 +556,7 @@ static int run_logic_b_tests() {
     if (run_logic_b_ua_preset_tests() != 0) return 1;
     if (run_logic_b_reader_hidden_tests() != 0) return 1;
     if (run_logic_b_keyword_tests() != 0) return 1;
+    if (run_logic_b_form_keyword_tests() != 0) return 1;
     if (run_logic_b_sessions_tests() != 0) return 1;
     return 0;
 }
