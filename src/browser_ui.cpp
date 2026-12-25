@@ -9,6 +9,7 @@
 #include "content_scripts.hpp"
 #include "password_gen.hpp"
 #include "sessions_store.hpp"
+#include "ui_life.hpp"
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
@@ -645,21 +646,27 @@ void open_path_detached(const std::string& path) {
 ClosedTabsStore g_closed_tabs;
 std::string g_closed_tabs_path;
 
-// Never stored: private (isolated / Tor) tabs, goudp:// chats, and internal pages that can show secrets.
+// Never stored: private (isolated / Tor) tabs, and every address that is not an ordinary web or file address (no internal
+// pages at all, no goudp:// chats): reopening them is pointless and some show secrets.
 bool closed_tab_storable(const std::string& uri, bool isolated, bool tor) {
-    if (uri.empty() || isolated || tor || uri == "about:blank") return false;
-    if (is_goudp_url(uri) || is_go_url(uri)) return false;
-    if (uri.find("@internal:") != std::string::npos) return false;
-    if (uri.rfind("horeyeus://", 0) == 0) {
-        for (const char* secret : {"passwords", "passkeys", "vault", "autofill", "import", "act", "account", "ai", "tor-blocked", "source"})
-            if (uri.rfind(std::string("horeyeus://") + secret, 0) == 0) return false;
-    }
-    return true;
+    if (isolated || tor) return false;
+    return ui_life::closed_tab_address_ok(uri);  // [life] item 1: http, https and file only
+}
+
+// [life] item 1: the list is written to disk only while the user keeps tabs across restarts (restore_tabs); otherwise it
+// lives in memory only and the file is removed. Set once at start-up; the setting message re-checks it.
+const UserConfig* g_closed_tabs_cfg = nullptr;
+bool closed_tabs_may_persist() {
+    return g_closed_tabs_cfg && ui_life::closed_tabs_may_persist(g_closed_tabs_cfg->restore_tabs, g_closed_tabs_cfg->tor_whole_browser);
 }
 
 void closed_tabs_save() {
     if (g_closed_tabs_path.empty()) return;
     std::error_code ec;
+    if (!closed_tabs_may_persist() || (g_closed_tabs.items().empty() && g_closed_tabs.windows().empty())) {
+        fs::remove(g_closed_tabs_path, ec);  // memory only, or nothing left to remember: no file stays
+        return;
+    }
     fs::create_directories(fs::path(g_closed_tabs_path).parent_path(), ec);
     {
         std::ofstream create(g_closed_tabs_path, std::ios::binary | std::ios::trunc);  // created, then closed to restrict it
@@ -669,11 +676,27 @@ void closed_tabs_save() {
     out << g_closed_tabs.serialize();
 }
 
-void closed_tabs_load(const std::string& root) {
+void closed_tabs_load(const std::string& root, const UserConfig& cfg) {
     g_closed_tabs_path = (fs::path(root) / "closed_tabs.txt").string();
+    g_closed_tabs_cfg = &cfg;
+    if (!closed_tabs_may_persist()) {  // [life] item 1: a file left by an older version or an earlier setting goes now
+        std::error_code ec;
+        fs::remove(g_closed_tabs_path, ec);
+        return;
+    }
     std::ifstream in(g_closed_tabs_path, std::ios::binary);
     if (!in) return;
     g_closed_tabs = ClosedTabsStore::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+    // Older versions also stored internal pages: drop them now (the list keeps only web and file addresses).
+    ClosedTabsStore kept;
+    for (auto it = g_closed_tabs.items().rbegin(); it != g_closed_tabs.items().rend(); ++it)
+        if (ui_life::closed_tab_address_ok(it->url)) kept.push(*it);
+    for (auto it = g_closed_tabs.windows().rbegin(); it != g_closed_tabs.windows().rend(); ++it) {
+        std::vector<ClosedTab> w;
+        for (const auto& t : *it) if (ui_life::closed_tab_address_ok(t.url)) w.push_back(t);
+        kept.push_window(std::move(w));
+    }
+    g_closed_tabs = std::move(kept);
 }
 
 // ==================== FIND BAR STATE (match case, "3 of 12") ====================
@@ -805,6 +828,7 @@ struct TabExtra {
     int64_t last_pw_ms = 0;       // password-generate: from the page, rate limit
     int64_t picker_until_ms = 0;  // the element picker was started from the menu: hide-element: is accepted until then
     bool sleeping = false;
+    bool lazy = false;  // [life] A76: restored from a session and never loaded yet; tab->uri is its pending address
     WebKitWebViewSessionState* state = nullptr;
     TabExtra() = default;
     TabExtra(const TabExtra&) = delete;
@@ -843,6 +867,33 @@ void memory_saver_wake(BrowserTab* tab) {
             }
     }
     if (!tab->uri.empty()) webkit_web_view_load_uri(tab->web_view, tab->uri.c_str());
+}
+
+// [life] A77: the one place that unloads a view (the idle timer and the tab menu both call it): the history is kept as
+// session state, the view shows about:blank, tab->uri and the title stay. The caller has made all the checks.
+void memory_saver_put_to_sleep(BrowserTab* tab) {
+    if (!tab || !tab->web_view) return;
+    TabExtra& ex = tab_extra(tab->web_view);
+    if (ex.sleeping) return;
+    ex.state = webkit_web_view_get_session_state(tab->web_view);
+    ex.sleeping = true;
+    webkit_web_view_load_uri(tab->web_view, "about:blank");  // frees the page; tab->uri and the title stay for the strip and sessions
+}
+// [life] A76: the address a session file holds for a tab. A tab that was never loaded keeps its pending address (its view
+// shows nothing, or about:blank after an unload), never about:blank.
+std::string life_session_address(BrowserTab* t) {
+    if (!t) return std::string();
+    const bool lazy = t->web_view && tab_extra(t->web_view).lazy;
+    const gchar* vu = t->web_view ? webkit_web_view_get_uri(t->web_view) : nullptr;
+    return ui_life::session_address(t->uri, lazy ? t->uri : std::string(), lazy, vu ? vu : "");
+}
+// A page with typed-in text (fields changed from their defaults, editable areas) stays loaded.
+const char* memory_saver_unsaved_js() {
+    return "(function(){try{var e=document.querySelectorAll('input,textarea,[contenteditable]');for(var i=0;i<e.length;i++){var x=e[i];"
+           "if(x.tagName==='INPUT'){var t=(x.type||'text').toLowerCase();if(t==='checkbox'||t==='radio'){if(x.checked!==x.defaultChecked)return true;}"
+           "else if(t!=='hidden'&&t!=='submit'&&t!=='button'&&t!=='reset'&&t!=='image'&&x.value!==x.defaultValue)return true;}"
+           "else if(x.tagName==='TEXTAREA'){if(x.value!==x.defaultValue)return true;}"
+           "else if(x.isContentEditable&&(x.textContent||'').trim().length>0)return true;}return false;}catch(_){return true;}})()";
 }
 
 // Forced dark mode: the browser decides per page (guard script) and then adds or removes one style sheet.
@@ -3403,8 +3454,10 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
     }
     sep(menu);
     item(menu, "Reload tab", [](BrowserApp* app, BrowserTab* t) {
+        if (t->web_view && tab_extra(t->web_view).sleeping) { app->select_tab(t); return; }  // [life] an unloaded tab loads its page when shown
         if (t->web_view) { app->go_step_view_ = t->web_view; webkit_web_view_reload(t->web_view); }
     });
+    item(menu, "Unload tab", [](BrowserApp* app, BrowserTab* t) { app->unload_tab(t); });  // [life] A77
     item(menu, "Duplicate tab", [](BrowserApp* app, BrowserTab* t) { app->select_tab(t); app->duplicate_current_tab(); });
     item(menu, "Copy link", [](BrowserApp* app, BrowserTab* t) {
         if (t->uri.empty()) return;
@@ -3790,7 +3843,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     if (ui_i18n::consume_language_seed(config_, UserConfig::data_root_dir())) config_.save();
     site_rules_.load(UserConfig::data_root_dir());
     keymap_.load(UserConfig::data_root_dir());
-    closed_tabs_load(UserConfig::data_root_dir());
+    closed_tabs_load(UserConfig::data_root_dir(), config_);
     site_prefs_load(UserConfig::data_root_dir());
 
     g_downloads_push = [this](bool force) {
@@ -3929,16 +3982,20 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     if (!initial_url.empty()) {
         open_tab(initial_url, true);
     } else if (!reopen.empty()) {  // Settings -> Reopen last tabs
+        life_lazy_open_ = true;  // [life] A76: the first tab loads, the others start unloaded and load when first selected
         for (size_t i = 0; i < reopen.size(); ++i) {
             BrowserTab* t = open_tab(reopen[i], i == 0);
             if (t && session[i].pinned) set_tab_pinned(t, true, false);
         }
+        life_lazy_open_ = false;
     } else if (!privacy_.restored_tabs().empty()) {
         bool first = true;
+        life_lazy_open_ = true;  // [life] A76
         for (const auto& u : privacy_.restored_tabs()) {
             open_tab(u, first);
             first = false;
         }
+        life_lazy_open_ = false;
         show_status_toast("RESTORED SESSION (" + std::to_string(privacy_.restored_tabs().size()) +
                           " tabs) — " + std::to_string(extensions_.all().size()) + " extension(s) auto-imported.");
     } else if (!first_run) {
@@ -4574,24 +4631,14 @@ void BrowserApp::build_window() {
         for (uint64_t id : port::tabs_to_unload(acts, now, minutes)) {
             if (id == 0 || id > by_id.size()) continue;
             BrowserTab* t = by_id[id - 1];
-            // A page with typed-in text (fields changed from their defaults, editable areas) stays loaded.
-            static const char* kUnsaved =
-                "(function(){try{var e=document.querySelectorAll('input,textarea,[contenteditable]');for(var i=0;i<e.length;i++){var x=e[i];"
-                "if(x.tagName==='INPUT'){var t=(x.type||'text').toLowerCase();if(t==='checkbox'||t==='radio'){if(x.checked!==x.defaultChecked)return true;}"
-                "else if(t!=='hidden'&&t!=='submit'&&t!=='button'&&t!=='reset'&&t!=='image'&&x.value!==x.defaultValue)return true;}"
-                "else if(x.tagName==='TEXTAREA'){if(x.value!==x.defaultValue)return true;}"
-                "else if(x.isContentEditable&&(x.textContent||'').trim().length>0)return true;}return false;}catch(_){return true;}})()";
-            eval_js_bool(t->web_view, kUnsaved, [app](WebKitWebView* view, bool unsaved) {
+            // A page with typed-in text stays loaded (see memory_saver_unsaved_js).
+            eval_js_bool(t->web_view, memory_saver_unsaved_js(), [app](WebKitWebView* view, bool unsaved) {
                 if (unsaved) return;
                 BrowserTab* tab = nullptr;
                 for (const auto& x : app->tabs_) if (x->web_view == view) { tab = x.get(); break; }
                 if (!tab || tab == app->current_tab_ || tab == app->split_tab_ || tab->pinned || tab->isolated || tab->tor_enabled || tab->udp ||
                     !is_web_uri(tab->uri) || webkit_web_view_is_playing_audio(view) || webkit_web_view_is_loading(view)) return;
-                TabExtra& ex = tab_extra(view);
-                if (ex.sleeping) return;
-                ex.state = webkit_web_view_get_session_state(view);
-                ex.sleeping = true;
-                webkit_web_view_load_uri(view, "about:blank");  // frees the page; tab->uri and the title stay for the strip and sessions
+                memory_saver_put_to_sleep(tab);
             });
         }
         return 1;
@@ -4840,6 +4887,16 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         if (pg >= 0) gtk_notebook_set_current_page(reinterpret_cast<GtkNotebook*>(notebook_), pg);
     }
 
+    // [life] A76: a tab restored from a session starts unloaded (title only) and loads when first selected (select_tab).
+    // tab->uri keeps its pending address, so a session written before it ever loaded still holds the real address.
+    if (life_lazy_open_ && !was_split && ui_life::starts_unloaded(tab == current_tab_, tab->tor_enabled, true) && target_url != "horeyeus://tor-blocked/") {
+        TabExtra& lx = tab_extra(tab->web_view);
+        lx.lazy = true;
+        lx.sleeping = true;
+        lx.last_active = memory_saver_now();
+        tab->title = ui_life::lazy_tab_title(target_url);
+        return;
+    }
     load_uri_in_tab(tab, target_url);
     if(was_split && tab!=current_tab_)split_with_tab(tab);
 }
@@ -5118,6 +5175,51 @@ void BrowserApp::close_tab(BrowserTab* tab) {
     }
 }
 
+// [life] A77: "Unload tab" in the tab menu. Same rules and the same unload as the memory saver (memory_saver_put_to_sleep):
+// never pinned, audio-playing, private, loading or split tabs, nor a page with typed-in text; the current tab only when
+// another tab can be shown first.
+void BrowserApp::unload_tab(BrowserTab* tab) {
+    if (!tab || !tab->web_view) return;
+    auto facts_for = [this](BrowserTab* t) {
+        ui_life::UnloadFacts f;
+        f.web_page = is_web_uri(t->uri);
+        f.private_tab = t->isolated || t->tor_enabled || t->udp || config_.tor_whole_browser;
+        f.pinned = t->pinned;
+        f.playing_audio = webkit_web_view_is_playing_audio(t->web_view) != 0;
+        f.loading = webkit_web_view_is_loading(t->web_view) != 0;
+        f.already_unloaded = tab_extra(t->web_view).sleeping;
+        f.split_pane = t == split_tab_;
+        f.current = t == current_tab_;
+        f.tab_count = tabs_.size();
+        return f;
+    };
+    const ui_life::UnloadVerdict v = ui_life::unload_verdict(facts_for(tab));
+    if (v != ui_life::UnloadVerdict::Ok) { show_status_toast(ui_life::unload_refusal_text(v), 4000); return; }
+    eval_js_bool(tab->web_view, memory_saver_unsaved_js(), [this, facts_for](WebKitWebView* view, bool unsaved) {
+        BrowserTab* t = nullptr;
+        for (const auto& x : tabs_) if (x->web_view == view) { t = x.get(); break; }
+        if (!t) return;
+        if (unsaved) { show_status_toast(ui_life::unsaved_input_refusal_text(), 5000); return; }
+        const ui_life::UnloadVerdict again = ui_life::unload_verdict(facts_for(t));  // the page may have changed meanwhile
+        if (again != ui_life::UnloadVerdict::Ok) { show_status_toast(ui_life::unload_refusal_text(again), 4000); return; }
+        if (t == current_tab_) {
+            std::vector<bool> sleeping;
+            size_t at = 0;
+            for (size_t i = 0; i < tabs_.size(); ++i) {
+                if (tabs_[i].get() == t) at = i;
+                sleeping.push_back(tabs_[i]->web_view && tab_extra(tabs_[i]->web_view).sleeping);
+            }
+            const int next = ui_life::neighbour_to_select(at, sleeping);
+            if (next < 0) { show_status_toast(ui_life::unload_refusal_text(ui_life::UnloadVerdict::OnlyTab), 4000); return; }
+            select_tab(tabs_[static_cast<size_t>(next)].get());
+            if (t == current_tab_) return;  // the other tab could not be shown: keep this one
+        }
+        memory_saver_put_to_sleep(t);
+        update_tab_styles();
+        show_status_toast("Tab unloaded. It loads again when you select it.", 3000);
+    });
+}
+
 void BrowserApp::reopen_closed_tab() {
     std::optional<ClosedTab> ct = g_closed_tabs.pop();
     if (!ct) {
@@ -5199,6 +5301,12 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     // Memory saver: the tab being left starts its idle time now; an unloaded tab comes back when it is selected.
     if (current_tab_ && current_tab_ != tab && current_tab_->web_view) tab_extra(current_tab_->web_view).last_active = memory_saver_now();
     current_tab_ = tab;
+    if (tab->web_view && tab_extra(tab->web_view).lazy) {  // [life] A76: first time shown: load the pending address the normal way
+        TabExtra& lx = tab_extra(tab->web_view);
+        lx.lazy = false;
+        lx.sleeping = false;
+        load_uri_in_tab(tab, tab->uri);
+    }
     if (tab->web_view) { memory_saver_wake(tab); tab_extra(tab->web_view).last_active = memory_saver_now(); }
     if (is_web_uri(tab->uri)) last_web_tab_ = tab;
     if (passkeys_) passkeys_->on_tab_selected(tab->web_view);
@@ -7983,11 +8091,12 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
             if (closed_tab_storable(t->uri, t->isolated, t->tor_enabled || app->config_.tor_whole_browser))
                 win.push_back({t->uri, t->title == "New Tab" ? std::string() : t->title, t->pinned, static_cast<int>(i), now});
         }
-        if (!win.empty()) { g_closed_tabs.push_window(std::move(win)); closed_tabs_save(); }
+        if (!win.empty()) g_closed_tabs.push_window(std::move(win));
+        closed_tabs_save();  // [life] item 1: writes the list only while restore_tabs is on; otherwise removes the file at a clean exit
     }
     {
         std::vector<port::SavedTab> saved;  // never Tor or isolated tabs
-        for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({t->uri, t->pinned});
+        for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({life_session_address(t.get()), t->pinned});  // [life] A76: pending address of an unloaded tab
         port::save_open_session(app->config_, saved, UserConfig::data_root_dir());
     }
     if (app_alive_flag()) app_alive_flag()->store(false);
@@ -9297,6 +9406,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                 if (delete_session(dir, name)) app->show_status_toast("Deleted session \"" + name + "\"", 3000);
             } else {
                 size_t opened = 0;
+                app->life_lazy_open_ = true;  // [life] A76: the first tab loads, the others when first selected
                 for (const auto& st : load_named_session(dir, name)) {
                     if (opened >= 100) break;
                     if (!session_url_ok(st.url)) continue;
@@ -9304,6 +9414,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                     if (nt && st.pinned) app->set_tab_pinned(nt, true, false);
                     ++opened;
                 }
+                app->life_lazy_open_ = false;
                 app->show_status_toast(opened ? "Opened session \"" + name + "\" (" + std::to_string(opened) + " tabs)" : std::string("That session has no tabs to open."), 4000);
             }
         }
@@ -9860,6 +9971,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->sync_theme_to_webviews();
         }
         if (set.pages_changed) app->reload_reskin_pages(sender);
+        if (msg.rfind("cfg_restore_tabs:", 0) == 0) closed_tabs_save();  // [life] item 1: the closed list follows the setting at once
         if (!set.toast.empty()) app->show_status_toast(set.toast);  // the act route brings the page back redrawn
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         // ==================== MORE SETTINGS, CONFIG EXPORT AND IMPORT ====================

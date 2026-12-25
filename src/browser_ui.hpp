@@ -92,6 +92,11 @@ public:
                          bool force_tor = false);
     void close_tab(BrowserTab* tab);
     void reopen_closed_tab();
+    // [life] A77 "Unload tab" (tab menu), A76 lazy session restore, B92 crash recovery offer.
+    void unload_tab(BrowserTab* tab);
+    void life_recovery_start();            // find locks of crashed windows, offer to reopen their tabs, write this window's lock
+    void life_recovery_write(bool force);  // keep this window's lock in step with the open tabs (never Tor/isolated tabs)
+    void life_recovery_end();              // clean exit: the lock and its addresses are removed
     void select_tab(BrowserTab* tab);
     void cycle_tab(int delta);
     void select_tab_index(size_t index);
@@ -609,6 +614,8 @@ private:
     BrowserTab* split_tab_ = nullptr;
     BrowserTab* last_web_tab_ = nullptr;  // most recently focused http(s) tab (extension actions)
     bool ui_ready_ = false;               // false while init_ui restores the session
+    bool life_lazy_open_ = false;         // [life] A76: tabs opened now come from a session and start unloaded unless shown
+    std::string life_lock_path_, life_lock_last_;  // [life] B92: this window's lock file and what it holds now
     bool vote_in_flight_ = false;         // one anonymous reskin vote request at a time
     bool beta_layout_touched_ = false;    // apply_beta_layout() rearranged the widget tree at least once
     WebKitWebView* fullscreen_view_ = nullptr;
