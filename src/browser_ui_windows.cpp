@@ -2026,7 +2026,11 @@ struct BrowserApp::Impl {
                 if (page_host == "home" || page_host.empty()) {
                     const EngagementStats eng_stats = engagement_open_home(config);
                     const std::set<std::string> icon_hosts = bookmark_icon_hosts();
-                    html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats, &icon_hosts);
+                    // The "bring your data" card lists the browsers found on this PC, unless the user hid the card.
+                    const std::vector<std::string> import_names = config.is_home_card_hidden("import")
+                        ? std::vector<std::string>() : ui_data::import_browser_names(data_import::detect_profiles());
+                    html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats, &icon_hosts,
+                                                import_names.empty() ? nullptr : &import_names);
                 } else {
                     html = build_load_error_page_html(config, u, "not known: there is no such Prowseir page");
                 }
