@@ -32,7 +32,8 @@ inline std::string esc(const std::string& s) { return extra_html_escape(s); }
 
 // Page-specific layout only; colours, spacing tokens and controls come from the shared page stylesheet.
 inline const char* extra_css() {
-    return ".src{width:100%;border-collapse:collapse;font:12px/1.5 ui-monospace,'DejaVu Sans Mono',monospace}"
+    return "[hidden]{display:none!important}"
+           ".src{width:100%;border-collapse:collapse;font:12px/1.5 ui-monospace,'DejaVu Sans Mono',monospace}"
            ".src td{padding:0 8px;vertical-align:top}"
            ".src td.n{width:1%;text-align:right;color:var(--muted);user-select:none;-webkit-user-select:none;white-space:nowrap}"
            ".src td.n::before{content:attr(data-n)}"
@@ -269,6 +270,86 @@ inline std::string page_info_html(const PageInfoData& info, const UserConfig* cf
         "function clearSiteData(b){post('clear_site_data:'+JSON.stringify({host:b.dataset.host}));"
         "b.disabled=true;b.textContent='Clearing\\u2026';}";
     return d::page(info.host.empty() ? "Page info" : "Page info: " + info.host, "", "", body.str(), script, "Page info", cfg);
+}
+
+// ==================== A17: SITE SETTINGS ====================
+// prefs_json: object {host: {...}} or array [{host, ...}]. Each entry may hold zoom (percent, 100 = normal; values of
+// 5 or less are read as a factor), camera, microphone, location, notifications, popups, autoplay ("ask" | "allow" |
+// "block"; missing or unknown shows Ask) and user_agent ("default" | "desktop" | "mobile").
+// Sends: site_pref_set:{host,kind,value} (value is always a string; zoom is the percent) and site_pref_clear:{host}.
+inline std::string site_settings_html(const std::string& prefs_json, const UserConfig* cfg = nullptr) {
+    namespace d = tools_pages_detail;
+    struct Entry { std::string host; passkeys::Json prefs; };
+    std::vector<Entry> entries;
+    passkeys::Json root;
+    if (d::parse(prefs_json, root)) {
+        if (root.is_object()) {
+            for (const auto& m : root.members) if (!m.first.empty()) entries.push_back({m.first, m.second});
+        } else if (root.is_array()) {
+            for (const auto& it : root.items) {
+                if (!it.is_object()) continue;
+                const std::string h = it.get_string("host");
+                if (!h.empty()) entries.push_back({h, it});
+            }
+        }
+    }
+    static const char* const kPermKinds[] = {"camera", "microphone", "location", "notifications", "popups", "autoplay"};
+    static const char* const kPermLabels[] = {"Camera", "Microphone", "Location", "Notifications", "Pop-ups", "Autoplay"};
+    static const int kZooms[] = {50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300};
+
+    auto select_open = [&](const std::string& host, const char* kind, const std::string& label) {
+        return "<select data-host=\"" + d::esc(host) + "\" data-kind=\"" + kind + "\" aria-label=\"" + d::esc(label + " for " + host) +
+               "\" onchange=\"setPref(this)\">";
+    };
+    auto option = [](const std::string& value, const std::string& text, bool on) {
+        return "<option value=\"" + d::esc(value) + "\"" + (on ? " selected" : "") + ">" + d::esc(text) + "</option>";
+    };
+
+    std::ostringstream body;
+    body << "<section class=\"card\">";
+    body << "<div class=\"empty\" id=\"no-sites\"" << (entries.empty() ? "" : " hidden")
+         << "><p class=\"empty-title\">No site-specific settings yet</p>"
+            "<p class=\"muted\">Zoom levels and permissions you choose for a single site are listed here.</p></div>";
+    body << "<div class=\"tablewrap\"" << (entries.empty() ? " hidden" : "") << " id=\"sites-wrap\"><table class=\"sitegrid\"><thead><tr><th>Site</th><th>Zoom</th>";
+    for (const char* l : kPermLabels) body << "<th>" << l << "</th>";
+    body << "<th>User agent</th><th></th></tr></thead><tbody id=\"sites\">";
+    for (const auto& e : entries) {
+        body << "<tr data-host=\"" << d::esc(e.host) << "\"><td><strong style=\"word-break:break-all\">" << d::esc(e.host) << "</strong></td>";
+        double z = e.prefs.is_object() ? e.prefs.get_number("zoom", 100.0) : 100.0;
+        if (z <= 5.0) z *= 100.0;
+        int zoom = static_cast<int>(z + 0.5);
+        if (zoom < 25 || zoom > 500) zoom = 100;
+        body << "<td>" << select_open(e.host, "zoom", "Zoom");
+        bool zoom_listed = false;
+        for (int zv : kZooms) if (zv == zoom) zoom_listed = true;
+        for (int zv : kZooms) {
+            if (!zoom_listed && zv > zoom) { body << option(std::to_string(zoom), std::to_string(zoom) + "%", true); zoom_listed = true; }
+            body << option(std::to_string(zv), std::to_string(zv) + "%", zv == zoom);
+        }
+        if (!zoom_listed) body << option(std::to_string(zoom), std::to_string(zoom) + "%", true);
+        body << "</select></td>";
+        for (size_t i = 0; i < 6; ++i) {
+            std::string v = e.prefs.is_object() ? e.prefs.get_string(kPermKinds[i]) : std::string();
+            if (v != "allow" && v != "block") v = "ask";
+            body << "<td>" << select_open(e.host, kPermKinds[i], kPermLabels[i])
+                 << option("ask", "Ask", v == "ask") << option("allow", "Allow", v == "allow") << option("block", "Block", v == "block")
+                 << "</select></td>";
+        }
+        std::string ua = e.prefs.is_object() ? e.prefs.get_string("user_agent") : std::string();
+        if (ua != "desktop" && ua != "mobile") ua = "default";
+        body << "<td>" << select_open(e.host, "user_agent", "User agent")
+             << option("default", "Default", ua == "default") << option("desktop", "Desktop", ua == "desktop")
+             << option("mobile", "Mobile", ua == "mobile") << "</select></td>"
+             << "<td><button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"resetSite(this)\">Reset</button></td></tr>";
+    }
+    body << "</tbody></table></div></section>";
+    const std::string actions = "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>";
+    const std::string script =
+        "function setPref(s){post('site_pref_set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}));}"
+        "function resetSite(b){const r=b.closest('tr');post('site_pref_clear:'+JSON.stringify({host:r.dataset.host}));r.remove();"
+        "if(!document.querySelector('#sites tr')){document.getElementById('sites-wrap').hidden=true;document.getElementById('no-sites').hidden=false;}}";
+    return d::page("Site settings", "Zoom, permissions and user agent for individual sites", actions, body.str(), script,
+                   "Site settings", cfg);
 }
 
 } // namespace horeyeus
