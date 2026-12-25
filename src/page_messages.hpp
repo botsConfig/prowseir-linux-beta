@@ -77,6 +77,7 @@ inline const std::vector<Message>& all() {
         {"vault-export", kPending}, {"vault-export:", kPending}, {"import-bookmarks-html", kPending}, {"import-bookmarks-html:", kPending},
         {"set-default-browser", kPending}, {"set-default-browser:", kPending},
         {"cfg_startup_url:", kPending}, {"cfg_spell_langs:", kPending}, {"cfg_filter_list:", kPending},
+        {"cfg_ask_download:", kPending}, {"cfg_adblock:", kPending}, {"cfg_spell:", kPending},
     };
     return list;
 }
