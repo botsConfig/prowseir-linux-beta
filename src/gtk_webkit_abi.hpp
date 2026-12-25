@@ -724,6 +724,21 @@ typedef gint WebKitSaveMode;  // WEBKIT_SAVE_MODE_MHTML = 0
 void webkit_web_view_save_to_file(WebKitWebView* web_view, GFile* file, WebKitSaveMode save_mode, GCancellable* cancellable,
                                   GAsyncReadyCallback callback, gpointer user_data);
 gboolean webkit_web_view_save_to_file_finish(WebKitWebView* web_view, GAsyncResult* result, GError** error);
+// [save] A65: print a page to a PDF file (WebKitPrintOperation + GtkPrintSettings "output-uri"). All present in libwebkit2gtk-4.1 / libgtk-3.
+struct WebKitPrintOperation;
+struct GtkPrintSettings;
+struct GtkPrinter;
+typedef gint WebKitPrintOperationResponse;  // WEBKIT_PRINT_OPERATION_RESPONSE_PRINT = 0, _CANCEL = 1
+WebKitPrintOperation* webkit_print_operation_new(WebKitWebView* web_view);
+void webkit_print_operation_set_print_settings(WebKitPrintOperation* op, GtkPrintSettings* settings);
+void webkit_print_operation_print(WebKitPrintOperation* op);
+WebKitPrintOperationResponse webkit_print_operation_run_dialog(WebKitPrintOperation* op, GtkWindow* parent);
+GtkPrintSettings* gtk_print_settings_new(void);
+void gtk_print_settings_set(GtkPrintSettings* settings, const gchar* key, const gchar* value);
+typedef gboolean (*GtkPrinterFunc)(GtkPrinter* printer, gpointer data);
+void gtk_enumerate_printers(GtkPrinterFunc func, gpointer data, GDestroyNotify destroy, gboolean wait);
+const gchar* gtk_printer_get_name(GtkPrinter* printer);
+const gchar* g_dgettext(const gchar* domain, const gchar* msgid);
 void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, const gchar* base_uri);
 void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
                                          const gchar* base_uri);

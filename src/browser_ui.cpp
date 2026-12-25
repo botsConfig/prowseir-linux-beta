@@ -2681,6 +2681,95 @@ void BrowserApp::print_current_page() {
     webkit_web_view_evaluate_javascript(current_tab_->web_view, "try{window.print();}catch(_){}", -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
+// [save] A56/A65: Save page as (MHTML) and Save as PDF. Both ask for the file with a save dialog that confirms an overwrite;
+// the suggested name is made from the title through port::sanitize_filename (page_save_name).
+static std::string save_dialog_pick(GtkWidget* window, const char* title, const std::string& folder, const std::string& name) {
+    GtkFileChooserNative* dlg = gtk_file_chooser_native_new(title, reinterpret_cast<GtkWindow*>(window),
+                                                            1 /* GTK_FILE_CHOOSER_ACTION_SAVE */, "_Save", "_Cancel");
+    auto* chooser = reinterpret_cast<GtkFileChooser*>(dlg);
+    gtk_file_chooser_set_do_overwrite_confirmation(chooser, 1);
+    gtk_file_chooser_set_current_folder(chooser, folder.c_str());
+    gtk_file_chooser_set_current_name(chooser, name.c_str());
+    std::string picked;
+    if (gtk_native_dialog_run(reinterpret_cast<GtkNativeDialog*>(dlg)) == -3 /* GTK_RESPONSE_ACCEPT */) {
+        if (gchar* n = gtk_file_chooser_get_filename(chooser)) { picked = n; g_free(n); }
+    }
+    g_object_unref(dlg);
+    return picked;
+}
+
+void BrowserApp::save_page_as() {
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;
+    const std::string url = current_tab_->uri;
+    if (url.rfind("goudp://", 0) == 0 || url.rfind("go://", 0) == 0) { show_status_toast("This page cannot be saved."); return; }
+    const std::string suggested = page_save_name(current_tab_->title, url, ".mhtml");
+    const std::string picked = save_dialog_pick(window_, "Save page as", config_.download_folder(platform::downloads_dir()).string(), suggested);
+    if (picked.empty()) return;
+    struct Ctx { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; WebKitWebView* view; std::string file; };
+    GFile* gf = g_file_new_for_path(picked.c_str());
+    auto* c = new Ctx{this, app_alive_flag(), current_tab_->web_view, picked};
+    g_object_ref(c->view);
+    show_status_toast("Saving the page...", 2500);
+    webkit_web_view_save_to_file(c->view, gf, 0 /* WEBKIT_SAVE_MODE_MHTML */, nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> ctx(static_cast<Ctx*>(d));
+            GError* err = nullptr;
+            const bool ok = webkit_web_view_save_to_file_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+            if (err) g_error_free(err);
+            g_object_unref(ctx->view);
+            if (!ctx->alive || !ctx->alive->load()) return;
+            ctx->app->show_status_toast(ok ? "SAVED PAGE: " + ctx->file : std::string("The page could not be saved."), ok ? 6000 : 4500);
+        }, c);
+    g_object_unref(gf);
+}
+
+void BrowserApp::save_page_pdf() {
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;
+    const std::string url = current_tab_->uri;
+    if (url.rfind("goudp://", 0) == 0 || url.rfind("go://", 0) == 0) { show_status_toast("This page cannot be saved."); return; }
+    const std::string suggested = page_save_name(current_tab_->title, url, ".pdf");
+    const std::string picked = save_dialog_pick(window_, "Save as PDF", config_.download_folder(platform::downloads_dir()).string(), suggested);
+    if (picked.empty()) return;
+    // GTK prints to a file only through its "Print to File" printer (its name is translated). If that printer cannot be found the job
+    // would go to the default printer, so then the normal print dialog is shown instead (the user picks Print to File there).
+    const std::string file_printer = g_dgettext("gtk30", "Print to File");
+    struct Find { std::string want; bool found = false; } find{file_printer};
+    gtk_enumerate_printers(+[](GtkPrinter* pr, gpointer d) -> gboolean {
+        auto* f = static_cast<Find*>(d);
+        const gchar* n = gtk_printer_get_name(pr);
+        if (n && (f->want == n || std::string("Print to File") == n)) { f->found = true; f->want = n; return 1; }
+        return 0;
+    }, &find, nullptr, 1);
+    WebKitPrintOperation* op = webkit_print_operation_new(current_tab_->web_view);
+    GtkPrintSettings* ps = gtk_print_settings_new();
+    gtk_print_settings_set(ps, "output-uri", path_to_file_uri(fs::path(picked)).c_str());
+    gtk_print_settings_set(ps, "output-file-format", "pdf");
+    gtk_print_settings_set(ps, "printer", find.found ? find.want.c_str() : "Print to File");
+    webkit_print_operation_set_print_settings(op, ps);
+    g_object_unref(ps);
+    struct Ctx { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; std::string file; bool failed = false; };
+    auto* ctx = new Ctx{this, app_alive_flag(), picked};
+    auto destroy = +[](gpointer d, void*) { delete static_cast<Ctx*>(d); };
+    // "failed" is followed by "finished"; the operation is released in "finished" (or here when the dialog is cancelled).
+    g_signal_connect_data(op, "failed", reinterpret_cast<GCallback>(+[](WebKitPrintOperation*, GError*, gpointer d) {
+        auto* c = static_cast<Ctx*>(d);
+        c->failed = true;
+        if (c->alive && c->alive->load()) c->app->show_status_toast("The PDF could not be saved.", 4500);
+    }), ctx, destroy, 0);
+    g_signal_connect_data(op, "finished", reinterpret_cast<GCallback>(+[](WebKitPrintOperation* o, gpointer d) {
+        auto* c = static_cast<Ctx*>(d);
+        if (!c->failed && c->alive && c->alive->load()) c->app->show_status_toast("SAVED PDF: " + c->file, 6000);
+        g_object_unref(o);
+    }), ctx, nullptr, 0);
+    if (find.found) {
+        show_status_toast("Saving the PDF...", 2500);
+        webkit_print_operation_print(op);
+    } else {
+        // Without the file printer: the print dialog, with the file name already filled in (the user picks Print to File there).
+        if (webkit_print_operation_run_dialog(op, reinterpret_cast<GtkWindow*>(window_)) == 1 /* RESPONSE_CANCEL */) g_object_unref(op);
+    }
+}
+
 // ==================== PAGE SCREENSHOT ====================
 // WebKit renders the snapshot itself, so it works for pages that are scrolled or partly off screen. The picture goes
 // to the downloads folder as a PNG and, when it is not huge, onto the clipboard. The address is copied up front, so a
@@ -3073,6 +3162,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Zoom out", key("zoom_out")), false, [this]() { adjust_zoom(-0.1, false); });
     add(menu_entry("Reset zoom", key("zoom_reset")), false, [this]() { adjust_zoom(0.0, true); });
     add(menu_entry("Print or save as PDF", key("print"), "printer"), false, [this]() { print_current_page(); });
+    add(menu_entry("Save page as\xE2\x80\xA6", key("save_page")), false, [this]() { save_page_as(); });
+    add(menu_entry("Save as PDF\xE2\x80\xA6", key("save_pdf")), false, [this]() { save_page_pdf(); });
     add(menu_entry("Screenshot\xE2\x80\xA6", key("screenshot_full"), "camera"), false, [this]() { take_screenshot(true); });
     add(menu_entry("Share page\xE2\x80\xA6", "", "share"), false, [this]() { share_current_url(); });
     if (config_.password_manager_enabled) {
@@ -7809,6 +7900,8 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "mute") toggle_mute_current_tab();
     else if (id == "pin_tab") toggle_pin_tab(current_tab_);
     else if (id == "print") print_current_page();
+    else if (id == "save_page") save_page_as();
+    else if (id == "save_pdf") save_page_pdf();
     else if (id == "screenshot") take_screenshot(false);
     else if (id == "screenshot_full") take_screenshot(true);
     else if (id == "read_later") save_current_to_reading_list();

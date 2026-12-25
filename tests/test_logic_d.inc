@@ -7,6 +7,7 @@
 #include "../src/extensions_manager.hpp"
 #include "../src/ui_save.hpp"
 #include "../src/page_messages.hpp"
+#include "../src/keybinds.hpp"
 
 static int run_logic_d_tests() {
     // ==================== B14: engine names ====================
@@ -696,6 +697,28 @@ static int run_logic_d_tests() {
         CHECK(!is_download_handoff_failure("webkit-network-error-quark", 102), "handoff: code 102 in the network domain is not a hand-off");
         CHECK(!is_download_handoff_failure("g-io-error-quark", 102), "handoff: other domain");
         CHECK(!is_download_handoff_failure("", 302), "handoff: empty domain");
+    }
+
+    // ==================== [save] A56/A65: suggested file names ====================
+    {
+        using horeyeus::page_save_name;
+        CHECK(page_save_name("My Page", "https://a.example/x", ".mhtml") == "My Page.mhtml", "save name: title");
+        CHECK(page_save_name("a/b\\c", "https://a.example/x", ".pdf") == "a_b_c.pdf", "save name: separators become underscores");
+        CHECK(page_save_name("", "https://www.example.org:8080/x?y", ".pdf") == "www.example.org.pdf", "save name: host when the title is empty");
+        CHECK(page_save_name("   ", "about:blank", ".mhtml") == "page.mhtml", "save name: fallback");
+        CHECK(page_save_name("Q: why? <b>*</b>", "https://a/", ".mhtml") == "Q_ why_ _b____b_.mhtml", "save name: reserved characters");
+        CHECK(page_save_name("CON", "https://a/", ".pdf") == "CON.pdf" || page_save_name("CON", "https://a/", ".pdf") == "_CON.pdf", "save name: reserved device name stays safe");
+        const std::string longname = page_save_name(std::string(500, 'x'), "https://a/", ".mhtml");
+        CHECK(longname.size() <= 200 && longname.size() > 190 && longname.substr(longname.size() - 6) == ".mhtml", "save name: capped at 200 bytes, extension kept");
+        const std::string utf = page_save_name(std::string(300, 'x') + "\xC3\xA9\xC3\xA9", "https://a/", ".pdf");
+        CHECK(utf.size() <= 200 && utf.substr(utf.size() - 4) == ".pdf", "save name: extension kept with UTF-8 title");
+        const std::string ctl = page_save_name(std::string("a\x01\x7f") + "b\n", "https://a/", ".pdf");
+        CHECK(ctl.find('\x01') == std::string::npos && ctl.find('\n') == std::string::npos, "save name: control characters dropped");
+        // Ctrl+S is a new default: it clashes with no other default combination.
+        int owners = 0;
+        for (const auto& a : horeyeus::keybinds::actions())
+            for (const auto& c : a.defaults) if (c == "ctrl+s") ++owners;
+        CHECK(owners == 1, "keybind: ctrl+s is used by exactly one action");
     }
 
     // ==================== [save] whitelist entries for the handlers wired here ====================

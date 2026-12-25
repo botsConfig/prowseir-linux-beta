@@ -54,6 +54,8 @@ inline const std::vector<Action>& actions() {
         {"mute", "Mute tab", {"ctrl+m"}},
         {"pin_tab", "Pin or unpin tab", {"ctrl+shift+p"}},
         {"print", "Print / save PDF", {"ctrl+p"}},
+        {"save_page", "Save page as", {"ctrl+s"}},
+        {"save_pdf", "Save page as PDF", {}},
         {"screenshot", "Screenshot of the visible page", {"ctrl+shift+s"}},
         {"screenshot_full", "Screenshot of the whole page", {"ctrl+alt+s"}},
         {"settings", "Settings", {"ctrl+comma"}},

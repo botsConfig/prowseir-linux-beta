@@ -5,6 +5,8 @@
 #include <cctype>
 #include <string>
 
+#include "port_common.hpp"
+
 namespace horeyeus {
 
 // [save] download defects: is a "load failed" report really a navigation that turned into a download?
@@ -19,6 +21,27 @@ inline bool is_download_handoff_failure(const std::string& domain, int code) {
     if (d.find("policy") != std::string::npos) return code == 102;
     if (d.find("network") != std::string::npos) return code == 302;
     return false;
+}
+
+// [save] A56/A65: the suggested file name for "Save page as" (ext = ".mhtml") and "Save as PDF" (ext = ".pdf"). It is the
+// page title (path separators turned into "_"), else the host of the address, else "page"; always through
+// port::sanitize_filename, so control characters, reserved names and over-long names are handled in one place.
+inline std::string page_save_name(const std::string& title, const std::string& url, const std::string& ext) {
+    std::string base;
+    for (char c : title) base.push_back(c == '/' || c == '\\' ? '_' : c);
+    const auto first = base.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) base.clear();
+    else base = base.substr(first);
+    if (base.empty()) {
+        const auto scheme = url.find("://");
+        if (scheme != std::string::npos) {
+            const auto start = scheme + 3;
+            const auto end = url.find_first_of("/?#:", start);
+            base = url.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        }
+    }
+    if (base.empty()) base = "page";
+    return port::sanitize_filename(base + ext);
 }
 
 }  // namespace horeyeus

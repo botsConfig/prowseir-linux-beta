@@ -132,6 +132,8 @@ public:
     void duplicate_current_tab();
     void toggle_reader_mode();
     void print_current_page();
+    void save_page_as();   // [save] A56: Ctrl+S, the page as one MHTML file
+    void save_page_pdf();  // [save] A65: the page as a PDF file
     // Page screenshot as a PNG in the downloads folder (and on the clipboard); `full` = whole page, not the visible part.
     void take_screenshot(bool full);
     void fill_password(const std::string& entry_id);
