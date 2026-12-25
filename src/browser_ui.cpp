@@ -61,6 +61,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -13107,7 +13108,22 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     if (host == "home" || host.empty()) {
         const EngagementStats eng_stats = engagement_open_home(app->config_);
         const std::set<std::string> icon_hosts = app->bookmark_icon_hosts();
-        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all(), &eng_stats, &icon_hosts);
+        // Browsers to offer on the start page's import card. detect_profiles() scans the disk and the start page is built for
+        // every new tab, so the names are kept for 60 seconds (UI thread only). Nothing is scanned when the card is hidden.
+        static std::vector<std::string> home_import_names;
+        static std::chrono::steady_clock::time_point home_import_at{};
+        static bool home_import_known = false;
+        const std::vector<std::string>* import_names = nullptr;
+        if (!app->config_.is_home_card_hidden("import")) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!home_import_known || now - home_import_at > std::chrono::seconds(60)) {
+                home_import_names = ui_data::import_browser_names(data_import::detect_profiles());
+                home_import_at = now;
+                home_import_known = true;
+            }
+            if (!home_import_names.empty()) import_names = &home_import_names;
+        }
+        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all(), &eng_stats, &icon_hosts, import_names);
         send_html(html);
         return;
     }
