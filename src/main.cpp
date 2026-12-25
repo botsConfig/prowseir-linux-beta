@@ -165,6 +165,9 @@ int main(int argc, char** argv) {
     hand_over_to_launcher(argc, argv);
 
     horeyeus::migrate_legacy_data_dir();  // no-op unless a pre-rename data dir exists and the new one doesn't
+#if !defined(_WIN32)
+    horeyeus::platform::ensure_private_dir(horeyeus::UserConfig::data_root_dir());  // profile root: owner-only (0700)
+#endif
     horeyeus::UserConfig config;
     config.load();
     config.reset_session_privacy_controls();  // only clamps ui_scale now; the privacy switches persist
