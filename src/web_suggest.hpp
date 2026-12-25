@@ -9,11 +9,29 @@
 #include "history_suggest.hpp"
 #include "updater.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace horeyeus {
+
+// How long one live-suggestion request may take in all before the answer is no longer worth showing.
+inline constexpr int kWebSuggestTimeoutMs = 800;
+
+// Hands out request ids so an answer that arrives late (a newer keystroke was sent since, or the popup closed)
+// is thrown away. Only the most recently issued id is acceptable. NOT thread safe: use it from the UI thread
+// only (issue the id there, pass it to the worker, check accept() again back on the UI thread).
+class SuggestSequencer {
+public:
+    uint64_t next_id() { latest_ = ++counter_; return latest_; }          // never 0
+    bool accept(uint64_t id) const { return id != 0 && id == latest_; }
+    void cancel_all() { latest_ = 0; }  // every id issued so far, and any stale one, is rejected from now on
+private:
+    uint64_t counter_ = 0;  // only grows, so a cancelled id can never become current again
+    uint64_t latest_ = 0;
+};
 
 // The provider's suggestion address for an already URL-encoded query. Every one answers in OpenSearch
 // form: ["typed",["a","b",...]]. Engines without an open suggestion service use DuckDuckGo's.
@@ -344,8 +362,12 @@ inline std::vector<std::string> fetch_web_suggestions(const std::string& engine,
 #endif
     std::string body;
     int code = -1;
-    const bool ok = updater::detail::run_argv({curl_bin, "--silent", "--fail", "--proto", "=https", "--max-time", "3",
-                                               "--connect-timeout", "2", "--max-filesize", "65536",
+    // curl takes seconds with a fraction: 800 ms -> "0.800"
+    const std::string max_time = std::to_string(kWebSuggestTimeoutMs / 1000) + "." +
+                                 std::string(3 - std::to_string(kWebSuggestTimeoutMs % 1000).size(), '0') +
+                                 std::to_string(kWebSuggestTimeoutMs % 1000);
+    const bool ok = updater::detail::run_argv({curl_bin, "--silent", "--fail", "--proto", "=https", "--max-time", max_time,
+                                               "--connect-timeout", max_time, "--max-filesize", "65536",
                                                "-H", "Accept: application/json", url},
                                               &body, &code);
     if (!ok || body.size() > 65536) return {};

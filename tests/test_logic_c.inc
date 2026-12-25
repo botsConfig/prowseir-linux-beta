@@ -677,5 +677,28 @@ static int run_logic_c_tests() {
         CHECK(should_query_web_suggest(w200, false), "suggest gate: exactly 200 bytes is still fine");
         CHECK(!should_query_web_suggest(std::string(300, 'x'), false), "suggest gate: 300 bytes is never sent");
     }
+
+    // ==================== B84: SuggestSequencer ====================
+    {
+        horeyeus::SuggestSequencer q;
+        CHECK(!q.accept(0), "sequencer: nothing issued yet, id 0 is not accepted");
+        uint64_t a = q.next_id();
+        CHECK(a != 0 && q.accept(a), "sequencer: the first id is accepted");
+        uint64_t b = q.next_id();
+        CHECK(b != a && b != 0, "sequencer: ids are distinct and never 0");
+        CHECK(q.accept(b) && !q.accept(a), "sequencer: only the newest id is accepted");
+        CHECK(q.accept(b), "sequencer: accept does not consume the id");
+        uint64_t c = q.next_id();
+        CHECK(q.accept(c) && !q.accept(b) && !q.accept(a), "sequencer: a newer request retires older ones");
+        q.cancel_all();
+        CHECK(!q.accept(a) && !q.accept(b) && !q.accept(c) && !q.accept(0), "sequencer: cancel_all rejects every id");
+        uint64_t d = q.next_id();
+        CHECK(q.accept(d) && !q.accept(c) && d != a && d != b && d != c, "sequencer: ids keep growing after cancel_all");
+        q.cancel_all();
+        q.cancel_all();
+        CHECK(!q.accept(d), "sequencer: cancel_all twice is fine");
+        CHECK(!q.accept(12345), "sequencer: unknown id is rejected");
+        CHECK(horeyeus::kWebSuggestTimeoutMs == 800, "sequencer: timeout constant is 800 ms");
+    }
     return 0;
 }
