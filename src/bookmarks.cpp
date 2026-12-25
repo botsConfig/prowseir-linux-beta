@@ -119,7 +119,8 @@ void BookmarkManager::load() {
 void BookmarkManager::save_pages() const {
     std::error_code ec;
     fs::create_directories(storage_dir_, ec);
-    std::ofstream out(fs::path(storage_dir_) / "bookmarks.tsv", std::ios::trunc);
+    // Owner-only file, replaced atomically (a crash mid-write cannot truncate the bookmarks).
+    std::ostringstream out;
     for (const auto& b : pages_) {
         out << sanitize_field(b.url) << '\t'
             << sanitize_field(b.title) << '\t'
@@ -132,6 +133,7 @@ void BookmarkManager::save_pages() const {
         if (!b.keyword.empty()) out << '\t' << sanitize_field(b.keyword);
         out << '\n';
     }
+    platform::write_private_file(fs::path(storage_dir_) / "bookmarks.tsv", out.str());
 }
 
 // ==================== BOOKMARK EDITS ====================
