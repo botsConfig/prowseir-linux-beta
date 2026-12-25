@@ -166,7 +166,9 @@ struct UserConfig {
     std::string search_engine = "ddg"; // ddg | wikipedia | scholar | brave | startpage
     double default_zoom = 1.0;
     bool strict_tracker_block_on_start = false;
-    bool allow_popups = true;
+    bool allow_popups = true;  // the saved setting; "Block pop-up windows" in Settings is its opposite (see block_popups())
+    bool block_popups() const { return !allow_popups; }
+    void set_block_popups(bool on) { allow_popups = !on; }
     bool vim_mode_enabled = false;
     bool hardware_acceleration = false;
     bool strip_tracking_params = false;

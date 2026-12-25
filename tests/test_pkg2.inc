@@ -363,6 +363,23 @@ static int run_pkg2_round2_tests() {
               "B39: the settings row has the address field");
     }
 
+    // ---- A41: pop-up blocker maps onto allow_popups ----
+    {
+        horeyeus::UserConfig fresh;
+        CHECK(fresh.allow_popups && !fresh.block_popups(), "A41: pop-ups are allowed by default, as before");
+        horeyeus::UserConfig a;
+        a.set_block_popups(true);
+        CHECK(!a.allow_popups && a.block_popups(), "A41: blocking sets allow_popups to false");
+        horeyeus::UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.block_popups() && pkg2_has(a.export_config_text(), "allow_popups=0\n"), "A41: the choice round-trips through the existing allow_popups key");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "browsing", &pm);
+        CHECK(pkg2_has(html, "Block pop-up windows") && pkg2_has(html, "id=\"cfg-block-popups\" checked") && pkg2_has(html, "post('cfg_popups:'+(this.checked?'0':'1'))") &&
+                  pkg2_has(html, "You can allow a site on its own in Site settings."),
+              "A41: the toggle is checked when pop-ups are blocked and posts the inverted cfg_popups value");
+        CHECK(!pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "id=\"cfg-block-popups\" checked"), "A41: the toggle is off by default");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

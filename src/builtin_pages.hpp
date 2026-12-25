@@ -2116,8 +2116,13 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
     // ==================== TABS AND BROWSING ====================
     out << sec_open("browsing", "Tabs and browsing")
         << "<div class=\"card\">" << card_title("layers", "Tabs and windows") << ""
-        << settings_row("Allow pop-up windows", "Let websites open native pop-up windows (window.open and target=_blank)", "popups pop-up windows blocker",
-                        settings_switch("cfg_popups", cfg.allow_popups, "Allow pop-up windows"))
+        // "Block" is the opposite of the saved allow_popups, so the switch posts the inverted value to the existing cfg_popups message.
+        << settings_row("Block pop-up windows", "Stops websites from opening extra windows. You can allow a site on its own in Site settings.",
+                        "popups pop-up windows blocker block allow",
+                        "<label class=\"switch\"><span class=\"sr-only\">Block pop-up windows</span><input type=\"checkbox\" role=\"switch\" id=\"cfg-block-popups\"" +
+                            std::string(cfg.allow_popups ? "" : " checked") +
+                            " onchange=\"post('cfg_popups:'+(this.checked?'0':'1'));flashSaved()\"><span class=\"track\"></span></label>"
+                            "<a class=\"btn btn-sm\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")
         << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs.",
                         "confirm close window tabs ask warn several many",
                         settings_switch("cfg_confirm_close", cfg.confirm_close_tabs, "Ask before closing a window with several tabs"))
