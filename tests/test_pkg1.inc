@@ -15,6 +15,8 @@
 #include "../src/reading_list.hpp"
 #include "../src/bookmarks.hpp"
 #include "../src/search_keywords.hpp"
+#include <map>
+#include <set>
 
 static bool pkg1_default_has(const char* action, const char* combo) {
     const auto* a = horeyeus::keybinds::find_action(action);
@@ -77,6 +79,43 @@ static int run_pkg1_tests() {
                 seen.emplace_back(c, a.id);
             }
         }
+    }
+
+    // Default-key clash coverage over ALL actions (keybinds::actions()): a combination may be used once in the whole table,
+    // also not twice inside one action, and the default keymap must resolve every default back to its own action, both by
+    // combo text (action_for) and by a real key press (match). Other files check single actions; this one checks the table.
+    {
+        kb::Keymap km;
+        std::map<std::string, std::string> owner;  // canonical combo -> "action_id"
+        size_t total = 0;
+        for (const auto& a : kb::actions()) {
+            std::set<std::string> in_action;
+            for (const auto& raw : a.defaults) {
+                const std::string c = kb::canonical(raw);
+                ++total;
+                CHECK(!c.empty(), std::string("clash scan: default '") + raw + "' of " + a.id + " is not a valid combo");
+                CHECK(in_action.insert(c).second, std::string("clash scan: ") + a.id + " lists " + c + " twice");
+                auto [it, fresh] = owner.emplace(c, a.id);
+                CHECK(fresh, std::string("clash scan: ") + c + " is the default of both " + it->second + " and " + a.id);
+                CHECK(km.action_for(c) == a.id, std::string("clash scan: default keymap resolves ") + c + " to '" + km.action_for(c) +
+                                                    "', not to " + a.id);
+                // Same combo through a key press (taps like shift_r are lone modifiers and have no press form).
+                std::vector<std::string> parts;
+                std::string cur;
+                for (char ch : c) { if (ch == '+') { parts.push_back(cur); cur.clear(); } else cur.push_back(ch); }
+                parts.push_back(cur);
+                if (parts.size() == 1 && parts[0].find("shift") != std::string::npos) continue;
+                bool ctrl = false, alt = false, shift = false, super = false;
+                for (size_t i = 0; i + 1 < parts.size(); ++i) {
+                    ctrl = ctrl || parts[i] == "ctrl"; alt = alt || parts[i] == "alt";
+                    shift = shift || parts[i] == "shift"; super = super || parts[i] == "super";
+                }
+                CHECK(km.match(ctrl, alt, shift, super, parts.back()) == a.id,
+                      std::string("clash scan: pressing ") + c + " does not trigger " + a.id + " (got '" +
+                          km.match(ctrl, alt, shift, super, parts.back()) + "')");
+            }
+        }
+        CHECK(total > 50 && owner.size() == total, "clash scan covers every default (" + std::to_string(total) + ")");
     }
 
     // FIX-3: a failed load is never "Secure"

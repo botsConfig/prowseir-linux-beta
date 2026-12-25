@@ -12,7 +12,7 @@ static int run_pkg4_tests() {
 
     // B23 ranged history clearing.
     {
-        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_history";
+        const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_history");
         std::error_code ec;
         pfs::remove_all(dir, ec);
         {
@@ -117,7 +117,7 @@ static int run_pkg4_tests() {
 
     // A24 bookmark folders.
     {
-        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_bookmarks";
+        const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_bookmarks");
         std::error_code ec;
         pfs::remove_all(dir, ec);
         pfs::create_directories(dir, ec);
@@ -159,7 +159,7 @@ static int run_pkg4_tests() {
 
     // B24 edit a bookmark.
     {
-        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_bm_update";
+        const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_bm_update");
         std::error_code ec;
         pfs::remove_all(dir, ec);
         {
@@ -230,7 +230,7 @@ static int run_pkg4_tests() {
 
     // A49 forget this site.
     {
-        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_forget";
+        const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_forget");
         std::error_code ec;
         pfs::remove_all(dir, ec);
         {
@@ -299,7 +299,7 @@ static int run_pkg4_tests() {
 
     // B75 equivalent bookmark lookup.
     {
-        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_equiv";
+        const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_equiv");
         std::error_code ec;
         pfs::remove_all(dir, ec);
         horeyeus::BookmarkManager bm;
@@ -324,7 +324,7 @@ static int run_pkg4_tests() {
 
     // A58 duplicate bookmarks finder.
     {
-        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_dups";
+        const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_dups");
         std::error_code ec;
         pfs::remove_all(dir, ec);
         pfs::create_directories(dir, ec);
@@ -346,14 +346,14 @@ static int run_pkg4_tests() {
         CHECK(groups[1] == std::vector<std::string>({"http://www.b.test/x/", "https://b.test/x#frag"}), "A58: second group, different query excluded");
         pfs::remove_all(dir, ec);
         horeyeus::BookmarkManager empty;
-        empty.init((horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_dups_empty").string());
+        empty.init((test_tmp_path("horeyeus_test_pkg4_dups_empty")).string());
         CHECK(horeyeus::find_duplicate_bookmarks(empty).empty(), "A58: no bookmarks, no groups");
-        pfs::remove_all(horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_dups_empty", ec);
+        pfs::remove_all(test_tmp_path("horeyeus_test_pkg4_dups_empty"), ec);
     }
 
     // A97 bookmark keywords.
     {
-        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_keywords";
+        const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_keywords");
         std::error_code ec;
         pfs::remove_all(dir, ec);
         pfs::create_directories(dir, ec);
@@ -402,7 +402,7 @@ static int run_pkg4_tests() {
 
     // B94 undo bookmark removal.
     {
-        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_undo";
+        const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_undo");
         std::error_code ec;
         pfs::remove_all(dir, ec);
         pfs::create_directories(dir, ec);
@@ -469,7 +469,7 @@ static int run_pkg4_tests() {
         CHECK(!ud::autosave_tab_storable("horeyeus://passwords/", false, false), "A59: internal page never stored");
         CHECK(!ud::autosave_tab_storable("file:///etc/passwd", false, false), "A59: file address not stored");
         {
-            const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_autosave";
+            const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_autosave");
             std::error_code ec;
             pfs::remove_all(dir, ec);
             std::vector<horeyeus::SessionTab> tabs{{"https://a.test/", "A", false}};
@@ -527,7 +527,7 @@ static int run_pkg4_tests() {
         CHECK(ud::reading_words_clamped(std::strtod("nan", nullptr)) == 0, "A47: NaN -> 0");
         CHECK(ud::word_count_js().find("5000000") != std::string::npos && ud::word_count_js().find("innerText") != std::string::npos, "A47: script has the size cap");
         {
-            const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_words";
+            const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_words");
             std::error_code ec;
             pfs::remove_all(dir, ec);
             horeyeus::ReadingList rl;

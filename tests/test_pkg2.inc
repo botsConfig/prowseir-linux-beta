@@ -49,7 +49,7 @@ static int run_pkg2_tests() {
         c.import_config_text("ui_scale=0.1\n");
         CHECK(c.ui_scale == 0.75, "B5: a tiny ui_scale in the file is clamped");
         // save() and load() on disk
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_cfg";
+        const fs::path dir = test_tmp_path("horeyeus_test_pkg2_cfg");
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
         horeyeus::UserConfig d;
@@ -167,7 +167,7 @@ static int run_pkg2_tests() {
     }
 
     // ==================== PAGES ====================
-    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_pages";
+    const fs::path dir = test_tmp_path("horeyeus_test_pkg2_pages");
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
     horeyeus::UserConfig cfg;
@@ -265,7 +265,7 @@ static int run_pkg2_tests() {
 static int run_pkg2_round2_tests() {
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_round2";
+    const fs::path dir = test_tmp_path("horeyeus_test_pkg2_round2");
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
     horeyeus::UserConfig cfg;

@@ -202,7 +202,7 @@ static int run_logic_d_tests() {
               reading_minutes(461) == 3 && reading_minutes(23000) == 100, "reading: 230 words a minute, rounded up");
         CHECK(reading_minutes_text(0).empty() && reading_minutes_text(500) == "3 min read", "reading: text");
         namespace fs = std::filesystem;
-        const fs::path dir = platform::temp_root_dir() / "logic_d_reading";
+        const fs::path dir = test_tmp_path("logic_d_reading");
         std::error_code ec;
         fs::remove_all(dir, ec);
         {
@@ -288,7 +288,7 @@ static int run_logic_d_tests() {
         CHECK(validate_pext(e).empty(), "pext: struct form valid");
         // Nothing about what is stored changed: a file loads as before.
         ExtensionsManager mgr;
-        const std::filesystem::path d = platform::temp_root_dir() / "logic_d_ext";
+        const std::filesystem::path d = test_tmp_path("logic_d_ext");
         std::error_code ec;
         std::filesystem::remove_all(d, ec);
         std::filesystem::create_directories(d, ec);
@@ -539,7 +539,7 @@ static int run_logic_d_tests() {
     {
         using namespace horeyeus;
         namespace fs = std::filesystem;
-        const fs::path dir = platform::temp_root_dir() / "logic_d_offline";
+        const fs::path dir = test_tmp_path("logic_d_offline");
         std::error_code ec;
         fs::remove_all(dir, ec);
         const fs::path store = dir / "copies";
@@ -623,7 +623,7 @@ static int run_logic_d_tests() {
     {
         using namespace horeyeus;
         namespace fs = std::filesystem;
-        const fs::path d = platform::temp_root_dir() / "logic_d_ext_exclude";
+        const fs::path d = test_tmp_path("logic_d_ext_exclude");
         std::error_code ec;
         fs::remove_all(d, ec);
         fs::create_directories(d, ec);

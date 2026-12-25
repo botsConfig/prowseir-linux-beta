@@ -627,7 +627,7 @@ static int tools_test_sugg_bookmark_keyword_message() {
 
 static int tools_test_sugg_download_name() {
     using namespace horeyeus;
-    const std::filesystem::path dir = platform::temp_root_dir() / "sugg-dl-test";
+    const std::filesystem::path dir = test_tmp_path("sugg-dl-test");
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     const auto name_of = [&](const std::string& s) { return sugg_safe_download_path(dir, s).filename().string(); };

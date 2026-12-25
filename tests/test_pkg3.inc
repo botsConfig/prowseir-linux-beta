@@ -342,7 +342,7 @@ static int run_pkg3_tests() {
         const std::string pk1 = hy::build_passkeys_page_html({hy::passkeys::PasskeyEntry{}}, cfg, "");
         CHECK(!has(pk1, "No passkeys yet") && !has(pk1, "Sites that support passkeys will offer"), "no empty text when passkeys exist");
         hy::ReadingList rl;
-        const auto rl_dir = hy::platform::temp_root_dir() / "horeyeus_test_pkg3_reading";
+        const auto rl_dir = test_tmp_path("horeyeus_test_pkg3_reading");
         std::error_code rl_ec;
         std::filesystem::remove_all(rl_dir, rl_ec);
         rl.init(rl_dir.string());
@@ -355,7 +355,7 @@ static int run_pkg3_tests() {
     // ---- A60 reading list: minutes, Unread/All filter, read marks ----
     {
         hy::ReadingList rl;
-        const auto rl_dir = hy::platform::temp_root_dir() / "horeyeus_test_pkg3_reading_a60";
+        const auto rl_dir = test_tmp_path("horeyeus_test_pkg3_reading_a60");
         std::error_code rl_ec;
         std::filesystem::remove_all(rl_dir, rl_ec);
         rl.init(rl_dir.string());
@@ -379,7 +379,7 @@ static int run_pkg3_tests() {
     // ---- A88 reading list: offline copies ----
     {
         hy::ReadingList rl;
-        const auto rl_dir = hy::platform::temp_root_dir() / "horeyeus_test_pkg3_reading_a88";
+        const auto rl_dir = test_tmp_path("horeyeus_test_pkg3_reading_a88");
         std::error_code rl_ec;
         std::filesystem::remove_all(rl_dir, rl_ec);
         rl.init(rl_dir.string());
