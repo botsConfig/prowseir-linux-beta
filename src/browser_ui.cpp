@@ -2703,7 +2703,9 @@ void BrowserApp::share_current_url() {
         }
         gtk_widget_show_all(menu);
         gtk_menu_attach_to_widget(reinterpret_cast<GtkMenu*>(menu), app->url_entry_, nullptr);
-        gtk_menu_popup_at_pointer(reinterpret_cast<GtkMenu*>(menu), nullptr);
+        // [fix3] 1: this runs from an idle callback (no trigger event): gtk_menu_popup_at_pointer needs one and asserted.
+        // Pop it up under the address bar instead (south-west of the widget, menu hangs from its north-west corner).
+        gtk_menu_popup_at_widget(reinterpret_cast<GtkMenu*>(menu), app->url_entry_, 7, 1, nullptr);
         return 0;
     }, this);
 }
@@ -7540,7 +7542,8 @@ void BrowserApp::open_password_menu() {
     item("Lock", vault_->unlocked(), [](BrowserApp* app) { app->handle_vault_message("vault_lock:"); });
     gtk_widget_show_all(menu);
     gtk_menu_attach_to_widget(reinterpret_cast<GtkMenu*>(menu), passwords_btn_, nullptr);
-    gtk_menu_popup_at_pointer(reinterpret_cast<GtkMenu*>(menu), nullptr);
+    // [fix3] 1: no trigger event is passed (the button's "clicked" may come from the keyboard): pop up under the button.
+    gtk_menu_popup_at_widget(reinterpret_cast<GtkMenu*>(menu), passwords_btn_, 7, 1, nullptr);
 }
 
 void BrowserApp::toggle_password_manager() {
