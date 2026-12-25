@@ -834,6 +834,32 @@ std::string site_css_js(const std::string& css) {
            "var s=D.createElement('style');s.textContent=css;(D.head||D.documentElement).appendChild(s);}catch(_){}})()";
 }
 
+// The badge sits in a clear event box (g_sec_box) so it can be clicked; layout code moves and hides the box.
+GtkWidget* g_sec_box = nullptr;
+GtkWidget* sec_w(GtkWidget* badge) { return g_sec_box ? g_sec_box : badge; }
+
+// Page info target, picked at the click and checked again when the page is served.
+std::string g_page_info_target, g_page_info_tls;
+int g_page_info_cookies = 0;
+bool g_page_info_failed = false;
+
+// Subject and issuer of the certificate of a loaded https page ("" when unknown). GLib names are looked up at run time.
+std::string tls_summary_for(WebKitWebView* view) {
+    if (!view) return std::string();
+    GTlsCertificate* cert = nullptr;
+    guint errors = 0;
+    if (!webkit_web_view_get_tls_info(view, &cert, &errors) || !cert) return std::string();
+    using NameFn = char* (*)(GTlsCertificate*);
+    const auto subj = reinterpret_cast<NameFn>(dlsym(RTLD_DEFAULT, "g_tls_certificate_get_subject_name"));
+    const auto iss = reinterpret_cast<NameFn>(dlsym(RTLD_DEFAULT, "g_tls_certificate_get_issuer_name"));
+    std::string out;
+    if (subj) if (char* c = subj(cert)) { out = std::string("Issued to ") + c; g_free(c); }
+    if (iss) if (char* c = iss(cert)) { out += std::string(out.empty() ? "" : ", ") + "issued by " + c; g_free(c); }
+    if (errors != 0) out += std::string(out.empty() ? "" : ". ") + "The certificate has problems.";
+    if (out.size() > 400) out.resize(400);
+    return out;
+}
+
 // Set around the reader started by a stored per-site choice: no CSS fallback (a page without an article stays as it is).
 bool g_reader_auto = false;
 
@@ -1321,7 +1347,7 @@ void BrowserApp::apply_beta_layout() {
 // the address bar always stay. The rank is the fit tier from which a button is hidden (0 = never).
 int BrowserApp::homebar_fit_rank(GtkWidget* w) const {
     if (!w) return 0;
-    if (w == share_btn_ || w == sec_badge_) return 1;
+    if (w == share_btn_ || w == sec_w(sec_badge_)) return 1;
     if (w == forward_btn_ || w == downloads_btn_ || w == cmd_toggle_btn_ || w == passwords_btn_ || w == ai_btn_) return 2;
     if (w == home_btn_ || w == bookmark_btn_ || w == privacy_btn_ || w == extensions_btn_) return 3;
     return 0;
@@ -1329,7 +1355,7 @@ int BrowserApp::homebar_fit_rank(GtkWidget* w) const {
 
 std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
     std::vector<GtkWidget*> out;
-    for (GtkWidget* w : {share_btn_, sec_badge_, forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_,
+    for (GtkWidget* w : {share_btn_, sec_w(sec_badge_), forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_,
                          home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_}) {
         const int rank = homebar_fit_rank(w);
         if (rank > 0 && rank <= homebar_fit_tier_) out.push_back(w);
@@ -1340,7 +1366,7 @@ std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
 // Hides the buttons of the current tier and brings back the ones a wider window has room for again. Only buttons
 // this function hid itself come back, so a button that is off for another reason (setting, toolbar style) stays off.
 void BrowserApp::apply_homebar_fit() {
-    for (GtkWidget* w : {share_btn_, sec_badge_, forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_,
+    for (GtkWidget* w : {share_btn_, sec_w(sec_badge_), forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_,
                          home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_}) {
         const int rank = homebar_fit_rank(w);
         if (rank == 0) continue;
@@ -1416,7 +1442,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
         switch (it) {
             case I::Back: return back_btn_;          case I::Forward: return forward_btn_;
             case I::Reload: return reload_btn_;      case I::Home: return home_btn_;
-            case I::Security: return sec_badge_;     case I::Address: return url_entry_;
+            case I::Security: return sec_w(sec_badge_);     case I::Address: return url_entry_;
             case I::Bookmark: return bookmark_btn_;  case I::Downloads: return downloads_btn_;
             case I::Share: return share_btn_;        case I::Passwords: return passwords_btn_;
             case I::Ai: return ai_btn_;
@@ -1447,7 +1473,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
     homebar_fit_took_.clear();  // every button is shown again below; apply_homebar_fit() hides what does not fit
-    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, ai_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
+    for (GtkWidget* w : {forward_btn_, home_btn_, sec_w(sec_badge_), bookmark_btn_, passwords_btn_, ai_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
         if (w) gtk_widget_show(w);
     }
     if (cmd_toggle_btn_) {
@@ -2595,6 +2621,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry(cur_host.empty() ? "Save site data (open a site first)" : ("Always save data for " + cur_host), "", "lock", "s"),
         site_saved, [this]() { toggle_save_current_site(); });
     const bool is_reader = current_tab_ && current_tab_->reader_mode;
+    add(menu_entry("Page info", "", "shield"), false, [this]() { run_action("page_info"); });
     add(menu_entry("Reader mode", "", "book-open", "s"), is_reader, [this]() { toggle_reader_mode(); });
     add(menu_entry("Save to reading list", key("read_later"), "list-plus"), false, [this]() { save_current_to_reading_list(); });
     add(menu_entry("Find in page", key("find"), "search"), false, [this]() { open_find_bar(); });
@@ -3711,6 +3738,16 @@ void BrowserApp::build_window() {
     sec_badge_ = gtk_label_new("Local");
     gtk_widget_set_name(sec_badge_, "sec-badge");
     gtk_widget_set_valign(sec_badge_, GTK_ALIGN_CENTER);
+    // The badge opens the page info of the tab when clicked (a label takes no clicks, so it sits in a clear event box).
+    g_sec_box = gtk_event_box_new();
+    gtk_event_box_set_visible_window(g_sec_box, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(g_sec_box), sec_badge_);
+    gtk_widget_add_events(g_sec_box, GDK_BUTTON_PRESS_MASK);
+    gtk_widget_set_tooltip_text(g_sec_box, "Page info");
+    g_signal_connect_data(g_sec_box, "button-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer, gpointer d) -> gboolean {
+        static_cast<BrowserApp*>(d)->run_action("page_info");
+        return 1;
+    }), this, nullptr, 0);
 
     url_entry_ = gtk_entry_new();
     gtk_widget_set_name(url_entry_, "url-entry");
@@ -3808,7 +3845,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), forward_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), reload_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), home_btn_, 0, 0, 0);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), sec_badge_, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), sec_w(sec_badge_), 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), url_entry_, 1, 1, 2);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), bookmark_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), downloads_btn_, 0, 0, 0);
@@ -7015,6 +7052,47 @@ void BrowserApp::run_action(const std::string& id) {
         }
         show_status_toast("REOPENED WINDOW: " + std::to_string(sorted.size()) + " tab(s)");
     }
+    else if (id == "page_info") {
+        if (!current_tab_ || !current_tab_->web_view) return;
+        BrowserTab* tab = current_tab_;
+        const std::string url = is_go_url(tab->uri) ? go_target_url(tab->uri) : tab->uri;
+        g_page_info_target = url.size() > 2048 ? std::string() : url;
+        g_page_info_failed = reinterpret_cast<intptr_t>(g_object_get_data(tab->web_view, "pw-error-page")) == 2;
+        g_page_info_tls = (is_web_uri(url) && url.rfind("https://", 0) == 0 && !g_page_info_failed) ? tls_summary_for(tab->web_view) : std::string();
+        g_page_info_cookies = 0;
+        const std::string host = SitePrefs::host_of(url);
+        auto open_it = [this]() {
+            for (const auto& t : tabs_) if (t->uri.rfind("horeyeus://page-info", 0) == 0) { select_tab(t.get()); load_uri_in_tab(t.get(), "horeyeus://page-info/"); return; }
+            open_tab("horeyeus://page-info/", true);
+        };
+        WebKitWebsiteDataManager* mgr = tab->own_wdm ? tab->own_wdm : wdm_;
+        WebKitCookieManager* cm = (mgr && !host.empty()) ? webkit_website_data_manager_get_cookie_manager(mgr) : nullptr;
+        if (!cm) { open_it(); return; }
+        struct Ctx { BrowserApp* app; WebKitCookieManager* cm; std::string host; std::function<void()> open_it; std::shared_ptr<std::atomic<bool>> alive; };
+        webkit_cookie_manager_get_all_cookies(cm, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
+            GError* err = nullptr;
+            GList* list = webkit_cookie_manager_get_all_cookies_finish(c->cm, res, &err);
+            if (err) g_error_free(err);
+            int n = 0;
+            for (GList* l = list; l; l = l->next) {
+                auto* ck = static_cast<SoupCookie*>(l->data);
+                std::string dom = soup_cookie_get_domain(ck) ? soup_cookie_get_domain(ck) : "";
+                while (!dom.empty() && dom.front() == '.') dom.erase(dom.begin());
+                for (auto& ch : dom) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (dom == c->host || (dom.size() > c->host.size() && dom.compare(dom.size() - c->host.size(), c->host.size(), c->host) == 0 &&
+                                        dom[dom.size() - c->host.size() - 1] == '.') ||
+                    (c->host.size() > dom.size() && c->host.compare(c->host.size() - dom.size(), dom.size(), dom) == 0 &&
+                     c->host[c->host.size() - dom.size() - 1] == '.'))
+                    ++n;
+                soup_cookie_free(ck);
+            }
+            g_list_free(list);
+            if (!c->alive || !c->alive->load()) return;
+            g_page_info_cookies = n;
+            c->open_it();
+        }, new Ctx{this, cm, host, open_it, app_alive_flag()});
+    }
     else if (id == "clear_data") {
         for (const auto& t : tabs_) if (t->uri.rfind("horeyeus://clear-data", 0) == 0) { select_tab(t.get()); return; }
         open_tab("horeyeus://clear-data/", true);
@@ -8458,6 +8536,16 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             apply_site_view_settings(t->web_view, t->uri, false, false, app->build_user_agent(), app->config_.allow_popups);
         }
         app->show_status_toast("Site settings for " + host + ": " + what_changed + (what_changed == "user_agent" ? " (reload the site to use it)" : ""), 4000);
+    } else if (trusted && msg.rfind("clear-site-data:", 0) == 0 && source_uri.rfind("horeyeus://page-info", 0) == 0) {
+        // Page info button: only the site this page was opened for, and only a tab that still shows it.
+        std::map<std::string, std::string> f;
+        if (!json_string_members(msg.substr(16), f) || !f.count("host")) return;
+        const std::string host = SitePrefs::host_of(g_page_info_target);
+        if (host.empty() || f["host"] != host) return;
+        BrowserTab* hit = nullptr;
+        for (const auto& t : app->tabs_) if (t->web_view && !t->udp && SitePrefs::host_of(t->uri) == host) { hit = t.get(); break; }
+        if (!hit) { app->show_status_toast("Open " + host + " in a tab first, then delete its data.", 5000); return; }
+        app->delete_site_data_for_tab(hit);
     } else if (trusted && msg.rfind("clear-data:", 0) == 0 && source_uri.rfind("horeyeus://clear-data", 0) == 0) {
         // Delete browsing data page: the payload is checked against the page's own item and range names first.
         const std::string payload = msg.substr(11);
@@ -9376,6 +9464,26 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
                 return 0;
             }, done);
         }).detach();
+        return;
+    }
+    if (host == "page-info") {
+        PageInfoData d;
+        d.url = g_page_info_target;
+        d.host = SitePrefs::host_of(d.url);
+        d.secure = !g_page_info_failed && addrbar::security_state(d.url, false) == addrbar::Security::Secure;
+        d.tls_summary = g_page_info_tls;
+        d.cookie_count = g_page_info_cookies;
+        d.tracker_count = static_cast<int>(app->privacy_.stats().observed_trackers);
+        if (!d.host.empty()) {
+            static const char* const kKinds[] = {"camera", "microphone", "location", "notifications", "popups", "autoplay"};
+            d.perms_json = "{";
+            for (size_t i = 0; i < 6; ++i) {
+                const Perm p = g_site_prefs.permission(d.host, kKinds[i]);
+                d.perms_json += std::string(i ? "," : "") + "\"" + kKinds[i] + "\":\"" + (p == Perm::Allow ? "allow" : p == Perm::Block ? "block" : "ask") + "\"";
+            }
+            d.perms_json += "}";
+        }
+        send_html(page_info_html(d, &app->config_));
         return;
     }
     if (host == "site-settings") {

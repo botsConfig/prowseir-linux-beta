@@ -390,6 +390,8 @@ void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_halign(GtkWidget* widget, GtkAlign align);
 void gtk_widget_set_name(GtkWidget* widget, const gchar* name);
 void gtk_widget_add_events(GtkWidget* widget, gint events);
+GtkWidget* gtk_event_box_new(void);
+void gtk_event_box_set_visible_window(GtkWidget* event_box, gboolean visible_window);
 struct GtkAllocation { int x; int y; int width; int height; };
 gboolean gtk_widget_get_visible(GtkWidget* widget);
 GdkWindow* gtk_widget_get_window(GtkWidget* widget);
@@ -694,6 +696,8 @@ void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, co
 void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
                                          const gchar* base_uri);
 const gchar* webkit_web_view_get_uri(WebKitWebView* web_view);
+struct GTlsCertificate;
+gboolean webkit_web_view_get_tls_info(WebKitWebView* web_view, GTlsCertificate** certificate, guint* errors);
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
 double webkit_web_view_get_estimated_load_progress(WebKitWebView* web_view);
 gboolean webkit_web_view_is_loading(WebKitWebView* web_view);
