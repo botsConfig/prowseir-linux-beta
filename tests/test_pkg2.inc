@@ -1101,6 +1101,20 @@ static int run_pkg2_round2_tests() {
         }
     }
 
+    // ==================== Clean2: the cookie keep list says what it really does ====================
+    {
+        horeyeus::UserConfig c;
+        const std::string en = "Sites listed below keep their cookies that have an expiry date after a normal close; cookies that end when the browser closes are always removed.";
+        const std::string page = horeyeus::build_settings_page_html(c, em, "general", &pm, horeyeus::AccountSession(), true);
+        CHECK(pkg2_has(page, en), "Clean2: the cookie row says that only cookies with an expiry date are kept");
+        CHECK(!pkg2_has(page, "Sites in the list below keep theirs"), "Clean2: the old vague wording is gone");
+        for (const char* lang : {"fr", "de", "ru", "es", "zh"}) {
+            const std::string js = horeyeus::ui_i18n_data::join(horeyeus::ui_i18n_data::dict_parts(lang));
+            CHECK(pkg2_has(js, "\"" + en + "\":\""), std::string("Clean2: the cookie row text is translated into ") + lang);
+            CHECK(!pkg2_has(js, "Sites in the list below keep theirs.\":"), std::string("Clean2: no stale cookie row key in ") + lang);
+        }
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

@@ -2357,7 +2357,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")
         << settings_row("Clear browsing data", "Delete history, cookies and the cache for a time range", "clear browsing data history cookies cache delete erase",
                         "<a class=\"btn\" href=\"horeyeus://clear-data\">Clear browsing data&hellip;</a>")
-        << settings_row("Delete cookies when I close Prowseir", "Cookies are removed at exit, so you are signed out of most sites. Sites in the list below keep theirs.",
+        << settings_row("Delete cookies when I close Prowseir", "Sites listed below keep their cookies that have an expiry date after a normal close; cookies that end when the browser closes are always removed.",
                         "cookies delete exit close clear sign out session",
                         settings_switch("cfg_clear_cookies_exit", cfg.clear_cookies_on_exit, "Delete cookies when I close Prowseir"))
         << settings_row("Sites that keep their cookies", "Website addresses separated by commas, for example example.com, mail.example.org. Their subdomains keep cookies too.",
