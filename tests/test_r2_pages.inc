@@ -194,7 +194,7 @@ static int run_r2_pages_tests() {
         for (const auto& t : linux_tips) lj += t + "\n";
         for (const auto& t : mac_tips) mj += t + "\n";
         CHECK(r2_has(lj, "<kbd>Ctrl+Shift+T</kbd> reopens") && r2_has(lj, "<kbd>Ctrl+K</kbd>") && !r2_has(lj, "\xE2\x8C\x98"), "r2 L2: Linux and Windows tips keep Ctrl");
-        CHECK(r2_has(mj, "<kbd>\xE2\x87\xA7\xE2\x8C\x98T</kbd> reopens") && r2_has(mj, "<kbd>\xE2\x8C\x98K</kbd>") && r2_has(mj, "<kbd>\xE2\x87\xA7\xE2\x8C\x98Delete</kbd>") &&
+        CHECK(r2_has(mj, "<kbd>\xE2\x87\xA7\xE2\x8C\x98T</kbd> reopens") && r2_has(mj, "<kbd>\xE2\x8C\x98K</kbd>") && r2_has(mj, "<kbd>\xE2\x87\xA7\xE2\x8C\x98" "Delete</kbd>") &&
                   !r2_has(mj, "Ctrl"),
               "r2 L2: macOS tips show the Command and Shift symbols");
         horeyeus::UserConfig tc;
