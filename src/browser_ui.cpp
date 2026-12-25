@@ -1002,7 +1002,10 @@ void keys_zoom_chip_set(double zoom, double default_zoom) {
     const std::string txt = zoom_chip_text(zoom, default_zoom);
     if (txt.empty()) { gtk_widget_hide(g_zoom_box); return; }
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_zoom_chip), txt.c_str());
-    gtk_widget_show_all(g_zoom_box);
+    // [fix2] 2: g_zoom_box is no_show_all, and gtk_widget_show_all() returns at once for such a widget, so the chip was never
+    // shown. Show the label and the box themselves.
+    gtk_widget_show(g_zoom_chip);
+    gtk_widget_show(g_zoom_box);
 }
 std::string g_qr_url;
 void keys_apply_view_settings(WebKitSettings* st) {
@@ -2009,6 +2012,12 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
 
     for (size_t i = 0; i < order.size(); ++i) {
         beta_move_into_box(order[i].w, home_bar_, static_cast<gint>(i), order[i].expand, order[i].pad);
+    }
+    // [fix2] 2: the zoom chip is not part of the plan; keep it right of the address bar (the loop above would leave it at the end).
+    if (g_zoom_box && gtk_widget_get_parent(g_zoom_box) == home_bar_) {
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (order[i].w == url_entry_) { gtk_box_reorder_child(reinterpret_cast<GtkBox*>(home_bar_), g_zoom_box, static_cast<gint>(i) + 1); break; }
+        }
     }
 
     // Address width: centred caps at ~760px between the spacers; inline keeps a usable minimum.
