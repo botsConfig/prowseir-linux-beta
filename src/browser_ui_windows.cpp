@@ -36,6 +36,7 @@
 #include <wrl.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <sddl.h>
 #include "WebView2.h"
 
 #include "ai_bridge.hpp"
@@ -65,6 +66,8 @@
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
 #include "ui_data.hpp"
+#include "vault.hpp"
+#include "password_gen.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -875,6 +878,11 @@ struct BrowserApp::Impl {
     std::string fallback_url = "horeyeus://home/";
     // AI companion (ai_bridge.hpp). Secrets: Windows crypto + DPAPI; declared early, destroyed explicitly in ~BrowserApp.
     passkeys::WinCryptoBackend ai_crypto;
+    // Password vault (vault.hpp): the same vault.bin in the data root as the other ports, so a profile is portable. Windows
+    // crypto (BCrypt). Locked on start (nothing is ever unlocked by itself) and locked again on quit. Declared before the
+    // vault so the vault goes first.
+    passkeys::WinCryptoBackend vault_crypto;
+    std::unique_ptr<Vault> vault;
     std::unique_ptr<passkeys::DpapiOsSecretStore> ai_os_secret;
     std::unique_ptr<ai::SecretStore> ai_secrets;
     std::unique_ptr<ai::AiService> ai_service;
@@ -927,6 +935,8 @@ struct BrowserApp::Impl {
         keymap.load(UserConfig::data_root_dir());
         site_rules.load(UserConfig::data_root_dir());
         reading.init(bookmarks.storage_dir());
+        vault = std::make_unique<Vault>(vault_crypto);  // default path: <data root>/vault.bin, locked
+        vault->set_enabled(config.password_manager_enabled);
         init_ai();
     }
 
@@ -6018,6 +6028,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 tb->webview.Reset(); tb->controller.Reset();
             }
             impl->tabs.clear(); impl->cur = nullptr;
+            if (impl->vault) impl->vault->lock();  // the key is wiped when the window closes
             impl->privacy.shutdown_and_delete_cache();
             PostQuitMessage(0);
             return 0;
@@ -6029,6 +6040,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
     : impl_((dpi::make_process_aware(), std::make_unique<Impl>(privacy, bookmarks, config))) {}
 BrowserApp::~BrowserApp() {
+    impl_->vault.reset();  // locks (wipes the key) before anything else goes
     impl_->hidden_env.Reset();
     impl_->ai_bridge.reset();  // then the AI service (joins its threads) and its secret store
     impl_->ai_service.reset();
