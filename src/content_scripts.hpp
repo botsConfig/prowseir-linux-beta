@@ -224,4 +224,82 @@ try{
 })();)JS";
 }
 
+// ==================== A28: VIM-STYLE KEYS ====================
+// j/k scroll a line, d/u half a page, gg / G top / bottom, H / L history back / forward.
+// The caller injects this only when vim mode is on. Inert while focus is in an input, textarea,
+// select or contenteditable (also inside shadow roots), with Ctrl/Alt/Meta held, while composing
+// text, and for every key it does not use (those are neither prevented nor stopped). Listens in the
+// bubble phase so a page that handles a key itself (and calls preventDefault) wins.
+inline std::string vim_scroll_js() {
+    return R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.top!==W) return;
+  if(W.__horeyeusVimScroll) return;
+  W.__horeyeusVimScroll=true;
+  var LINE=48,pendingG=0;
+  function editable(el){
+    try{
+      if(!el||el.nodeType!==1) return false;
+      var t=(el.tagName||'').toUpperCase();
+      if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT') return true;
+      if(el.isContentEditable) return true;
+      var ce=el.getAttribute&&el.getAttribute('contenteditable');
+      if(ce!==null&&ce!==undefined&&String(ce).toLowerCase()!=='false') return true;
+      var role=el.getAttribute&&el.getAttribute('role');
+      if(role==='textbox'||role==='combobox'||role==='searchbox') return true;
+    }catch(_){}
+    return false;
+  }
+  function focusEditable(e){
+    try{
+      if(D.designMode==='on') return true;
+      var path=e.composedPath?e.composedPath():[];
+      if(path.length&&editable(path[0])) return true;
+      if(editable(e.target)) return true;
+      var a=D.activeElement,guard=0;
+      while(a&&guard++<20){
+        if(editable(a)) return true;
+        a=a.shadowRoot?a.shadowRoot.activeElement:null;
+      }
+    }catch(_){ return true; }
+    return false;
+  }
+  function scrollBy(dy){
+    try{ W.scrollBy({left:0,top:dy,behavior:'auto'}); }catch(_){ W.scrollBy(0,dy); }
+  }
+  function pageH(){
+    var de=D.documentElement,b=D.body;
+    return Math.max(de?de.scrollHeight:0,b?b.scrollHeight:0);
+  }
+  W.addEventListener('keydown',function(e){
+    try{
+      if(e.defaultPrevented||e.isComposing) return;
+      if(e.ctrlKey||e.altKey||e.metaKey) return;
+      var k=e.key;
+      if(pendingG&&Date.now()-pendingG>800) pendingG=0;
+      if(focusEditable(e)){ pendingG=0; return; }
+      if(k==='g'){
+        if(e.repeat){ return; }
+        if(pendingG){ pendingG=0; e.preventDefault(); scrollBy(-pageH()); }
+        else{ pendingG=Date.now(); e.preventDefault(); }
+        return;
+      }
+      pendingG=0;
+      switch(k){
+        case 'j': e.preventDefault(); scrollBy(LINE); break;
+        case 'k': e.preventDefault(); scrollBy(-LINE); break;
+        case 'd': e.preventDefault(); scrollBy(Math.round((W.innerHeight||600)/2)); break;
+        case 'u': e.preventDefault(); scrollBy(-Math.round((W.innerHeight||600)/2)); break;
+        case 'G': if(e.repeat) return; e.preventDefault(); scrollBy(pageH()); break;
+        case 'H': if(e.repeat) return; e.preventDefault(); W.history.back(); break;
+        case 'L': if(e.repeat) return; e.preventDefault(); W.history.forward(); break;
+        default: break;
+      }
+    }catch(_){}
+  },false);
+}catch(_){}
+})();)JS";
+}
+
 }  // namespace horeyeus
