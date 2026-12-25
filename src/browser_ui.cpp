@@ -10347,6 +10347,27 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             double pct = std::stod(msg.substr(11));
             app->set_window_scale(pct / 100.0, true);
         } catch (...) {}
+    } else if (trusted && msg.rfind("bookmark-keyword:", 0) == 0 && source_uri.rfind("horeyeus://bookmarks", 0) == 0) {
+        // [sugg] A97: the keyword field of a bookmark row ({"url":..,"keyword":..}); an empty keyword clears it.
+        std::map<std::string, std::string> f;
+        if (msg.size() > 6000 || !json_string_members(msg.substr(17), f) || !f.count("url")) return;
+        const std::string url = f["url"];
+        const std::string kw = f.count("keyword") ? f["keyword"] : std::string();
+        if (kw.size() > 32 || kw.find_first_of(" \t\r\n\f\v") != std::string::npos) {
+            app->show_status_toast("A keyword is up to " + std::to_string(BookmarkManager::kMaxKeywordChars) + " letters, digits or hyphens, without spaces.", 5000);
+            return;
+        }
+        bool known = false;
+        for (const auto& b : app->bookmarks_.page_bookmarks()) if (b.url == url) { known = true; break; }
+        if (!known) return;
+        if (app->bookmarks_.set_keyword(url, kw)) {
+            app->show_status_toast(kw.empty() ? "Bookmark keyword removed." : "Bookmark keyword set. Type \"" + kw + "\" in the address bar.", 4000);
+            app->bookmarks_changed();
+            for (const auto& t : app->tabs_) if (t->web_view && t->uri.rfind("horeyeus://bookmarks", 0) == 0) app->load_uri_in_tab(t.get(), "horeyeus://bookmarks/");
+        } else {
+            app->show_status_toast("That keyword cannot be used: it needs 1-" + std::to_string(BookmarkManager::kMaxKeywordChars) +
+                                   " letters, digits or hyphens, and another bookmark may already have it.", 6000);
+        }
     } else if (trusted && (msg.rfind("bookmark-edit:", 0) == 0 || msg.rfind("bookmark-move:", 0) == 0) &&
                source_uri.rfind("horeyeus://bookmarks", 0) == 0) {
         std::map<std::string, std::string> f;

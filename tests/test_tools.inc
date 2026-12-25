@@ -617,6 +617,14 @@ static int tools_test_sugg_switch_and_hints() {
     return 0;
 }
 
+static int tools_test_sugg_bookmark_keyword_message() {
+    using namespace horeyeus;
+    const auto* m = page_messages::find("bookmark-keyword:");
+    CHECK(m && (m->ports & page_messages::kLinux), "bookmark-keyword: is accepted from the page and handled on Linux");
+    CHECK(page_messages::find("bookmark-keyword") == nullptr, "no bare bookmark-keyword entry");
+    return 0;
+}
+
 static int tools_test_sugg_download_name() {
     using namespace horeyeus;
     const std::filesystem::path dir = platform::temp_root_dir() / "sugg-dl-test";
@@ -652,5 +660,6 @@ static int run_tools_tests() {
     if (int r = tools_test_sugg_inline()) return r;
     if (int r = tools_test_sugg_switch_and_hints()) return r;
     if (int r = tools_test_sugg_download_name()) return r;
+    if (int r = tools_test_sugg_bookmark_keyword_message()) return r;
     return 0;
 }

@@ -63,7 +63,7 @@ inline const std::vector<Message>& all() {
         {"site-pref-set:", kLinux}, {"site-pref-clear:", kLinux},
         {"clear-data", kPending}, {"clear-data:", kLinux}, {"clear-site-data", kPending}, {"clear-site-data:", kLinux},
         {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},
-        {"bookmark-edit:", kLinux}, {"bookmark-move:", kLinux},
+        {"bookmark-edit:", kLinux}, {"bookmark-keyword:", kLinux}, {"bookmark-move:", kLinux},
         {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
         {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
         {"cookie-delete:", kLinux},
