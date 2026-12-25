@@ -2161,6 +2161,7 @@ void BrowserApp::rebuild_three_dots_menu() {
 
     cat("New");
     add(menu_entry("New tab", key("new_tab"), "plus"), false, [this]() { open_tab(config_.new_tab_url(), true); });
+    add(menu_entry("New Window", key("new_window"), "plus"), false, [this]() { run_action("new_window"); });
     add(menu_entry("New isolated tab", key("new_iso_tab"), "shield"), false, [this]() { open_tab("horeyeus://home/", true, true, false); });
     add(menu_entry("New Tor tab", key("new_tor_tab"), "globe"), false, [this]() { open_tab("horeyeus://home/", true, true, true); });
     add(menu_entry("Reopen closed tab", key("reopen_tab"), "rotate-cw"), false, [this]() { reopen_closed_tab(); });
@@ -3000,6 +3001,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     apply_theme_css();
     build_window();
 
+    const bool first_run = !config_.beta.prompted;
     const std::vector<port::SavedTab> session = port::load_open_session(config_, UserConfig::data_root_dir());
     std::vector<std::string> reopen;
     for (const auto& st : session) reopen.push_back(st.url);
@@ -3018,16 +3020,19 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         }
         show_status_toast("RESTORED SESSION (" + std::to_string(privacy_.restored_tabs().size()) +
                           " tabs) — " + std::to_string(extensions_.all().size()) + " extension(s) auto-imported.");
-    } else {
+    } else if (!first_run) {
         open_tab(config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
     }
-    // The AI choice is offered once per options revision; it never blocks the first tab.
-    // After the restored tabs, and not when one of them is already the AI page.
-    if (ai::needs_onboarding(config_.ai_onboarded_version) && !port::opens_page(reopen, "horeyeus://ai") &&
-        !port::opens_page(privacy_.restored_tabs(), "horeyeus://ai"))
+    // At most ONE tab opens by itself next to the tabs the user asked for. First run (fresh install, or first
+    // launch after updating from a build without reskins): only the onboarding page, so a fresh start is not busy
+    // (the AI choice stays reachable from the menu and Settings). Later runs: the AI choice, once per options
+    // revision, never blocks the first tab, and not when one of the opened tabs is already the AI page.
+    if (first_run) {
+        open_tab("horeyeus://reskins/", initial_url.empty());
+    } else if (ai::needs_onboarding(config_.ai_onboarded_version) && !port::opens_page(reopen, "horeyeus://ai") &&
+               !port::opens_page(privacy_.restored_tabs(), "horeyeus://ai")) {
         open_tab("horeyeus://ai/", false);
-    // First run (fresh install, or first launch after updating from a build without reskins).
-    if (!config_.beta.prompted) open_tab("horeyeus://reskins/", true);
+    }
     update_privacy_badge();
     update_privacy_control_buttons();
     ui_ready_ = true;
@@ -3500,7 +3505,7 @@ void BrowserApp::build_window() {
     find_entry_ = gtk_entry_new();
     gtk_widget_set_name(find_entry_, "find-entry");
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(find_entry_),
-                                   "Search text on page (Enter=next, Esc=close)...");
+                                   "Search text on page (Enter=next, Shift+Enter=previous, Esc=close)...");
     horeyeus_signal_connect(find_entry_, "changed", reinterpret_cast<GCallback>(on_find_changed), this);
     horeyeus_signal_connect(find_entry_, "key-press-event", reinterpret_cast<GCallback>(on_find_key_press), this);
     GtkWidget* fprev = make_plain("PREV", "Previous match", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
@@ -6380,12 +6385,25 @@ void BrowserApp::run_action(const std::string& id) {
     WebKitWebView* wv = (current_tab_ && current_tab_->web_view) ? current_tab_->web_view : nullptr;
     if (id == "tab_switcher") { if (switcher_win_) close_tab_switcher(true); else open_tab_switcher(); }
     else if (id == "new_tab") open_tab(config_.new_tab_url(), true);
+    else if (id == "new_window") {
+        // Another window with one home tab, started the way a torn-off tab is (a new process).
+        if (!spawn_browser_window(config_.homepage.empty() ? std::string("horeyeus://home/") : config_.homepage))
+            show_status_toast("Could not open a new window.", 5000);
+    }
     else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true, false);
     else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
     else if (id == "reopen_tab") reopen_closed_tab();
     else if (id == "close_tab") close_current_tab_guarded();
     else if (id == "next_tab") cycle_tab(1);
     else if (id == "prev_tab") cycle_tab(-1);
+    else if (id == "move_tab_right" || id == "move_tab_left") {
+        // One slot along the strip; tab_move_to_index keeps a tab inside its pinned or unpinned group.
+        size_t cur = tabs_.size();
+        for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == current_tab_) { cur = i; break; }
+        const bool right = id == "move_tab_right";
+        if (cur < tabs_.size() && (right ? cur + 1 < tabs_.size() : cur > 0))
+            tab_move_to_index(current_tab_, right ? cur + 1 : cur - 1, true);
+    }
     else if (id == "focus_url") {
         gtk_widget_grab_focus(url_entry_);
         gtk_editable_select_region(reinterpret_cast<GtkEditable*>(url_entry_), 0, -1);
@@ -7094,7 +7112,8 @@ namespace {
 // Icon of a browser action in the palette; unknown ids get the generic "terminal" glyph.
 const char* palette_action_icon(const std::string& id) {
     static const std::map<std::string, const char*> icons = {
-        {"tab_switcher", "layout-grid"}, {"new_tab", "plus"}, {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
+        {"tab_switcher", "layout-grid"}, {"new_tab", "plus"}, {"new_window", "plus"}, {"move_tab_right", "arrow-right"}, {"move_tab_left", "arrow-left"},
+        {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
         {"reopen_tab", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
         {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
         {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"history", "clock"},
@@ -7517,14 +7536,18 @@ void BrowserApp::on_find_changed(GtkEntry* entry, gpointer data) {
 
 gboolean BrowserApp::on_find_key_press(GtkWidget*, GdkEvent* event, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
-    guint keyval = 0;
+    guint keyval = 0, state = 0;
     gdk_event_get_keyval(event, &keyval);
+    gdk_event_get_state(event, &state);
     if (keyval == GDK_KEY_Escape) { app->close_find_bar(); return 1; }
-    if (keyval == GDK_KEY_Return) {
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
         const gchar* t = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(app->find_entry_));
         if (app->current_tab_ && app->current_tab_->web_view && t && *t) {
             WebKitFindController* fc = webkit_web_view_get_find_controller(app->current_tab_->web_view);
-            if (fc) webkit_find_controller_search_next(fc);
+            if (fc) {  // Enter: next match; Shift+Enter: previous match
+                if (state & GDK_SHIFT_MASK) webkit_find_controller_search_previous(fc);
+                else webkit_find_controller_search_next(fc);
+            }
         }
         return 1;
     }
