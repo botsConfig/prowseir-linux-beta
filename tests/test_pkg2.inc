@@ -902,6 +902,72 @@ static int run_pkg2_round2_tests() {
               "address autofill: manager off shows a disabled switch, no link and says why");
     }
 
+    // ---- B67: start page tips ----
+    {
+        horeyeus::UserConfig on;
+        CHECK(on.show_tips, "B67: show_tips defaults to on");
+        // round trip, both ways: off survives, on is written
+        horeyeus::UserConfig off;
+        off.show_tips = false;
+        const std::string text = off.export_config_text();
+        CHECK(pkg2_has(text, "show_tips=0\n"), "B67: show_tips=0 is written to the config text");
+        horeyeus::UserConfig back;
+        back.import_config_text(text);
+        CHECK(!back.show_tips, "B67: show_tips=0 survives a round trip");
+        horeyeus::UserConfig again;
+        again.show_tips = false;
+        again.import_config_text(on.export_config_text());
+        CHECK(again.show_tips && pkg2_has(on.export_config_text(), "show_tips=1\n"), "B67: show_tips=1 survives a round trip");
+        horeyeus::UserConfig reset = off;
+        reset.reset_to_defaults();
+        CHECK(reset.show_tips, "B67: the reset brings the tips back");
+        // the tip html is present only when the setting is on
+        const size_t n = horeyeus::home_tips().size();
+        CHECK(n >= 5, "B67: there are at least the five listed tips");
+        for (size_t i = 0; i < n; ++i) {
+            const std::string html = horeyeus::home_tip_html(on, i);
+            CHECK(pkg2_has(html, "class=\"hint home-tip\"") && pkg2_has(html, "onclick=\"return hideTips()\">Hide tips</a>") && pkg2_has(html, "<kbd>"),
+                  "B67: tip " + std::to_string(i) + " is a hint line with a kbd and the Hide tips link");
+            CHECK(horeyeus::home_tip_html(off, i).empty(), "B67: no tip html when show_tips is off");
+        }
+        const std::string all = [&] { std::string j; for (const auto& t : horeyeus::home_tips()) j += t + "\n"; return j; }();
+        for (const char* k : {"Ctrl+K", "Ctrl+Shift+T", "Ctrl+L", "w cats", "Ctrl+Shift+Delete"})
+            CHECK(pkg2_has(all, k), std::string("B67: a tip covers ") + k);
+        // the whole page: the tip sits under the search pill, the script posts the existing cfg_home_show message
+        const std::string page = horeyeus::build_home_page_html(bm, on, &pm);
+        CHECK(pkg2_has(page, "id=\"home-tip\"") && page.find("id=\"home-tip\"") > page.find("<kbd>?sp</kbd>"), "B67: the home page shows one tip under the keyboard hint");
+        CHECK(pkg2_has(page, "post('cfg_home_show:tips:0')") && pkg2_has(page, "function hideTips()"), "B67: Hide tips posts cfg_home_show:tips:0");
+        const std::string page_off = horeyeus::build_home_page_html(bm, off, &pm);
+        CHECK(!pkg2_has(page_off, "id=\"home-tip\"") && !pkg2_has(page_off, "Hide tips</a>"), "B67: with show_tips off the page has no tip html");
+        CHECK(pkg2_has(page_off, "<kbd>?sp</kbd>"), "B67: the page keeps the keyboard hint when the tips are off");
+        // the tip changes from load to load
+        std::set<std::string> seen;
+        for (int i = 0; i < 12; ++i) {
+            const std::string h = horeyeus::build_home_page_html(bm, on, &pm);
+            const size_t at = h.find("id=\"home-tip\">");
+            seen.insert(h.substr(at, h.find("</p>", at) - at));
+        }
+        CHECK(seen.size() == n, "B67: twelve loads walk through every tip");
+        // settings: the switch that brings the tips back
+        const std::string st_on = horeyeus::build_settings_page_html(on, em, "general", &pm, horeyeus::AccountSession(), true);
+        const std::string st_off = horeyeus::build_settings_page_html(off, em, "general", &pm, horeyeus::AccountSession(), true);
+        CHECK(pkg2_has(st_on, "data-post=\"cfg_home_show:tips\"") && pkg2_has(st_on, "Show tips on the start page"), "B67: settings has the tips switch");
+        const size_t sw_on = st_on.find("data-post=\"cfg_home_show:tips\""), sw_off = st_off.find("data-post=\"cfg_home_show:tips\"");
+        CHECK(sw_on != std::string::npos && sw_off != std::string::npos &&
+                  st_on.find("checked", sw_on) < st_on.find("<span class=\"track\">", sw_on) && st_off.find("checked", sw_off) > st_off.find("<span class=\"track\">", sw_off),
+              "B67: the switch shows the saved choice");
+        // i18n: every language carries the tip texts
+        for (const char* lang : {"fr", "de", "ru", "es", "zh"}) {
+            const std::string js = horeyeus::ui_i18n_data::join(horeyeus::ui_i18n_data::dict_parts(lang));
+            bool all_tips = pkg2_has(js, "\"Tips\":\"") && pkg2_has(js, "\"One short tip under the search box\":\"");
+            for (const char* k : {"Tip: <1/> opens Quick find for tabs, actions and bookmarks · <2>Hide tips</2>", "Tip: <1/> reopens the tab you closed last · <2>Hide tips</2>",
+                                  "Tip: <1/> jumps to the address bar · <2>Hide tips</2>", "Tip: <1/> clears your browsing data · <2>Hide tips</2>",
+                                  "Tip: type a search keyword and your words in the address bar, for example <1/>, to search one site · <2>Hide tips</2>"})
+                all_tips = all_tips && pkg2_has(js, std::string("\"") + k + "\":\"");
+            CHECK(all_tips, std::string("B67: the tip texts are translated into ") + lang);
+        }
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

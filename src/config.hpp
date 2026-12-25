@@ -247,6 +247,7 @@ struct UserConfig {
     bool confirm_close_tabs = true;   // ask before closing a window that has several tabs
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
+    bool show_tips = true;            // one short tip under the start page search box; "Hide tips" turns it off
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
     bool clear_cookies_on_exit = false;   // delete cookies when Prowseir closes, except for cookie_keep_sites (off by default)
     std::string cookie_keep_sites;        // hosts whose cookies stay (and their subdomains): lower-case, comma separated, "" = none
@@ -1163,6 +1164,8 @@ struct UserConfig {
                 force_dark_web = (v == "1" || v == "true" || v == "on");
             } else if (k == "hidden_top_sites") {
                 hidden_top_sites = sanitize_hidden_top_sites(unescape_config_line(v));
+            } else if (k == "show_tips") {
+                show_tips = !(v == "0" || v == "false" || v == "off");
             } else if (k == "search_keywords") {
                 std::string text = unescape_config_line(v);
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
@@ -1279,6 +1282,7 @@ struct UserConfig {
             << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
@@ -1382,6 +1386,7 @@ struct UserConfig {
             << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"

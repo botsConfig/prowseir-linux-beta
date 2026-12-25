@@ -20,6 +20,7 @@
 #include "gtk_icons.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <ctime>
 #include <cctype>
 #include <cmath>
@@ -1110,6 +1111,33 @@ const act=t.dataset.extAction||'';if(!/^[a-z0-9_-]{1,24}$/.test(act))return;post
 )JS";
 }
 
+// ==================== START PAGE TIPS ====================
+// One short tip under the search box, a different one on each load, with a "Hide tips" link. Plain text and <kbd> only (trusted, built here).
+// The link posts the existing cfg_home_show message ("tips:0"); Settings -> Start page has the switch that brings the tips back (show_tips).
+inline const std::vector<std::string>& home_tips() {
+    static const std::vector<std::string> tips = {
+        "Tip: <kbd>Ctrl+K</kbd> opens Quick find for tabs, actions and bookmarks",
+        "Tip: <kbd>Ctrl+Shift+T</kbd> reopens the tab you closed last",
+        "Tip: <kbd>Ctrl+L</kbd> jumps to the address bar",
+        "Tip: type a search keyword and your words in the address bar, for example <kbd>w cats</kbd>, to search one site",
+        "Tip: <kbd>Ctrl+Shift+Delete</kbd> clears your browsing data"};
+    return tips;
+}
+
+// The next tip to show: every load takes the following one, starting at a different tip on each run of the browser.
+inline size_t home_next_tip_index() {
+    static std::atomic<size_t> counter{static_cast<size_t>(std::time(nullptr))};
+    return counter.fetch_add(1) % home_tips().size();
+}
+
+// "" when the tips are off. Same look as the keyboard hint above it (class hint, kbd, a plain link).
+inline std::string home_tip_html(const UserConfig& cfg, size_t index) {
+    if (!cfg.show_tips) return std::string();
+    const auto& tips = home_tips();
+    return "<p class=\"hint home-tip\" id=\"home-tip\">" + tips[index % tips.size()] +
+           " &nbsp;&middot;&nbsp; <a href=\"#\" role=\"button\" onclick=\"return hideTips()\">Hide tips</a></p>";
+}
+
 // Placeholder of the start page search box: names the search engine in use ("Search with DuckDuckGo or type an address").
 // A custom engine has no name worth showing, so it gets the plain text.
 inline std::string home_search_placeholder(const std::string& engine_label, bool custom = false) {
@@ -1187,6 +1215,8 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
 document.addEventListener('click',e=>{const d=document.getElementById('eng');if(d&&d.open&&!d.contains(e.target))d.open=false;});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.getElementById('eng');if(d&&d.open){d.open=false;document.getElementById('q').focus();}}});
+// Hide tips: the link under the search box posts the cfg_home_show switch with tips:0 and drops the tip at once.
+function hideTips(){post('cfg_home_show:tips:0');const t=document.getElementById('home-tip');if(t)t.remove();return false;}
 // Remove a top site: the x on a tile hides it; Undo stays for 5 seconds. Both post the same message.
 const TOP_SITE_MSG='top-site-hide';let tsTimer=0,tsLast=null;
 function tsPost(host,undo){post(TOP_SITE_MSG+':'+JSON.stringify(undo?{host:host,undo:true}:{host:host}));}
@@ -1257,7 +1287,8 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
         << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"" << html_escape(home_search_placeholder(engine_label, cur_engine == "custom" && engine_label == "Custom")) << "\">"
         << "<button class=\"go\" type=\"submit\" aria-label=\"Search\" title=\"Search\">&rarr;</button>" << home_suggest_markup(cfg.suggestion_animation_enabled) << "</form>"
-        << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
+        << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p>"
+        << home_tip_html(cfg, home_next_tip_index()) << "</section>";
 
     // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
     if (cfg.home_show_sites) {
@@ -1813,6 +1844,7 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     }
     o << "</div><div class=\"card\" id=\"start-page\" data-keywords=\"start page home greeting sites tools driftline background picture\">" << card_title("flag", "Start page") << ""
       << settings_row("Greeting", "", "greeting hello start page", settings_switch("cfg_home_show:greeting", cfg.home_show_greeting, "Show the greeting"))
+      << settings_row("Tips", "One short tip under the search box", "tips hints start page", settings_switch("cfg_home_show:tips", cfg.show_tips, "Show tips on the start page"))
       << settings_row("Top sites", "Your bookmarks and recent sites", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"))
       << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
       << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
