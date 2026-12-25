@@ -2474,6 +2474,9 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "<button type=\"button\" class=\"btn" + std::string(cfg.tor_socks_port == 9150 ? " btn-primary" : "") + "\" onclick=\"post('cfg_tor_port:9150')\">9150</button>"
                         "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_tor_port:'+document.getElementById('cfg-tor-port').value);flashSaved()\">Save port</button>")
         << "</div>";
+#if defined(__linux__) && !defined(__APPLE__)
+    out << permission_defaults::card_html(cfg, card_title("camera", "What sites may ask for"), settings_row, [](const std::string& msg, const std::string& current, const std::vector<std::pair<std::string, std::string>>& options, const std::string& label) { return settings_choice(msg, current, options, label); });
+#endif
     out << "<div class=\"card\">" << card_title("archive", "Your data and tools") << ""
         << settings_row("Site settings", "Permissions and saved data for each website", "site settings permissions per site camera microphone location cookies",
                         "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")

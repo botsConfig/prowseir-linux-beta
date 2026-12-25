@@ -3,6 +3,7 @@
 
 #include "platform.hpp"
 #include "beta_layouts.hpp"
+#include "permission_defaults.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -246,6 +247,7 @@ struct UserConfig {
     bool isolate_tabs = false;
     bool tor_whole_browser = false;
     bool js_blocker_enabled = false;
+    std::string permission_defaults;  // kinds refused for every site without asking; "" = ask for everything
     int tor_socks_port = 9050;
 
     // Friendlier defaults and start page tidy-up
@@ -1244,6 +1246,8 @@ struct UserConfig {
                 tor_whole_browser = (v == "1" || v == "true" || v == "on");
             } else if (k == "js_blocker_enabled") {
                 js_blocker_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "permission_defaults") {
+                permission_defaults = permission_defaults::sanitize(v);
             } else if (k == "confirm_close_tabs") {
                 confirm_close_tabs = !(v == "0" || v == "false" || v == "off");
             } else if (k == "force_dark_web") {
@@ -1372,6 +1376,7 @@ struct UserConfig {
             << "isolate_tabs=" << (isolate_tabs ? "1" : "0") << "\n"
             << "tor_whole_browser=" << (tor_whole_browser ? "1" : "0") << "\n"
             << "js_blocker_enabled=" << (js_blocker_enabled ? "1" : "0") << "\n"
+            << "permission_defaults=" << permission_defaults::sanitize(permission_defaults) << "\n"
             << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
@@ -1489,6 +1494,7 @@ struct UserConfig {
             << "isolate_tabs=" << (isolate_tabs ? "1" : "0") << "\n"
             << "tor_whole_browser=" << (tor_whole_browser ? "1" : "0") << "\n"
             << "js_blocker_enabled=" << (js_blocker_enabled ? "1" : "0") << "\n"
+            << "permission_defaults=" << permission_defaults::sanitize(permission_defaults) << "\n"
             << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
