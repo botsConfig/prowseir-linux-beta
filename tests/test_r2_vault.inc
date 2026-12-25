@@ -186,7 +186,8 @@ static int r2_vault_tests() {
             const Bytes key = r2vault::rnd(ossl, static_cast<size_t>(i * 3 % 131)), msg = r2vault::rnd(ossl, static_cast<size_t>(i * 7 % 200));
             unsigned char mac[EVP_MAX_MD_SIZE];
             unsigned int mlen = 0;
-            HMAC(EVP_sha1(), key.data(), static_cast<int>(key.size()), msg.data(), msg.size(), mac, &mlen);
+            static const unsigned char kNone = 0;  // OpenSSL treats a null key pointer as "reuse the old key"
+            HMAC(EVP_sha1(), key.empty() ? &kNone : key.data(), static_cast<int>(key.size()), msg.empty() ? &kNone : msg.data(), msg.size(), mac, &mlen);
             const auto mine = hy::sha1::hmac(key.data(), key.size(), msg.data(), msg.size());
             CHECK(mlen == 20 && Bytes(mac, mac + 20) == mine, "hmac-sha1 equals OpenSSL");
         }
