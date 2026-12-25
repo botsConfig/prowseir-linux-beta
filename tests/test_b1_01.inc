@@ -86,7 +86,7 @@ static int run_b1_01_tests() {
         const fs::path dir = test_tmp_path("b1-01-settings");
         fs::create_directories(dir);
         std::error_code ec;
-        const fs::path ini = UserConfig::config_path();
+        const fs::path ini = UserConfig().config_path();
         const fs::path keep = dir / "config.before";
         const bool had = fs::copy_file(ini, keep, ec);
         horeyeus::keybinds::Keymap keys;
