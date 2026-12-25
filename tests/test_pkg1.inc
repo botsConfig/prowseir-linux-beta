@@ -182,11 +182,11 @@ static int run_pkg1_tests() {
 
     // Wiring (third coder) item 1: the new settings messages
     {
-        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs"}) {
+        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:"}) {
             const auto* m = horeyeus::page_messages::find(name);
             CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
         }
-        for (const char* name : {"cfg_unload_minutes:", "cfg_gestures:", "cfg_autofill:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:"})
+        for (const char* name : {"cfg_gestures:", "cfg_autofill:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:"})
             CHECK(horeyeus::page_messages::find(name) != nullptr, std::string(name) + " is on the whitelist");
         CHECK(horeyeus::UserConfig::clamp_min_font_size(0) == 0 && horeyeus::UserConfig::clamp_min_font_size(5) == 9 &&
                   horeyeus::UserConfig::clamp_min_font_size(99) == 24, "the smallest text size is 0 or 9..24");
@@ -199,6 +199,18 @@ static int run_pkg1_tests() {
         // the router keeps a fragment: it only uses the part before ? and # to pick the page
         CHECK(horeyeus::normalize_browser_input("horeyeus://settings#privacy", c) == "horeyeus://settings#privacy",
               "the address bar keeps the #fragment of a settings address");
+    }
+
+    // Wiring item 2: memory saver choice of tabs
+    {
+        namespace pt = horeyeus::port;
+        std::vector<pt::TabActivity> v(5);
+        for (size_t i = 0; i < v.size(); ++i) { v[i].id = i + 1; v[i].last_active = 1000; }
+        v[1].pinned = true; v[2].playing_audio = true; v[3].is_current = true;
+        const auto due = pt::tabs_to_unload(v, 1000 + 16 * 60, 15);
+        CHECK(due.size() == 2 && due[0] == 1 && due[1] == 5, "only the idle tabs that is not pinned, audible or current is unloaded");
+        CHECK(pt::tabs_to_unload(v, 1000 + 16 * 60, 0).empty() && pt::tabs_to_unload(v, 1000 + 60, 15).empty(), "off or too early unloads nothing");
+        CHECK(horeyeus::UserConfig::valid_unload_idle_minutes(30) && !horeyeus::UserConfig::valid_unload_idle_minutes(7), "unload minutes are 0, 15, 30 or 60");
     }
     return 0;
 }

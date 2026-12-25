@@ -775,7 +775,19 @@ void eval_js_bool(WebKitWebView* view, const std::string& js, std::function<void
 struct TabExtra {
     std::map<std::string, int> scroll;
     bool back_forward = false;
+    // Memory saver: when the tab was last the one shown (steady-clock seconds, 0 = not yet seen), and whether its page is
+    // unloaded. An unloaded view shows about:blank; `state` keeps its back/forward list for the wake-up.
+    int64_t last_active = 0;
+    bool sleeping = false;
+    WebKitWebViewSessionState* state = nullptr;
+    TabExtra() = default;
+    TabExtra(const TabExtra&) = delete;
+    TabExtra& operator=(const TabExtra&) = delete;
+    ~TabExtra() { if (state) webkit_web_view_session_state_unref(state); }
 };
+int64_t memory_saver_now() {
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 TabExtra& tab_extra(WebKitWebView* view) {
     auto* e = static_cast<TabExtra*>(g_object_get_data(view, "pw-extra"));
     if (!e) {
@@ -783,6 +795,28 @@ TabExtra& tab_extra(WebKitWebView* view) {
         g_object_set_data_full(view, "pw-extra", e, +[](gpointer p) { delete static_cast<TabExtra*>(p); });
     }
     return *e;
+}
+
+// Memory saver wake-up: put the unloaded view's history back and show its page again (restore_session_state, then the
+// current item; a plain load of the remembered address when the state or item is missing).
+void memory_saver_wake(BrowserTab* tab) {
+    if (!tab || !tab->web_view) return;
+    TabExtra& ex = tab_extra(tab->web_view);
+    if (!ex.sleeping) return;
+    ex.sleeping = false;
+    ex.last_active = memory_saver_now();
+    ex.back_forward = true;  // the scroll position of the page comes back as after Back
+    if (ex.state) {
+        webkit_web_view_restore_session_state(tab->web_view, ex.state);
+        webkit_web_view_session_state_unref(ex.state);
+        ex.state = nullptr;
+        if (WebKitBackForwardList* bfl = webkit_web_view_get_back_forward_list(tab->web_view))
+            if (WebKitBackForwardListItem* item = webkit_back_forward_list_get_current_item(bfl)) {
+                webkit_web_view_go_to_back_forward_list_item(tab->web_view, item);
+                return;
+            }
+    }
+    if (!tab->uri.empty()) webkit_web_view_load_uri(tab->web_view, tab->uri.c_str());
 }
 
 // Forced dark mode: the browser decides per page (guard script) and then adds or removes one style sheet.
@@ -4227,6 +4261,60 @@ void BrowserApp::build_window() {
         if (p->second && p->second->load()) p->first->fetch_missing_bookmark_icons();
         return 0;
     }, new std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>(this, app_alive_flag()));
+    // Memory saver (Settings -> Browsing): once a minute, background web tabs idle for the chosen time are unloaded.
+    g_timeout_add(60000, +[](gpointer d) -> gboolean {
+        auto* p = static_cast<std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>*>(d);
+        if (!p->second || !p->second->load()) { delete p; return 0; }  // the browser is gone: stop the timer
+        BrowserApp* app = p->first;
+        const int64_t now = memory_saver_now();
+        const int minutes = app->config_.unload_idle_tabs_minutes;
+        std::vector<port::TabActivity> acts;
+        std::vector<BrowserTab*> by_id;  // TabActivity::id - 1
+        for (const auto& t : app->tabs_) {
+            if (!t->web_view) continue;
+            TabExtra& ex = tab_extra(t->web_view);
+            if (t.get() == app->current_tab_) { ex.last_active = now; if (ex.sleeping) memory_saver_wake(t.get()); }
+            if (ex.last_active == 0) ex.last_active = now;
+            if (!UserConfig::valid_unload_idle_minutes(minutes) || minutes <= 0) continue;
+            // Never: goudp:// tabs, isolated and Tor tabs (their session lives only in the view), built-in pages, a page that is
+            // loading, the split-screen pane or a view in full screen.
+            if (t->udp || t->isolated || t->tor_enabled || !is_web_uri(t->uri) || t.get() == app->split_tab_ ||
+                t->web_view == app->fullscreen_view_ || webkit_web_view_is_loading(t->web_view)) continue;
+            port::TabActivity a;
+            a.id = by_id.size() + 1;
+            a.last_active = ex.last_active;
+            a.pinned = t->pinned;
+            a.playing_audio = webkit_web_view_is_playing_audio(t->web_view) != 0;
+            a.loaded = !ex.sleeping;
+            a.is_current = (t.get() == app->current_tab_);
+            acts.push_back(a);
+            by_id.push_back(t.get());
+        }
+        for (uint64_t id : port::tabs_to_unload(acts, now, minutes)) {
+            if (id == 0 || id > by_id.size()) continue;
+            BrowserTab* t = by_id[id - 1];
+            // A page with typed-in text (fields changed from their defaults, editable areas) stays loaded.
+            static const char* kUnsaved =
+                "(function(){try{var e=document.querySelectorAll('input,textarea,[contenteditable]');for(var i=0;i<e.length;i++){var x=e[i];"
+                "if(x.tagName==='INPUT'){var t=(x.type||'text').toLowerCase();if(t==='checkbox'||t==='radio'){if(x.checked!==x.defaultChecked)return true;}"
+                "else if(t!=='hidden'&&t!=='submit'&&t!=='button'&&t!=='reset'&&t!=='image'&&x.value!==x.defaultValue)return true;}"
+                "else if(x.tagName==='TEXTAREA'){if(x.value!==x.defaultValue)return true;}"
+                "else if(x.isContentEditable&&(x.textContent||'').trim().length>0)return true;}return false;}catch(_){return true;}})()";
+            eval_js_bool(t->web_view, kUnsaved, [app](WebKitWebView* view, bool unsaved) {
+                if (unsaved) return;
+                BrowserTab* tab = nullptr;
+                for (const auto& x : app->tabs_) if (x->web_view == view) { tab = x.get(); break; }
+                if (!tab || tab == app->current_tab_ || tab == app->split_tab_ || tab->pinned || tab->isolated || tab->tor_enabled || tab->udp ||
+                    !is_web_uri(tab->uri) || webkit_web_view_is_playing_audio(view) || webkit_web_view_is_loading(view)) return;
+                TabExtra& ex = tab_extra(view);
+                if (ex.sleeping) return;
+                ex.state = webkit_web_view_get_session_state(view);
+                ex.sleeping = true;
+                webkit_web_view_load_uri(view, "about:blank");  // frees the page; tab->uri and the title stay for the strip and sessions
+            });
+        }
+        return 1;
+    }, new std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>(this, app_alive_flag()));
     if (const char* om = std::getenv("HOREYEUS_OPEN_MENU_AT_START"); om && om[0] == '1') {
         // Screenshot helper: pop the three-dots menu open shortly after start.
         struct Open { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
@@ -4366,7 +4454,10 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         auto* app = static_cast<BrowserApp*>(d);
         if (!app_alive_flag() || !app_alive_flag()->load()) return;
         for (const auto& t : app->tabs_) {
-            if (reinterpret_cast<GObject*>(t->web_view) == obj) { app->update_tab_icon(t.get()); break; }
+            if (reinterpret_cast<GObject*>(t->web_view) == obj) {
+                if (!tab_extra(t->web_view).sleeping) app->update_tab_icon(t.get());  // an unloaded tab keeps its icon
+                break;
+            }
         }
     }), this);
     update_tab_icon(tab, true);  // a new view: nothing of the old page (or old container) stays
@@ -4824,7 +4915,10 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     if (is_html_fullscreen_ && tab->web_view != fullscreen_view_) leave_media_fullscreen(true);
     if (tab == split_tab_) { swap_split_tabs(); return; }
     if (current_tab_ && current_tab_ != tab) capture_tab_thumb(current_tab_);  // preview for the tab switcher
+    // Memory saver: the tab being left starts its idle time now; an unloaded tab comes back when it is selected.
+    if (current_tab_ && current_tab_ != tab && current_tab_->web_view) tab_extra(current_tab_->web_view).last_active = memory_saver_now();
     current_tab_ = tab;
+    if (tab->web_view) { memory_saver_wake(tab); tab_extra(tab->web_view).last_active = memory_saver_now(); }
     if (is_web_uri(tab->uri)) last_web_tab_ = tab;
     if (passkeys_) passkeys_->on_tab_selected(tab->web_view);
     if (tab->web_view) {
@@ -9132,11 +9226,19 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->config_.save();
         app->apply_bookmarks_bar();
         app->show_status_toast("BOOKMARKS BAR -> " + app->config_.bookmarks_bar_mode_effective());
+    } else if (msg.rfind("cfg_unload_minutes:", 0) == 0) {
+        const std::string v = msg.substr(19);
+        if (v.empty() || v.size() > 3 || v.find_first_not_of("0123456789") != std::string::npos) return;
+        const long long n = std::stoll(v);
+        if (!UserConfig::valid_unload_idle_minutes(n)) return;
+        app->config_.unload_idle_tabs_minutes = static_cast<int>(n);
+        app->config_.save();
+        app->show_status_toast(n ? "MEMORY SAVER -> UNLOAD TABS AFTER " + std::to_string(n) + " MIN" : std::string("MEMORY SAVER -> OFF"));
     } else if (msg == "reload_tabs") {
         // Settings -> Privacy "Reload open tabs": every web page of every window, not built-in pages or goudp:// tabs.
         int n = 0;
         for (const auto& t : app->tabs_) {
-            if (!t->web_view || t->udp || !is_web_uri(t->uri)) continue;
+            if (!t->web_view || t->udp || !is_web_uri(t->uri) || tab_extra(t->web_view).sleeping) continue;  // an unloaded tab loads when shown
             webkit_web_view_reload(t->web_view);
             ++n;
         }

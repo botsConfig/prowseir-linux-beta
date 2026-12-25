@@ -727,6 +727,16 @@ gboolean webkit_web_view_get_tls_info(WebKitWebView* web_view, GTlsCertificate**
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
 double webkit_web_view_get_estimated_load_progress(WebKitWebView* web_view);
 gboolean webkit_web_view_is_loading(WebKitWebView* web_view);
+// Memory saver: the history of a view is kept as session state while its page is unloaded, and restored on wake-up.
+struct WebKitWebViewSessionState;
+struct WebKitBackForwardList;
+struct WebKitBackForwardListItem;
+WebKitWebViewSessionState* webkit_web_view_get_session_state(WebKitWebView* web_view);
+void webkit_web_view_restore_session_state(WebKitWebView* web_view, const WebKitWebViewSessionState* state);
+void webkit_web_view_session_state_unref(WebKitWebViewSessionState* state);
+WebKitBackForwardList* webkit_web_view_get_back_forward_list(WebKitWebView* web_view);
+WebKitBackForwardListItem* webkit_back_forward_list_get_current_item(WebKitBackForwardList* back_forward_list);
+void webkit_web_view_go_to_back_forward_list_item(WebKitWebView* web_view, WebKitBackForwardListItem* list_item);
 void webkit_web_view_go_back(WebKitWebView* web_view);
 void webkit_web_view_go_forward(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_back(WebKitWebView* web_view);
