@@ -65,5 +65,29 @@ static int run_scripts_tests() {
         CHECK(v.find("default: break;") != std::string::npos, "vim script leaves other keys alone");
         CHECK(v.find("e.defaultPrevented") != std::string::npos, "vim script yields to pages that handle the key");
     }
+    // ---- A50 address autofill ----
+    {
+        const std::string hostile =
+            "{\"name\":\"Ann \\\"Q\\\" O'Neil\",\"street\":\"1 </script><script>alert(1)</script>\\n\xE2\x80\xA8x\","
+            "\"email\":\"a@b.c\",\"city\":\"\\\\\"}";
+        const std::string a = autofill_fill_js(hostile);
+        CHECK(a.find("JSON.parse(\"") != std::string::npos, "autofill embeds the profile as an escaped string literal");
+        CHECK(a.find("</script>") == std::string::npos && a.find("<script") == std::string::npos,
+              "autofill output cannot close or open a script element");
+        CHECK(a.find("\\u003c/script\\u003e") != std::string::npos, "hostile angle brackets are escaped");
+        CHECK(a.find("\xE2\x80\xA8") == std::string::npos && a.find("\\u2028") != std::string::npos, "U+2028 is escaped");
+        CHECK(a.find("alert(1)</") == std::string::npos, "no raw markup in the payload");
+        CHECK(autofill_fill_js("").find("JSON.parse(\"\")") != std::string::npos, "an empty profile is embedded as an empty string");
+        for (const char* k : {"autocomplete", "given-name", "family-name", "street-address", "postal-code", "address-level2",
+                              "country", "'tel'", "email"})
+            CHECK(a.find(k) != std::string::npos, std::string("autofill matches ") + k);
+        for (const char* x : {"password", "hidden", "cc-", "checkbox", "radio", "file", "one-time-code", "readOnly", "disabled"})
+            CHECK(a.find(x) != std::string::npos, std::string("autofill excludes ") + x);
+        CHECK(a.find("dispatchEvent(ev)") != std::string::npos && a.find("new Event('change'") != std::string::npos,
+              "autofill fires input and change events");
+        CHECK(a.find("String(el.value||'').trim()!==''") != std::string::npos, "autofill fills empty fields only");
+        CHECK(a.find(".submit(") == std::string::npos && a.find("requestSubmit") == std::string::npos &&
+                  a.find("'submit'") == std::string::npos, "autofill never submits the form");
+    }
     return 0;
 }

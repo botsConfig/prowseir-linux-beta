@@ -302,4 +302,146 @@ try{
 })();)JS";
 }
 
+// ==================== A50: ADDRESS AUTOFILL ====================
+// Fills the empty address fields of the current page from a profile. `profile_json` is a JSON object
+// with the optional string keys name, first_name, last_name, email, phone, street, city, postcode
+// (alias zip) and country; it is embedded as an escaped string literal and parsed inside the page, so
+// no profile text can break out of the script. Fields are matched by their autocomplete attribute
+// first, then by name/id/placeholder/aria-label/label hints. Only empty, visible, enabled text-like
+// fields (and a country <select>) are filled; password, credit-card, one-time-code, search, hidden,
+// file, checkbox, radio and button fields are never touched; the form is never submitted. input and
+// change events are fired so frameworks notice. The script evaluates to the number of fields filled.
+inline std::string autofill_fill_js(const std::string& profile_json) {
+    return std::string(R"JS((function(){
+try{
+  var W=window,D=document,filled=0;
+  var P;
+  try{ P=JSON.parse()JS") + content_scripts_detail::js_literal(profile_json) + R"JS(); }catch(_){ return 0; }
+  if(!P||typeof P!=='object') return 0;
+  function s(v){ return (typeof v==='string'||typeof v==='number')?String(v).trim():''; }
+  var V={
+    name:s(P.name),first:s(P.first_name),last:s(P.last_name),email:s(P.email),phone:s(P.phone),
+    street:s(P.street),city:s(P.city),postcode:s(P.postcode||P.zip),country:s(P.country)
+  };
+  var parts=V.name?V.name.split(/\s+/):[];
+  if(!V.first&&parts.length) V.first=parts[0];
+  if(!V.last&&parts.length>1) V.last=parts.slice(1).join(' ');
+  if(!V.name&&(V.first||V.last)) V.name=(V.first+' '+V.last).trim();
+  // autocomplete tokens -> key
+  var AC={
+    'name':'name','given-name':'first','additional-name':'','address-line2':'','address-line3':'','address-level1':'','address-level3':'','address-level4':'','family-name':'last','email':'email',
+    'tel':'phone','tel-national':'phone','street-address':'street','address-line1':'street',
+    'address-level2':'city','postal-code':'postcode','country':'country','country-name':'country'
+  };
+  var NOFILL_AC=/^(cc-|current-password|new-password|one-time-code|username|transaction|bday|sex|organization|cc)/;
+  var SKIP_TYPE=/^(password|hidden|submit|button|reset|image|file|checkbox|radio|range|color|search|date|datetime-local|month|week|time|number|url)$/;
+  var SKIP_HINT=/(pass(word|wd)?|pwd|card|cc[-_ ]?(num|number|exp|csc|cvc|cvv)|cvv|cvc|csc|iban|account[-_ ]?num|otp|one[-_ ]?time|captcha|search|query|coupon|promo|voucher|user[-_ ]?name|login|company|organi[sz]ation|e-?mail[-_ ]?confirm|country[-_ ]?code|dial|display[-_ ]?name|screen[-_ ]?name|nick|(^|[^a-z])(apt|suite|apartment|flat|unit)([^a-z]|$)|line[-_ ]?[23])/;
+  var HINTS=[
+    ['email',/e-?mail/],
+    ['phone',/(^|[^a-z])(phone|tel|telephone|mobile|cell|gsm)([^a-z]|$)/],
+    ['postcode',/(post(al)?[-_ ]?code|zip|postcode|(^|[^a-z])psc([^a-z]|$))/],
+    ['city',/(^|[^a-z])(city|town|locality|suburb|municipality)([^a-z]|$)/],
+    ['country',/(country|nation)/],
+    ['street',/(street|address[-_ ]?(line)?[-_ ]?1?|addr(ess)?([^a-z]|$)|adresa|ulice)/],
+    ['first',/(first[-_ ]?name|given[-_ ]?name|forename|fname)/],
+    ['last',/(last[-_ ]?name|family[-_ ]?name|surname|lname)/],
+    ['name',/(^|[^a-z])(full[-_ ]?name|your[-_ ]?name|name)([^a-z]|$)/]
+  ];
+  function visible(el){
+    try{
+      if(el.hidden) return false;
+      var st=W.getComputedStyle(el);
+      if(st.display==='none'||st.visibility==='hidden') return false;
+      return el.getClientRects().length>0;
+    }catch(_){ return false; }
+  }
+  function labelText(el){
+    var t='';
+    try{
+      if(el.labels&&el.labels.length){ for(var i=0;i<el.labels.length;i++) t+=' '+el.labels[i].textContent; }
+      var al=el.getAttribute('aria-labelledby');
+      if(al){
+        al.split(/\s+/).forEach(function(id){ var n=id&&D.getElementById(id); if(n) t+=' '+n.textContent; });
+      }
+    }catch(_){}
+    return t;
+  }
+  function classify(el){
+    var ac=(el.getAttribute('autocomplete')||'').toLowerCase().trim();
+    if(ac&&ac!=='on'&&ac!=='off'){
+      var toks=ac.split(/\s+/),last=toks[toks.length-1];
+      if(NOFILL_AC.test(last)||toks.some(function(t){ return NOFILL_AC.test(t); })) return '';
+      if(Object.prototype.hasOwnProperty.call(AC,last)) return AC[last];
+    }
+    var hint=[el.getAttribute('name'),el.id,el.getAttribute('placeholder'),el.getAttribute('aria-label'),labelText(el)]
+      .join(' ').toLowerCase().replace(/\s+/g,' ');
+    if(SKIP_HINT.test(hint)) return '';
+    for(var i=0;i<HINTS.length;i++){ if(HINTS[i][1].test(hint)) return HINTS[i][0]; }
+    return '';
+  }
+  var proto={INPUT:W.HTMLInputElement&&W.HTMLInputElement.prototype,TEXTAREA:W.HTMLTextAreaElement&&W.HTMLTextAreaElement.prototype};
+  function setValue(el,v){
+    var p=proto[el.tagName],d=p&&Object.getOwnPropertyDescriptor(p,'value');
+    if(d&&d.set) d.set.call(el,v); else el.value=v;
+  }
+  function fire(el){
+    try{
+      var ev;
+      try{ ev=new InputEvent('input',{bubbles:true,composed:true,inputType:'insertReplacementText',data:null}); }
+      catch(_){ ev=new Event('input',{bubbles:true}); }
+      el.dispatchEvent(ev);
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+    }catch(_){}
+  }
+  function norm(x){ return String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim(); }
+  function fillSelect(el,v){
+    var want=norm(v);
+    if(!want) return false;
+    var cur=el.options[el.selectedIndex];
+    if(cur&&cur.value!==''&&el.selectedIndex>0) return false;
+    if(cur&&cur.value!==''&&el.selectedIndex===0&&!cur.disabled&&!/(select|choose|pick|vyber)/i.test(cur.text)) return false;
+    var hit=-1;
+    for(var i=0;i<el.options.length;i++){
+      var o=el.options[i];
+      if(o.disabled||o.value==='') continue;
+      var a=norm(o.text),b=norm(o.value);
+      if(a===want||b===want){ hit=i; break; }
+      if(hit<0&&want.length>3&&a.indexOf(want)===0) hit=i;
+    }
+    if(hit<0) return false;
+    el.selectedIndex=hit;
+    fire(el);
+    return true;
+  }
+  var els=D.querySelectorAll('input,textarea,select');
+  var limit=Math.min(els.length,600);
+  for(var i=0;i<limit;i++){
+    var el=els[i];
+    try{
+      if(el.disabled||el.readOnly) continue;
+      var tag=el.tagName;
+      if(tag==='INPUT'){
+        var ty=(el.getAttribute('type')||'text').toLowerCase();
+        if(SKIP_TYPE.test(ty)) continue;
+      }
+      if(!visible(el)) continue;
+      var key=classify(el);
+      if(!key) continue;
+      var val=V[key];
+      if(!val) continue;
+      if(tag==='SELECT'){
+        if(key==='country'&&fillSelect(el,val)) filled++;
+        continue;
+      }
+      if(String(el.value||'').trim()!=='') continue;
+      setValue(el,val);
+      fire(el);
+      filled++;
+    }catch(_){}
+  }
+  return filled;
+}catch(_){ return 0; }
+})();)JS";
+}
+
 }  // namespace horeyeus
