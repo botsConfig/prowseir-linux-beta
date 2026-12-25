@@ -171,6 +171,14 @@ inline LoadErrorInfo classify_load_error(const std::string& reason) {
     return e;
 }
 
+// The layout rules shared by the load error page and the HTTP fallback page (the same classes, nothing new).
+inline std::string load_error_page_css() {
+    return ".err{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:32px 16px;text-align:center}"
+           ".err h1{font-size:24px;line-height:1.2}.err p{margin:0;max-width:56ch}.err .url{color:var(--muted);word-break:break-all;font-size:13px}"
+           ".err .actions{justify-content:center}.err details{max-width:560px;font-size:13px;color:var(--muted)}.err summary{cursor:pointer}"
+           ".err details p{margin-top:8px;word-break:break-word}";
+}
+
 // Shown in place of a page that failed to load (on_load_failed in browser_ui.cpp). The reason text picks the artwork and wording.
 // typed_text / engine_name / search_url (all optional): what the user typed, the name of their search engine and the finished
 // search address for it. With the "address not found" cause they add a "Search for ... with ..." link. search_url must be http(s).
@@ -189,11 +197,7 @@ inline std::string build_load_error_page_html(const UserConfig& cfg, const std::
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Page did not load // Prowseir</title><style>" << build_extra_page_css(pal)
-        << ".err{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:32px 16px;text-align:center}"
-        << ".err h1{font-size:24px;line-height:1.2}.err p{margin:0;max-width:56ch}.err .url{color:var(--muted);word-break:break-all;font-size:13px}"
-        << ".err .actions{justify-content:center}.err details{max-width:560px;font-size:13px;color:var(--muted)}.err summary{cursor:pointer}"
-        << ".err details p{margin-top:8px;word-break:break-word}"
+        << "<title>Page did not load // Prowseir</title><style>" << build_extra_page_css(pal) << load_error_page_css()
         << "</style></head><body>"
         << "<main class=\"err\" data-cause=\"" << err.cause << "\">" << art::img(err.art, pal.is_light, 280, 168)
         << "<h1>" << err.heading << "</h1><p>" << err.text << "</p><p class=\"hint\">" << err.hint << "</p>"
@@ -215,6 +219,34 @@ inline std::string build_load_error_page_html(const UserConfig& cfg, const std::
     out
         << "<details><summary>Technical details</summary><p>" << extra_html_escape(reason) << "</p></details>"
         << "</main></body></html>";
+    return out.str();
+}
+
+// Shown when an https:// address the browser chose by itself could not be reached and navigation.hpp's
+// http_fallback_for() found an http:// address to offer. https_url = what was tried, http_url = the offer.
+// "Go back" is the highlighted way out; "Continue to the insecure site" is a plain link, shown only for a real
+// http:// address. Both addresses are shown as text and escaped.
+inline std::string build_http_fallback_page_html(const UserConfig& cfg, const std::string& https_url, const std::string& http_url) {
+    const auto pal = cfg.palette();
+    const bool http_ok = http_url.size() > 7 && std::equal(http_url.begin(), http_url.begin() + 7, "http://");
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>No secure connection // Prowseir</title><style>" << build_extra_page_css(pal) << load_error_page_css()
+        << "</style></head><body>"
+        << "<main class=\"err\" data-cause=\"insecure\">" << art::img("error/certificate", pal.is_light, 280, 168)
+        << "<h1>This site doesn't offer a secure connection</h1>"
+        << "<p>Prowseir tried the secure address first, and the site did not answer on it.</p>"
+        << "<p class=\"hint\">If you continue, anything you send or receive on this site can be read or changed by others on the network. "
+        << "Do not enter passwords or personal details there.</p>"
+        << "<p class=\"url\">" << extra_html_escape(https_url) << "</p>"
+        << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-primary\" id=\"err-back\" "
+        << "onclick=\"if(history.length>1)history.back();else location.href='horeyeus://home/'\">Go back</button>";
+    if (http_ok)
+        out << "<a class=\"btn\" id=\"err-insecure\" href=\"" << extra_html_escape(http_url) << "\">Continue to the insecure site</a>";
+    out << "</div>";
+    if (http_ok) out << "<p class=\"url\">" << extra_html_escape(http_url) << "</p>";
+    out << "</main></body></html>";
     return out.str();
 }
 

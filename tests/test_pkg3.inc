@@ -432,6 +432,23 @@ static int run_pkg3_tests() {
         }
     }
 
+    // ---- B76 HTTP fallback page ----
+    {
+        const std::string pg = hy::build_http_fallback_page_html(cfg, "https://old.example/", "http://old.example/");
+        CHECK(has(pg, "<h1>This site doesn't offer a secure connection</h1>"), "heading");
+        CHECK(has(pg, ">Continue to the insecure site</a>") && has(pg, "href=\"http://old.example/\"") && has(pg, "id=\"err-back\"") && has(pg, ">Go back</button>"),
+              "Continue and Go back");
+        CHECK(has(pg, "btn btn-primary\" id=\"err-back\"") && !has(pg, "btn btn-primary\" id=\"err-insecure\""), "Go back is the highlighted way out");
+        CHECK(has(pg, "data-cause=\"insecure\"") && has(pg, "https://old.example/"), "shows the address that was tried");
+        const std::string bad = hy::build_http_fallback_page_html(cfg, "https://x.example/\"><script>1</script>", "javascript:alert(1)");
+        CHECK(!has(bad, "Continue to the insecure site") && !has(bad, "<script>1") && !has(bad, "javascript:alert"), "only an http:// address is offered; text is escaped");
+        const std::string evil = hy::build_http_fallback_page_html(cfg, "https://e.example/", "http://e.example/\"onmouseover=\"x");
+        CHECK(!has(evil, "\"onmouseover=") && has(evil, "&quot;onmouseover=&quot;x"), "the offered address is escaped in the attribute");
+        CHECK(hy::page_messages::posted_by(pg).empty(), "the page posts nothing; both choices are plain navigation");
+        // The shared error page keeps its layout rules.
+        CHECK(has(hy::build_load_error_page_html(cfg, "https://a.example/", "Could not connect"), ".err{min-height:100vh;") && has(pg, ".err{min-height:100vh;"), "both pages use the same layout rules");
+    }
+
     // ---- A70 two-factor codes on the passwords page ----
     {
         hy::UserConfig on = cfg;
