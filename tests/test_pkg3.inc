@@ -262,6 +262,138 @@ static int run_pkg3_tests() {
         CHECK(has(missing, "There is no such page") && !has(missing, "Try again") && has(missing, "data-cause=\"missing-page\""), "missing Prowseir page keeps no retry");
     }
 
+    // ---- A71 history export ----
+    {
+        const std::string page = hy::build_history_page_html({"https://a.example/"}, cfg);
+        CHECK(has(page, "onclick=\"post('history-export:csv')\">Export as CSV</button>") && has(page, "onclick=\"post('history-export:html')\">Export as HTML</button>"),
+              "history page has both export buttons");
+        CHECK(hy::page_messages::find("history-export:") != nullptr, "history-export is whitelisted");
+    }
+
+    // ---- B86 search from the error page ----
+    {
+        const std::string nf = "Error resolving 'x': Name or service not known";
+        const std::string page = hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "exmple <b>\"com\"", "Duck & Co", "https://s.example/?q=exmple%20com&x=1");
+        CHECK(has(page, "<a id=\"err-search\" href=\"https://s.example/?q=exmple%20com&amp;x=1\">Search for exmple &lt;b&gt;&quot;com&quot; with Duck &amp; Co</a>"),
+              "search link names the text and engine, escaped");
+        CHECK(has(page, "with Duck &amp; Co</a>") && !has(page, "<b>") && !has(page, "Duck & Co"), "engine name escaped");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf), "err-search"), "no link without typed text");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "E", ""), "err-search") &&
+                  !has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "E", "javascript:alert(1)"), "err-search"),
+              "no link without an http(s) search address");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://a.example/", "Connection refused", "x", "E", "https://s.example/?q=x"), "err-search"),
+              "the link is only for the address-not-found cause");
+        CHECK(has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "", "https://s.example/?q=x"), ">Search for x</a>"), "without an engine name it says just Search for");
+    }
+
+    // ---- B95 auto-retry when back online ----
+    {
+        const std::string off = hy::build_load_error_page_html(cfg, "https://a.example/p?q=</script>", "Network is unreachable");
+        CHECK(has(off, "Waiting for the connection\xE2\x80\xA6") && has(off, "addEventListener('online'") && has(off, "{once:true}"), "offline page waits and reloads once");
+        CHECK(has(off, "location.href=\"https://a.example/p?q=\\u003c/script\\u003e\""), "the address in the script is escaped: " + off.substr(off.find("addEventListener")));
+        for (const char* r : {"Error resolving 'x': Name or service not known", "Connection refused", "TLS error: certificate", "Operation timed out", "weird"})
+            CHECK(!has(hy::build_load_error_page_html(cfg, "https://a.example/", r), "addEventListener('online'") &&
+                      !has(hy::build_load_error_page_html(cfg, "https://a.example/", r), "Waiting for the connection"),
+                  std::string("no auto-retry for ") + r);
+        CHECK(!has(hy::build_load_error_page_html(cfg, "javascript:alert(1)", "Network is unreachable"), "addEventListener('online'"), "never for an address that gets no retry");
+    }
+
+    // ---- B55 / B65 / B96 empty states ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        const std::string pw0 = hy::build_passwords_page_html(true, true, {}, on, "");
+        CHECK(has(pw0, "No saved passwords yet") && has(pw0, ">Import from a CSV file</a>") && has(pw0, ">Import from another browser</a>") && has(pw0, "href=\"horeyeus://import/#csv-import\"") &&
+                  has(pw0, "href=\"horeyeus://import/\""),
+              "empty passwords page text and import buttons");
+        const std::string pw1 = hy::build_passwords_page_html(true, true, {hy::VaultEntry{}}, on, "");
+        CHECK(!has(pw1, "No saved passwords yet") && !has(pw1, "Import from a CSV file"), "no empty text when passwords exist");
+        CHECK(has(hy::build_import_page_html({}, on, true, true), "id=\"csv-import\""), "the import page has the CSV section the button points at");
+        const std::string pk0 = hy::build_passkeys_page_html({}, cfg, "");
+        CHECK(has(pk0, "No passkeys yet") && has(pk0, "Sites that support passkeys will offer to create one when you sign in."), "empty passkeys text");
+        const std::string pk1 = hy::build_passkeys_page_html({hy::passkeys::PasskeyEntry{}}, cfg, "");
+        CHECK(!has(pk1, "No passkeys yet") && !has(pk1, "Sites that support passkeys will offer"), "no empty text when passkeys exist");
+        hy::ReadingList rl;
+        const auto rl_dir = hy::platform::temp_root_dir() / "horeyeus_test_pkg3_reading";
+        std::error_code rl_ec;
+        std::filesystem::remove_all(rl_dir, rl_ec);
+        rl.init(rl_dir.string());
+        const std::string rd0 = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(has(rd0, "Use the reading list button or the command palette (Ctrl+K) to add the current page."), "empty reading list text");
+        rl.add("https://pkg3.example/", "A", 10);
+        const std::string rd1 = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(!has(rd1, "command palette (Ctrl+K)") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
+    }
+
+    // ---- A38 password health ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        hy::VaultEntry a, b, c;
+        a.id = "id-a"; a.host = "a.example"; b.id = "id-b"; b.host = "b.example"; c.id = "id-c"; c.host = "c.example";
+        a.username = "ann"; b.username = "bob"; c.username = "cy"; a.password = "TOPSECRET"; b.password = "TOPSECRET";
+        hy::PasswordHealth health;
+        health.reused = {"id-a", "id-b"};
+        health.weak = {"id-b"};
+        const std::string page = hy::build_passwords_page_html(true, true, {a, b, c}, on, "", &health);
+        CHECK(has(page, "<span>Needs attention (2)</span>") && has(page, "id=\"pw-attn\""), "attention filter counts entries needing a look once");
+        const size_t ra = page.find("<strong>a.example</strong>"), rb = page.find("<strong>b.example</strong>"), rc = page.find("<strong>c.example</strong>");
+        CHECK(ra != std::string::npos && rb > ra && rc > rb, "rows in order");
+        const std::string row_a = page.substr(ra, rb - ra), row_b = page.substr(rb, rc - rb), row_c = page.substr(rc, 400);
+        CHECK(has(row_a, ">Reused</span>") && !has(row_a, ">Weak</span>"), "reused row");
+        CHECK(has(row_b, ">Reused</span>") && has(row_b, ">Weak</span>"), "reused and weak row");
+        CHECK(!has(row_c, ">Reused</span>") && !has(row_c, ">Weak</span>"), "healthy row has no badge");
+        CHECK(has(page.substr(page.rfind("data-pw", ra)), "data-pw data-attn") && !has(page.substr(page.rfind("data-pw", rc), 30), "data-attn"), "rows needing attention are marked");
+        CHECK(has(page, "r.hasAttribute('data-attn')"), "the filter script uses the marker");
+        const std::string plain = hy::build_passwords_page_html(true, true, {a, b, c}, on, "");
+        CHECK(!has(plain, "Needs attention") && !has(plain, ">Reused</span>"), "without health input there are no badges and no filter");
+        CHECK(!has(page, "TOPSECRET"), "no password is rendered");
+    }
+
+    // ---- A39 password generator ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        hy::VaultEntry a;
+        a.id = "id-a"; a.host = "a.example";
+        const std::string page = hy::build_passwords_page_html(true, true, {a}, on, "");
+        size_t n = 0;
+        for (size_t at = page.find(">Generate</button>"); at != std::string::npos; at = page.find(">Generate</button>", at + 1)) ++n;
+        CHECK(n == 2, "Generate in the add form and in the edit form (found " + std::to_string(n) + ")");
+        CHECK(has(page, "name=\"pwlen\" min=\"8\" max=\"64\" value=\"20\"") && has(page, "name=\"pwsym\" checked> Symbols") && has(page, "class=\"muted pw-strength\""),
+              "length, symbols and strength controls");
+        CHECK(has(page, "post('password-generate:'+JSON.stringify({length:n,symbols:!!f.pwsym.checked}))") && has(page, "if(n>64)n=64"), "Generate posts the length (8..64) and the symbols flag");
+        CHECK(has(page, "window.__pwGenerated=function(pw){") && has(page, "f.pass.value=pw"), "the browser fills the field through window.__pwGenerated(pw)");
+        CHECK(has(page, "'Weak'") && has(page, "'Very strong'") && has(page, "Strength: "), "strength label");
+        CHECK(!has(hy::build_passwords_page_html(true, false, {}, on, ""), ">Generate</button>"), "no generator while the vault is locked");
+    }
+
+    // ---- A51 addresses editor ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        const std::string hostile = "{\"name\":\"</script><img src=x onerror=alert(1)>\\\"\",\"city\":\"A&B\"}";
+        const std::string page = hy::build_passwords_page_html(true, true, {}, on, "", nullptr, hostile);
+        CHECK(has(page, "<h2>Addresses</h2>") && has(page, "onclick=\"addrSave()\">Save</button>") && has(page, "onclick=\"addrDelete()\">Delete</button>"), "Addresses section with Save and Delete");
+        for (const char* k : {"name", "email", "phone", "street", "city", "postcode", "country"})
+            CHECK(has(page, std::string("id=\"addr-") + k + "\""), std::string("address field ") + k);
+        CHECK(has(page, "post('autofill-save:'+JSON.stringify(o))") && has(page, "post('autofill-delete')"), "posts autofill-save with json and autofill-delete");
+        CHECK(!has(page, "<img src=x") && !has(page, "</script><img") && has(page, "\\u003c/script\\u003e\\u003cimg src=x onerror=alert(1)\\u003e"), "hostile profile is escaped");
+        CHECK(has(hy::build_passwords_page_html(true, true, {}, on, ""), "addrFill(\"\")"), "no profile: empty literal");
+    }
+
+    // ---- A99 import bookmarks from an HTML file ----
+    {
+        for (bool vault : {false, true}) {
+            const std::string page = hy::build_import_page_html({}, cfg, vault, vault);
+            CHECK(has(page, "onclick=\"post('import-bookmarks-html')\">Import bookmarks from an HTML file&hellip;</button>"), "import page has the HTML bookmarks button");
+            CHECK(has(page, "window.__importDone=function(t){") && has(page, "id=\"import-done\" role=\"status\"") && has(page, "e.textContent=String(t==null?'':t)"),
+                  "the browser reports the result through window.__importDone, shown as text");
+            CHECK(hy::page_messages::posted_by(page).size() > 0 && [&] { for (const auto& n : hy::page_messages::posted_by(page)) if (!hy::page_messages::find(n)) return false; return true; }(),
+                  "every message the import page posts is whitelisted");
+        }
+    }
+
     // ---- B46 slash focuses search ----
     {
         const std::vector<hy::VaultEntry> vault = {hy::VaultEntry{}};
