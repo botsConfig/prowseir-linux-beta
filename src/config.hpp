@@ -270,6 +270,7 @@ struct UserConfig {
     std::string spell_check_languages;        // "" = the interface language; else a comma list like "en_US,de_DE" (see sanitize_spell_languages)
     std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
     bool ask_download_location = false; // ask where to save each download (Settings -> General)
+    bool remember_downloads = false;    // keep the downloads list after closing (download_log.hpp)
 
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
@@ -1263,6 +1264,8 @@ struct UserConfig {
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
             } else if (k == "ask_download_location") {
                 ask_download_location = (v == "1" || v == "true" || v == "on");
+            } else if (k == "remember_downloads") {
+                remember_downloads = (v == "1" || v == "true" || v == "on");
             } else if (k == "startup_url") {
                 startup_url = valid_startup_url(v) ? v : "";
             } else if (k == "spell_check") {
@@ -1379,6 +1382,7 @@ struct UserConfig {
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "remember_downloads=" << (remember_downloads ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
@@ -1496,6 +1500,7 @@ struct UserConfig {
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "remember_downloads=" << (remember_downloads ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
