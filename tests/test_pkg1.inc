@@ -146,5 +146,13 @@ static int run_pkg1_tests() {
         CHECK(m && (m->ports & horeyeus::page_messages::kLinux), "session-open: is handled on Linux");
         CHECK(horeyeus::page_messages::find("session-save") == nullptr, "no bare session-save entry");
     }
+
+    // Wiring items 10 and 11
+    {
+        for (const char* name : {"cookie-delete:", "bookmark-edit:", "bookmark-move:", "clear-site-data:"}) {
+            const auto* m = horeyeus::page_messages::find(name);
+            CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
+        }
+    }
     return 0;
 }

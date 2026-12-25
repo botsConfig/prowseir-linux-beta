@@ -9226,6 +9226,35 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             double pct = std::stod(msg.substr(11));
             app->set_window_scale(pct / 100.0, true);
         } catch (...) {}
+    } else if (trusted && (msg.rfind("bookmark-edit:", 0) == 0 || msg.rfind("bookmark-move:", 0) == 0) &&
+               source_uri.rfind("horeyeus://bookmarks", 0) == 0) {
+        std::map<std::string, std::string> f;
+        if (msg.size() > 6000 || !json_string_members(msg.substr(14), f)) return;
+        const bool moving = msg.rfind("bookmark-move:", 0) == 0;
+        bool ok = false;
+        if (moving) {
+            std::string folder;
+            if (!f.count("url") || !BookmarkManager::normalize_folder_name(f.count("folder") ? f["folder"] : std::string(), folder)) return;
+            ok = app->bookmarks_.move_to_folder(f["url"], folder);
+        } else {
+            if (!f.count("old_url")) return;
+            const std::string old_url = f["old_url"];
+            std::string new_url = f.count("url") ? f["url"] : old_url;
+            const std::string title = f.count("title") ? f["title"] : std::string();
+            if (title.size() > 300) return;
+            // A saved page stays a web or file address; only an unchanged address may keep any other scheme.
+            const auto web = [](const std::string& u) {
+                return u.size() < 4096 && (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0 || u.rfind("file://", 0) == 0);
+            };
+            if (new_url != old_url && !web(new_url)) { app->show_status_toast("A bookmark address must start with http://, https:// or file://", 5000); return; }
+            ok = app->bookmarks_.update(old_url, title, new_url);
+            if (ok && new_url != old_url) app->forget_bookmark_icon(old_url);
+            if (!ok) app->show_status_toast("The bookmark could not be changed (address missing or already saved).", 5000);
+        }
+        if (ok) {
+            app->bookmarks_changed();
+            for (const auto& t : app->tabs_) if (t->web_view && t->uri.rfind("horeyeus://bookmarks", 0) == 0) app->load_uri_in_tab(t.get(), "horeyeus://bookmarks/");
+        }
     } else if (msg == "bm_export") {
         app->export_bookmarks();
     } else if (msg.rfind("bm_del_page:", 0) == 0) {
@@ -9797,7 +9826,9 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "bookmarks") {
         const std::set<std::string> icon_hosts = app->bookmark_icon_hosts();
-        send_html(build_bookmarks_page_html(app->bookmarks_, app->config_, &icon_hosts));
+        std::vector<BookmarkPageRow> rows;
+        for (const auto& pg : app->bookmarks_.page_bookmarks()) rows.push_back({pg.url, pg.title, pg.folder, pg.added_at});
+        send_html(build_bookmarks_page_html(rows, app->config_, &icon_hosts));
         return;
     }
     if (host == "reading") {
