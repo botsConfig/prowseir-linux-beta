@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace horeyeus {
@@ -30,8 +31,17 @@ inline bool is_history_web_url(const std::string& url) {
     return url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0;
 }
 
+// The same page under different spellings has one key: "http://www.a.org/x/", "https://a.org/x" -> "a.org/x".
+// Differences in scheme, a leading "www.", letter case of the whole address and trailing slashes do not count.
+inline std::string history_dedupe_key(const std::string& url) {
+    std::string k = history_match_key(url);
+    while (k.size() > 1 && k.back() == '/') k.pop_back();
+    return k;
+}
+
 // Up to `max` history URLs for what is typed, best first: start of the address, then the start of a
 // word in it (after . / - ? = &), then anywhere; ties go to the more visited, then the more recent.
+// Spellings of one page (http/https, "www.", a trailing slash) show once: the one visited most, then the newest.
 // `history` is oldest first, as PrivacyManager keeps it. Only http(s) pages are recommended.
 inline std::vector<std::string> suggest_from_history(const std::vector<std::string>& history, const std::string& typed,
                                                      size_t max = 8) {
@@ -71,6 +81,30 @@ inline std::vector<std::string> suggest_from_history(const std::vector<std::stri
         }
         index.emplace(url, hits.size());
         hits.push_back(Hit{url, rank, 1, i});
+    }
+    // Fold spellings of one page into one hit: the shown address is the most visited spelling (then the newest),
+    // the ranking uses the best rank, the total visits and the newest visit of all spellings.
+    {
+        std::unordered_map<std::string, size_t> by_page;
+        std::vector<Hit> merged;
+        for (const Hit& h : hits) {
+            auto it = by_page.find(history_dedupe_key(h.url));
+            if (it == by_page.end()) {
+                by_page.emplace(history_dedupe_key(h.url), merged.size());
+                merged.push_back(h);
+                continue;
+            }
+            Hit& m = merged[it->second];
+            const bool better_spelling = h.visits > m.visits || (h.visits == m.visits && h.last > m.last);
+            const size_t visits = m.visits + h.visits;
+            const size_t last = std::max(m.last, h.last);
+            const int rank = std::max(m.rank, h.rank);
+            if (better_spelling) m.url = h.url;
+            m.visits = visits;
+            m.last = last;
+            m.rank = rank;
+        }
+        hits.swap(merged);
     }
     std::sort(hits.begin(), hits.end(), [](const Hit& x, const Hit& y) {
         if (x.rank != y.rank) return x.rank > y.rank;
@@ -366,6 +400,31 @@ inline std::vector<SuggestEntry> suggest_entries(const std::vector<std::string>&
         out.push_back(std::move(e));
         ++nb;
     }
+    // One row per page even when it was visited as http/https, with or without "www." or a trailing slash:
+    // shown as the spelling visited most (then the newest); the row sits where the newest visit of any spelling is.
+    std::unordered_map<std::string, std::string> page_spelling;
+    {
+        struct Seen { size_t visits = 0, last = 0; };
+        std::unordered_map<std::string, Seen> per_url;
+        for (size_t i = 0; i < history.size(); ++i) {
+            const std::string& url = history[i];
+            if (!is_history_web_url(url) || url.size() > 2048 || !search_query_from_url(url).empty()) continue;
+            Seen& sn = per_url[url];
+            ++sn.visits;
+            sn.last = i;
+        }
+        std::unordered_map<std::string, Seen> best;
+        for (const auto& [url, sn] : per_url) {
+            const std::string key = history_dedupe_key(url);
+            auto it = best.find(key);
+            if (it == best.end() || sn.visits > it->second.visits || (sn.visits == it->second.visits && sn.last > it->second.last)) {
+                best[key] = sn;
+                page_spelling[key] = url;
+            }
+        }
+    }
+    std::unordered_map<std::string, int> bookmarked;  // dedupe keys of bookmarked addresses
+    for (const auto& b : bookmarks) if (is_history_web_url(b.url)) bookmarked.emplace(history_dedupe_key(b.url), 1);
     for (size_t i = history.size(); i-- > 0 && out.size() < limit;) {
         const std::string& url = history[i];
         if (!is_history_web_url(url) || url.size() > 2048) continue;
@@ -378,11 +437,14 @@ inline std::vector<SuggestEntry> suggest_entries(const std::vector<std::string>&
             e.label = q;
             e.value = q;
         } else {
-            if (seen.count("b|" + url) || !seen.emplace("p|" + url, 1).second) continue;
+            const std::string page_key = history_dedupe_key(url);
+            if (seen.count("b|" + url) || bookmarked.count(page_key) || !seen.emplace("p|" + page_key, 1).second) continue;
+            const auto spelling = page_spelling.find(page_key);
+            const std::string& shown = spelling == page_spelling.end() ? url : spelling->second;
             e.kind = SuggestKind::Page;
-            e.key = suggest_url_key(url);
-            e.label = url;
-            e.value = url;
+            e.key = suggest_url_key(shown);
+            e.label = shown;
+            e.value = shown;
         }
         out.push_back(std::move(e));
     }
@@ -456,6 +518,66 @@ inline std::vector<Suggestion> suggest_combined(const std::vector<std::string>& 
                                                 const std::vector<SuggestBookmark>& bookmarks, const std::string& typed,
                                                 size_t max = 8) {
     return suggest_rank_entries(suggest_entries(history, bookmarks), typed, max);
+}
+
+// ==================== FUZZY MATCH (tab search) ====================
+// How well `query` matches `text` as scattered letters in order, case-insensitive (ASCII); spaces in the query are
+// ignored. -1 when some letter is missing, 0 for an empty query, otherwise higher is better: every matched letter
+// counts, a letter at the start of a word counts extra, letters that follow each other count extra, and letters
+// skipped between the first and the last match cost a little. The best way to place the letters is chosen.
+inline int fuzzy_score(const std::string& query, const std::string& text) {
+    std::string q;
+    for (unsigned char c : query) {
+        if (std::isspace(c)) continue;
+        q += static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        if (q.size() >= 64) break;
+    }
+    if (q.empty()) return 0;
+    std::string t;
+    for (unsigned char c : text) {
+        t += static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        if (t.size() >= 1024) break;
+    }
+    if (t.size() < q.size()) return -1;
+    constexpr int kNone = -1000000;
+    constexpr int kMatch = 10, kWordStart = 8, kRun = 6;
+    const size_t n = t.size();
+    auto word_start = [&](size_t i) { return i == 0 || !suggest_is_alnum_byte(static_cast<unsigned char>(t[i - 1])); };
+    std::vector<int> prev(n, kNone), cur(n, kNone);
+    for (size_t i = 0; i < n; ++i) {
+        if (t[i] == q[0]) prev[i] = kMatch + (word_start(i) ? kWordStart : 0);
+    }
+    for (size_t j = 1; j < q.size(); ++j) {
+        std::fill(cur.begin(), cur.end(), kNone);
+        int run_max = kNone;  // best prev[k] + k over k <= i - 2 (a gap of i - k - 1 letters costs that much)
+        for (size_t i = 1; i < n; ++i) {
+            if (i >= 2 && prev[i - 2] > kNone) run_max = std::max(run_max, prev[i - 2] + static_cast<int>(i - 2));
+            if (t[i] != q[j]) continue;
+            int best = kNone;
+            if (prev[i - 1] > kNone) best = prev[i - 1] + kRun;
+            if (run_max > kNone) best = std::max(best, run_max - static_cast<int>(i - 1));
+            if (best > kNone) cur[i] = best + kMatch + (word_start(i) ? kWordStart : 0);
+        }
+        prev.swap(cur);
+    }
+    int best = kNone;
+    for (size_t i = 0; i < n; ++i) best = std::max(best, prev[i]);
+    return best > kNone ? std::max(best, 0) : -1;
+}
+
+// Indices of the items that match `query`, best first; items with the same score keep their order.
+// An empty query matches everything in the original order.
+inline std::vector<size_t> rank_by_fuzzy(const std::string& query, const std::vector<std::string>& items) {
+    std::vector<std::pair<int, size_t>> hits;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const int score = fuzzy_score(query, items[i]);
+        if (score >= 0) hits.emplace_back(score, i);
+    }
+    std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<size_t> out;
+    out.reserve(hits.size());
+    for (const auto& h : hits) out.push_back(h.second);
+    return out;
 }
 
 } // namespace horeyeus
