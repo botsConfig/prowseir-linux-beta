@@ -7,6 +7,7 @@
 #include "../src/page_messages.hpp"
 #include "../src/privacy_checkup.hpp"
 #include "../src/privacy_manager.hpp"
+#include "../src/web_suggest.hpp"
 
 #include <fstream>
 #include <string>
@@ -172,7 +173,7 @@ static int run_b1_05_tests() {
               "b1-05: pop-ups and suggestions jump and post nothing");
         CHECK(b105_has(card, "aria-label=\"Turn on: Block cookies from other sites\""), "b1-05: the button says what it is for");
         CHECK(b105_has(card, "<span class=\"pill danger\">Needs attention</span>") && b105_has(card, "btn btn-sm btn-primary") &&
-                  b105_has(card, "<span class=\"pill\">Off</span>") && b105_has(card, "<span class=\"pill ok\">On</span>"),
+                  b105_has(card, "<span class=\"pill\">Off</span>") && b105_has(pc::card_html(fresh), "<span class=\"pill ok\">On</span>"),
               "b1-05: state pills and the primary button");
         CHECK(!b105_has(card, "row-title"), "b1-05: the settings search finds the lines by their keywords only");
         CHECK(!b105_has(card, "is on for the whole browser") && !b105_has(card, "Every tab is isolated"), "b1-05: no mode line by default");
