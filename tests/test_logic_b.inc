@@ -44,6 +44,22 @@ static int run_logic_b_site_prefs_tests() {
     CHECK(sp.hosts().empty(), "no hosts initially");
     sp.set_zoom("a.com", 1.25);
     CHECK(sp.zoom("a.com") && *sp.zoom("a.com") == 1.25, "zoom stored");
+    {
+        // locale-free number text: old to_chars output parses to the same value, write->read->write is stable
+        const double vals[] = {1.0, 1.25, 0.1, 0.3, 1.1, 0.5, 3.0, 1.0 / 3.0, 1e-7, 123456.789};
+        for (double v : vals) {
+            const std::string t = horeyeus::site_prefs_detail::num_to_string(v);
+            double back = 0;
+            CHECK(horeyeus::site_prefs_detail::parse_double(t, back) && back == v, "zoom text round trip " + t);
+            CHECK(horeyeus::site_prefs_detail::num_to_string(back) == t, "zoom text stable " + t);
+        }
+        double d = 0;
+        CHECK(horeyeus::site_prefs_detail::parse_double("1.25", d) && d == 1.25, "old file 1.25 parses");
+        CHECK(horeyeus::site_prefs_detail::parse_double("1.1", d) && d == 1.1, "old file 1.1 parses");
+        CHECK(!horeyeus::site_prefs_detail::parse_double("1.2x", d), "trailing junk rejected");
+        CHECK(!horeyeus::site_prefs_detail::parse_double("", d), "empty rejected");
+        CHECK(horeyeus::site_prefs_detail::num_to_string(1.25) == "1.25", "1.25 text");
+    }
     sp.set_zoom("a.com", 99);
     CHECK(*sp.zoom("a.com") == 2.5, "zoom clamped high");
     sp.set_zoom("a.com", 0.01);
