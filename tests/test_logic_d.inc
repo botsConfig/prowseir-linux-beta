@@ -615,5 +615,72 @@ static int run_logic_d_tests() {
         }
         fs::remove_all(dir, ec);
     }
+
+    // ==================== A90: extensions off per site ====================
+    {
+        using namespace horeyeus;
+        namespace fs = std::filesystem;
+        const fs::path d = platform::temp_root_dir() / "logic_d_ext_exclude";
+        std::error_code ec;
+        fs::remove_all(d, ec);
+        fs::create_directories(d, ec);
+        { std::ofstream out(d / "old.pext", std::ios::binary); out << "id=old\nname=Old\nversion=1.0.0\nsite_pattern=*\nglobal=1\nenabled=1\n---CODE---\nx();\n---CSS---\n"; }
+        {
+            ExtensionsManager m;
+            m.init(d.string());
+            CHECK(m.all().size() == 1 && m.excluded_hosts("old").empty(), "exclude: old files load with none");
+            CHECK(m.is_extension_allowed("old", "https://example.org/a") && m.is_extension_allowed("old", "example.org"), "exclude: allowed everywhere by default");
+            CHECK(!m.is_extension_allowed("missing", "example.org"), "exclude: unknown extension is not allowed");
+            CHECK(!m.set_extension_excluded("missing", "example.org", true), "exclude: unknown extension refused");
+            CHECK(!m.set_extension_excluded("old", "", true) && !m.set_extension_excluded("old", "bad host!", true) && !m.set_extension_excluded("old", "a..b", true),
+                  "exclude: invalid hosts refused");
+            const std::string plain = ExtensionsManager::build_live_apply_script(*m.find("old"));
+            CHECK(plain.find("excluded") == std::string::npos, "exclude: scripts are unchanged without exclusions");
+            CHECK(m.set_extension_excluded("old", "Example.org", true), "exclude: add a host");
+            CHECK(m.set_extension_excluded("old", "https://Example.org/path", true) && m.excluded_hosts("old").size() == 1, "exclude: adding twice keeps one entry");
+            CHECK(m.set_extension_excluded("old", "bank.example.net:8443", true) && m.excluded_hosts("old").size() == 2, "exclude: second host (port dropped)");
+            CHECK(!m.is_extension_allowed("old", "https://example.org/a") && !m.is_extension_allowed("old", "example.org") && !m.is_extension_allowed("old", "EXAMPLE.ORG."),
+                  "exclude: excluded host");
+            CHECK(!m.is_extension_allowed("old", "https://www.example.org/") && !m.is_extension_allowed("old", "https://a.b.example.org:99/x"), "exclude: subdomains follow");
+            CHECK(m.is_extension_allowed("old", "https://notexample.org/") && m.is_extension_allowed("old", "https://example.org.evil.com/") &&
+                  m.is_extension_allowed("old", "https://org/") && m.is_extension_allowed("old", "https://other.net/"), "exclude: other hosts stay allowed");
+            CHECK(!m.is_extension_allowed("old", "https://bank.example.net/") && m.is_extension_allowed("old", "https://example.net/"), "exclude: a parent is not excluded by its child");
+            const std::string with = ExtensionsManager::build_live_apply_script(*m.find("old"));
+            CHECK(with.find("var excluded = [\"example.org\",\"bank.example.net\"];") != std::string::npos, "exclude: the page script skips excluded hosts");
+            CHECK(ExtensionsManager::matches_url(*m.find("old"), "https://example.org/a"), "exclude: site_pattern matching is untouched");
+        }
+        {
+            ExtensionsManager m;
+            m.init(d.string());
+            const auto h = m.excluded_hosts("old");
+            CHECK(h.size() == 2 && h[0] == "example.org" && h[1] == "bank.example.net", "exclude: round trip through the file");
+            HoreyeusExtension edited = *m.find("old");
+            edited.excluded_hosts.clear();
+            edited.name = "Old renamed";
+            CHECK(!m.install_or_update(edited).id.empty() && m.excluded_hosts("old").size() == 2, "exclude: editing an extension keeps its exclusions");
+            CHECK(m.set_extension_excluded("old", "example.org", false) && m.excluded_hosts("old").size() == 1 && m.is_extension_allowed("old", "https://example.org/"),
+                  "exclude: turned back on");
+            CHECK(m.set_extension_excluded("old", "never-listed.org", false), "exclude: removing an unlisted host is fine");
+        }
+        {
+            ExtensionsManager m;
+            m.init(d.string());
+            CHECK(m.excluded_hosts("old").size() == 1 && m.excluded_hosts("old")[0] == "bank.example.net" && m.find("old")->name == "Old renamed", "exclude: removal is saved");
+            m.set_extension_excluded("old", "bank.example.net", false);
+        }
+        {
+            std::ifstream in(d / "old.pext");
+            std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            CHECK(all.find("excluded_hosts") == std::string::npos, "exclude: no empty line is written (old layout)");
+        }
+        { std::ofstream out(d / "bad.pext", std::ios::binary); out << "id=bad\nname=Bad\nexcluded_hosts=ok.org,,bad host,Ok.org,x..y,UP.example.com\n---CODE---\nx();\n"; }
+        {
+            ExtensionsManager m;
+            m.init(d.string());
+            const auto h = m.excluded_hosts("bad");
+            CHECK(h.size() == 2 && h[0] == "ok.org" && h[1] == "up.example.com", "exclude: damaged list is cleaned on load");
+        }
+        fs::remove_all(d, ec);
+    }
     return 0;
 }
