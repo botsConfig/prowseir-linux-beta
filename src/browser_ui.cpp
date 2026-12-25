@@ -1260,9 +1260,11 @@ void hidden_finish(const std::shared_ptr<HiddenJob>& job, uintptr_t id, bool ok,
     job->cv.notify_all();
 }
 void hidden_start(const std::shared_ptr<HiddenJob>& job, uintptr_t id) {
-    WebKitWebContext* ctx = webkit_web_context_new_with_website_data_manager(webkit_website_data_manager_new_ephemeral());
+    WebKitWebsiteDataManager* hidden_wdm = webkit_website_data_manager_new_ephemeral();
+    WebKitWebContext* ctx = webkit_web_context_new_with_website_data_manager(hidden_wdm);
     job->view = reinterpret_cast<WebKitWebView*>(g_object_new(webkit_web_view_get_type(), "web-context", ctx, nullptr));
     g_object_unref(ctx);
+    g_object_unref(hidden_wdm);  // the context holds its own reference; do not leak the manager
     job->win = gtk_offscreen_window_new();
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(job->win), 1280, 900);
     gtk_container_add(reinterpret_cast<GtkContainer*>(job->win), reinterpret_cast<GtkWidget*>(job->view));
@@ -5173,18 +5175,26 @@ void BrowserApp::update_security_badge() {
     gtk_style_context_remove_class(sc, "sec-local");
     gtk_style_context_remove_class(sc, "sec-http");
     const std::string u = is_go_url(current_tab_->uri) ? go_target_url(current_tab_->uri) : current_tab_->uri;
-    if (is_goudp_url(u)) {
-        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Driftline");
-        gtk_style_context_add_class(sc, "sec-https");
-    } else if (u.rfind("https://", 0) == 0) {
-        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Secure");
-        gtk_style_context_add_class(sc, "sec-https");
-    } else if (u.rfind("horeyeus://", 0) == 0 || u.rfind("file://", 0) == 0 || u.rfind("about:", 0) == 0) {
-        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Local");
-        gtk_style_context_add_class(sc, "sec-local");
-    } else {
-        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Not secure");
-        gtk_style_context_add_class(sc, "sec-http");
+    // "pw-error-page" == 2: the view shows the built-in load-error page (set in on_load_failed/on_load_changed).
+    const bool load_failed = current_tab_->web_view &&
+        reinterpret_cast<intptr_t>(g_object_get_data(current_tab_->web_view, "pw-error-page")) == 2;
+    switch (addrbar::security_state(is_goudp_url(u) ? std::string("goudp://") : u, load_failed)) {
+        case addrbar::Security::Driftline:
+            gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Driftline");
+            gtk_style_context_add_class(sc, "sec-https");
+            break;
+        case addrbar::Security::Secure:
+            gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Secure");
+            gtk_style_context_add_class(sc, "sec-https");
+            break;
+        case addrbar::Security::Local:
+            gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Local");
+            gtk_style_context_add_class(sc, "sec-local");
+            break;
+        case addrbar::Security::NotSecure:
+            gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Not secure");
+            gtk_style_context_add_class(sc, "sec-http");
+            break;
     }
 }
 
@@ -8115,6 +8125,12 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
     if (!tab) return;
 
     const gchar* cur_uri = webkit_web_view_get_uri(view);
+    // Failed load -> built-in error page (marked 1 by on_load_failed): its commit makes the address bar badge
+    // "Not secure" (2); the commit of any other page clears the mark.
+    if (ev == WEBKIT_LOAD_COMMITTED) {
+        const intptr_t mark = reinterpret_cast<intptr_t>(g_object_get_data(view, "pw-error-page"));
+        g_object_set_data(view, "pw-error-page", reinterpret_cast<gpointer>(static_cast<intptr_t>(mark == 1 ? 2 : 0)));
+    }
     // Back or forward to another page ends the goudp:// helper.
     if (ev == WEBKIT_LOAD_COMMITTED && tab->udp && cur_uri && !is_goudp_url(cur_uri)) {
         go_udp_stop(tab->udp, tab->tor_enabled || app->config_.tor_whole_browser);
@@ -8329,6 +8345,7 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
         tab->pending_tor_url=uri;app->load_uri_in_tab(tab.get(),"horeyeus://tor-blocked/");return 1;
     }
     const std::string html = build_load_error_page_html(app->config_, uri, msg);
+    g_object_set_data(view, "pw-error-page", reinterpret_cast<gpointer>(static_cast<intptr_t>(1)));  // 2 once the error page commits
     webkit_web_view_load_html(view, html.c_str(), uri.c_str());
     app->show_status_toast("Page did not load: " + msg);
     return 1;
