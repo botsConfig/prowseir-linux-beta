@@ -22,6 +22,7 @@
 #include <cmath>
 #include <ctime>
 #include <iomanip>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -44,6 +45,8 @@ inline std::string extra_html_escape(const std::string& s) {
     }
     return out;
 }
+
+inline std::string extra_json_string(const std::string& s);  // defined below, with the other page script helpers
 
 // Brand mark drawn on built-in pages (start page header, Settings side header, Settings logo tiles). `logo` is one of
 // UserConfig::brand_logos(): "classic" (purple square, yellow eye; also the answer for anything unknown), "eye" (black and
@@ -169,7 +172,11 @@ inline LoadErrorInfo classify_load_error(const std::string& reason) {
 }
 
 // Shown in place of a page that failed to load (on_load_failed in browser_ui.cpp). The reason text picks the artwork and wording.
-inline std::string build_load_error_page_html(const UserConfig& cfg, const std::string& url, const std::string& reason) {
+// typed_text / engine_name / search_url (all optional): what the user typed, the name of their search engine and the finished
+// search address for it. With the "address not found" cause they add a "Search for ... with ..." link. search_url must be http(s).
+inline std::string build_load_error_page_html(const UserConfig& cfg, const std::string& url, const std::string& reason,
+                                              const std::string& typed_text = "", const std::string& engine_name = "",
+                                              const std::string& search_url = "") {
     const auto pal = cfg.palette();
     const LoadErrorInfo err = classify_load_error(reason);
     const bool no_retry = err.cause == "missing-page";
@@ -197,7 +204,15 @@ inline std::string build_load_error_page_html(const UserConfig& cfg, const std::
         out << "<button type=\"button\" class=\"btn btn-primary\" id=\"err-back\" "
             << "onclick=\"if(history.length>1)history.back();else location.href='horeyeus://home/'\">Go back</button>";
     if (retry_ok) out << "<a class=\"" << (cert ? "btn" : "btn btn-primary") << "\" id=\"err-retry\" href=\"" << esc_url << "\">Try again</a>";
-    out << "<a class=\"" << (no_retry ? "btn btn-primary" : "btn") << "\" href=\"horeyeus://home/\">Start page</a></div>"
+    out << "<a class=\"" << (no_retry ? "btn btn-primary" : "btn") << "\" href=\"horeyeus://home/\">Start page</a></div>";
+    if (err.cause == "not-found" && !typed_text.empty() && (search_url.rfind("https://", 0) == 0 || search_url.rfind("http://", 0) == 0))
+        out << "<p><a id=\"err-search\" href=\"" << extra_html_escape(search_url) << "\">Search for " << extra_html_escape(typed_text)
+            << (engine_name.empty() ? std::string() : " with " + extra_html_escape(engine_name)) << "</a></p>";
+    // Offline: say so and load the page again once, as soon as the system reports that the connection is back.
+    if (err.cause == "offline" && retry_ok)
+        out << "<p class=\"muted\" id=\"err-wait\" role=\"status\">Waiting for the connection\xE2\x80\xA6</p>"
+            << "<script>window.addEventListener('online',function(){location.href=" << extra_json_string(url) << ";},{once:true});</script>";
+    out
         << "<details><summary>Technical details</summary><p>" << extra_html_escape(reason) << "</p></details>"
         << "</main></body></html>";
     return out.str();
@@ -282,18 +297,78 @@ inline std::string download_size_label(uint64_t bytes) {
     return sz.str();
 }
 
+// Live numbers for a running download that DownloadItemInfo does not carry: total size (bytes, 0 = unknown) and speed (bytes/s,
+// 0 = unknown). Keyed by download id; optional everywhere, without them a row shows what it always showed.
+struct DownloadLive { uint64_t total = 0; double speed = 0; };
+using DownloadLiveMap = std::map<uint64_t, DownloadLive>;
+
+// 4.2 MB, 18 MB, 512 KB, 12 B (1024 based; one decimal below 10, none above). The page script has a twin: dlHuman.
+inline std::string download_human_bytes(double b) {
+    static const char* units[] = {"B", "KB", "MB", "GB", "TB"};
+    int u = 0;
+    while (b >= 1024.0 && u < 4) { b /= 1024.0; ++u; }
+    std::ostringstream o;
+    o << std::fixed << std::setprecision(u == 0 || b >= 10.0 ? 0 : 1);
+    std::string v;
+    o << b;
+    v = o.str();
+    if (v.size() > 2 && v.compare(v.size() - 2, 2, ".0") == 0) v.resize(v.size() - 2);
+    return v + " " + units[u];
+}
+
+// "12 s", "3 min", "2 h" (rounded; at least 1 s). Twin: dlLeft.
+inline std::string download_time_text(double secs) {
+    if (secs < 59.5) return std::to_string(std::max(1, static_cast<int>(std::lround(secs)))) + " s";
+    if (secs < 3570.0) return std::to_string(static_cast<int>(std::lround(secs / 60.0))) + " min";
+    return std::to_string(static_cast<int>(std::lround(secs / 3600.0))) + " h";
+}
+
+// "4.2 MB of 18 MB, 1.1 MB/s, about 12 s left". Empty when neither total nor speed is known (the caller then shows the plain size).
+// Twin: dlProgress in the page script.
+inline std::string download_progress_text(uint64_t bytes, uint64_t total, double speed) {
+    if (total == 0 && speed <= 0.0) return "";
+    std::string t = download_human_bytes(static_cast<double>(bytes));
+    const bool known_total = total > 0 && total >= bytes;
+    if (known_total) t += " of " + download_human_bytes(static_cast<double>(total));
+    if (speed > 0.0) {
+        t += ", " + download_human_bytes(speed) + "/s";
+        if (known_total && total > bytes) t += ", about " + download_time_text(static_cast<double>(total - bytes) / speed) + " left";
+    }
+    return t;
+}
+
+// Files a desktop can run when opened. Case-insensitive, last extension only ("a.tar.sh" counts, "script.sh.txt" does not).
+inline bool is_runnable_download(const std::string& name) {
+    const size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot + 1 >= name.size()) return false;
+    std::string ext = name.substr(dot + 1);
+    for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    static const char* kRunnable[] = {"sh", "run", "appimage", "desktop", "deb", "rpm", "exe", "bin", "jar", "py"};
+    for (const char* r : kRunnable) if (ext == r) return true;
+    return false;
+}
+
+inline const char* kRunnableWarning = "This file can run programs on your computer. Open only if you trust the site.";
+
 // The buttons of one row. Same markup as the script in the page builds for live updates (data-act is handled by one listener).
+// A runnable file's "Open" first only reveals the in-row "Open anyway" (no dialog).
 inline std::string download_actions_html(const DownloadItemInfo& d, const DownloadState& st) {
     const std::string id = std::to_string(d.id);
-    auto btn = [&](const char* label, const char* act, const char* cls) {
-        return std::string("<button type=\"button\" class=\"btn ") + cls + "\" data-act=\"" + act + "\" data-id=\"" + id + "\">" + label + "</button>";
+    auto btn = [&](const char* label, const char* act, const char* cls, const char* extra = "") {
+        return std::string("<button type=\"button\" class=\"btn ") + cls + "\" data-act=\"" + act + "\" data-id=\"" + id + "\"" + extra + ">" + label + "</button>";
     };
     std::string out;
     if (st.kind == "downloading") out += btn("Cancel", "cancel", "btn-del");
     if (st.kind == "completed") {
-        out += btn("Open", "open", "btn-sm");
+        if (is_runnable_download(d.filename.empty() ? d.dest_path : d.filename)) {
+            out += btn("Open", "open-check", "btn-sm");
+            out += btn("Open anyway", "open", "btn-sm btn-del", " style=\"display:none\"");
+        } else {
+            out += btn("Open", "open", "btn-sm");
+        }
         out += btn("Show in folder", "show", "btn-sm");
     }
+    if (st.kind == "failed") out += btn("Retry", "retry", "btn-sm btn-primary");
     if (st.kind != "downloading") out += btn("Copy link", "link", "btn-sm");
     if (!d.dest_path.empty())
         out += "<button type=\"button\" class=\"btn btn-sm\" data-act=\"path\" data-id=\"" + id + "\" data-path=\"" + extra_html_escape(d.dest_path) + "\">Copy path</button>";
@@ -301,19 +376,25 @@ inline std::string download_actions_html(const DownloadItemInfo& d, const Downlo
 }
 
 // One download row. Failed rows say "Failed" and the reason when one is known.
-inline std::string build_download_row_html(const DownloadItemInfo& d) {
+inline std::string build_download_row_html(const DownloadItemInfo& d, const DownloadLive* live = nullptr) {
     const DownloadState st = download_state(d.status);
     const int pct = static_cast<int>(std::round(std::clamp(d.progress, 0.0, 1.0) * 100.0));
     std::string badge;
     if (st.kind == "failed") badge = "Failed";
     else if (st.kind == "canceled") badge = "Canceled";
-    else badge = st.kind + " &middot; " + download_size_label(d.bytes);
+    else {
+        std::string detail;
+        if (st.kind == "downloading" && live) detail = download_progress_text(d.bytes, live->total, live->speed);
+        badge = st.kind + " &middot; " + (detail.empty() ? download_size_label(d.bytes) : extra_html_escape(detail));
+    }
+    const bool risky = st.kind == "completed" && is_runnable_download(d.filename.empty() ? d.dest_path : d.filename);
     std::ostringstream out;
     out << "<div class=\"row\" data-dl data-id=\"" << d.id << "\" data-status=\"" << extra_html_escape(st.kind) << "\"><div>"
         << "<strong>" << extra_html_escape(d.filename.empty() ? "download" : d.filename) << "</strong> "
         << "<span class=\"badge dl-badge" << (st.kind == "completed" ? " badge-ok" : "") << "\">" << badge << "</span>";
     if (st.kind == "failed" && !st.reason.empty())
         out << " <span class=\"muted dl-reason\">" << extra_html_escape(st.reason) << "</span>";
+    if (risky) out << "<div class=\"muted dl-warn\">" << kRunnableWarning << "</div>";
     out << "<div class=\"muted\" style=\"word-break:break-all;margin-top:4px;\">" << extra_html_escape(d.url) << "</div>"
         << "<div class=\"muted\" style=\"word-break:break-all;\">Path: <code>" << extra_html_escape(d.dest_path) << "</code></div>"
         << "<div class=\"pbar\"><div class=\"pfill\" style=\"width:" << pct << "%\"></div></div>"
@@ -323,8 +404,9 @@ inline std::string build_download_row_html(const DownloadItemInfo& d) {
 
 // JSON for window.__dlUpdate(rows): an array, oldest download first (the page shows the newest on top), one object per download:
 //   {"id":7,"name":"a.zip","url":"https://...","path":"/home/u/Downloads/a.zip","status":"downloading|completed|failed|canceled",
-//    "reason":"why it failed or empty","pct":0..100,"bytes":12345}
-inline std::string build_downloads_rows_json(const std::vector<DownloadItemInfo>& downloads) {
+//    "reason":"why it failed or empty","pct":0..100,"bytes":12345,"runnable":false,"total":18874368,"speed":1153433}
+// "total" (bytes) and "speed" (bytes/s) are present only when `live` knows them for that id.
+inline std::string build_downloads_rows_json(const std::vector<DownloadItemInfo>& downloads, const DownloadLiveMap* live = nullptr) {
     std::string out = "[";
     for (size_t i = 0; i < downloads.size(); ++i) {
         const auto& d = downloads[i];
@@ -334,20 +416,30 @@ inline std::string build_downloads_rows_json(const std::vector<DownloadItemInfo>
                ",\"url\":" + extra_json_string(d.url) + ",\"path\":" + extra_json_string(d.dest_path) +
                ",\"status\":" + extra_json_string(st.kind) + ",\"reason\":" + extra_json_string(st.reason) +
                ",\"pct\":" + std::to_string(static_cast<int>(std::round(std::clamp(d.progress, 0.0, 1.0) * 100.0))) +
-               ",\"bytes\":" + std::to_string(d.bytes) + "}";
+               ",\"bytes\":" + std::to_string(d.bytes) +
+               ",\"runnable\":" + (is_runnable_download(d.filename.empty() ? d.dest_path : d.filename) ? "true" : "false");
+        if (live) {
+            const auto it = live->find(d.id);
+            if (it != live->end()) {
+                if (it->second.total > 0) out += ",\"total\":" + std::to_string(it->second.total);
+                if (it->second.speed > 0.0) out += ",\"speed\":" + std::to_string(static_cast<uint64_t>(it->second.speed));
+            }
+        }
+        out += "}";
     }
     return out + "]";
 }
 
 // The script to run in an open downloads tab after every download start / progress / finish / failure / clear. Does nothing on
 // any other page (the function does not exist there).
-inline std::string build_downloads_update_js(const std::vector<DownloadItemInfo>& downloads) {
-    return "if(window.__dlUpdate)window.__dlUpdate(" + build_downloads_rows_json(downloads) + ");";
+inline std::string build_downloads_update_js(const std::vector<DownloadItemInfo>& downloads, const DownloadLiveMap* live = nullptr) {
+    return "if(window.__dlUpdate)window.__dlUpdate(" + build_downloads_rows_json(downloads, live) + ");";
 }
 
 // `folder` is where files are saved (shown in the note); empty says "your Downloads folder".
 inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>& downloads,
-                                              const UserConfig& cfg, const std::string& folder = "") {
+                                              const UserConfig& cfg, const std::string& folder = "",
+                                              const DownloadLiveMap* live = nullptr) {
     const auto pal = cfg.palette();
     const std::string where = folder.empty() ? std::string("your Downloads folder") : folder;
     std::ostringstream out;
@@ -364,18 +456,23 @@ var DL_ROWS=[];
 function dlEl(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e;}
 function dlSize(b){var kb=b/1024;return kb>=1024?(kb/1024).toFixed(1)+' MB':kb.toFixed(1)+' KB';}
 function dlBtn(label,act,id,cls){var b=dlEl('button','btn '+cls,label);b.type='button';b.dataset.act=act;b.dataset.id=id;return b;}
-function dlBadgeText(d){return d.status==='failed'?'Failed':d.status==='canceled'?'Canceled':d.status+' \u00b7 '+dlSize(d.bytes);}
+function dlHuman(b){var u=['B','KB','MB','GB','TB'],i=0;while(b>=1024&&i<4){b/=1024;i++;}var v=b.toFixed(i===0||b>=10?0:1);if(/\.0$/.test(v))v=v.slice(0,-2);return v+' '+u[i];}
+function dlLeft(s){if(s<59.5)return Math.max(1,Math.round(s))+' s';if(s<3570)return Math.round(s/60)+' min';return Math.round(s/3600)+' h';}
+function dlProgress(d){var tot=d.total||0,sp=d.speed||0;if(!tot&&!sp)return '';var t=dlHuman(d.bytes),kt=tot>0&&tot>=d.bytes;if(kt)t+=' of '+dlHuman(tot);if(sp>0){t+=', '+dlHuman(sp)+'/s';if(kt&&tot>d.bytes)t+=', about '+dlLeft((tot-d.bytes)/sp)+' left';}return t;}
+function dlBadgeText(d){if(d.status==='failed')return 'Failed';if(d.status==='canceled')return 'Canceled';var p=d.status==='downloading'?dlProgress(d):'';return d.status+' \u00b7 '+(p||dlSize(d.bytes));}
 function dlBuild(d){
  var id=String(d.id),row=dlEl('div','row');row.setAttribute('data-dl','');row.dataset.id=id;row.dataset.status=d.status;row.dataset.reason=d.reason||'';row.dataset.js='1';
  var main=dlEl('div');main.appendChild(dlEl('strong','',d.name||'download'));main.appendChild(document.createTextNode(' '));
  var bd=dlEl('span','badge dl-badge'+(d.status==='completed'?' badge-ok':''),dlBadgeText(d));main.appendChild(bd);
  if(d.status==='failed'&&d.reason){main.appendChild(document.createTextNode(' '));main.appendChild(dlEl('span','muted dl-reason',d.reason));}
+ if(d.status==='completed'&&d.runnable)main.appendChild(dlEl('div','muted dl-warn','This file can run programs on your computer. Open only if you trust the site.'));
  var u=dlEl('div','muted',d.url);u.style.cssText='word-break:break-all;margin-top:4px;';main.appendChild(u);
  var p=dlEl('div','muted','Path: ');p.style.cssText='word-break:break-all;';p.appendChild(dlEl('code','',d.path));main.appendChild(p);
  var bar=dlEl('div','pbar'),fill=dlEl('div','pfill');fill.style.width=d.pct+'%';bar.appendChild(fill);main.appendChild(bar);
  var act=dlEl('div','actions');
  if(d.status==='downloading')act.appendChild(dlBtn('Cancel','cancel',id,'btn-del'));
- if(d.status==='completed'){act.appendChild(dlBtn('Open','open',id,'btn-sm'));act.appendChild(dlBtn('Show in folder','show',id,'btn-sm'));}
+ if(d.status==='completed'){if(d.runnable){act.appendChild(dlBtn('Open','open-check',id,'btn-sm'));var oa=dlBtn('Open anyway','open',id,'btn-sm btn-del');oa.style.display='none';act.appendChild(oa);}else act.appendChild(dlBtn('Open','open',id,'btn-sm'));act.appendChild(dlBtn('Show in folder','show',id,'btn-sm'));}
+ if(d.status==='failed')act.appendChild(dlBtn('Retry','retry',id,'btn-sm btn-primary'));
  if(d.status!=='downloading')act.appendChild(dlBtn('Copy link','link',id,'btn-sm'));
  if(d.path){var cp=dlBtn('Copy path','path',id,'btn-sm');cp.dataset.path=d.path;act.appendChild(cp);}
  row.appendChild(main);row.appendChild(act);return row;}
@@ -399,7 +496,9 @@ function dlRender(){
 window.__dlUpdate=function(rows){DL_ROWS=Array.isArray(rows)?rows:[];dlRender();};
 document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-act]');if(!b)return;var id=b.dataset.id,a=b.dataset.act;
  if(a==='cancel')post('dl_cancel:'+id);
+ else if(a==='open-check'){b.style.display='none';var oa=b.parentNode.querySelector('[data-act=open]');if(oa)oa.style.display='';}
  else if(a==='open')post('download-open:'+id);
+ else if(a==='retry')post('download-retry:'+id);
  else if(a==='show')post('download-show:'+id);
  else if(a==='link'){post('download-copy-link:'+id);var o=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=o;},1200);}
  else if(a==='path')copyPath(b.dataset.path,b);});
@@ -415,7 +514,10 @@ document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.targe
         << "<div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"dl-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search downloads\" aria-label=\"Search downloads\" oninput=\"dlFilter()\"></div>"
         << "<div id=\"dl-list\">";
-    for (auto it = downloads.rbegin(); it != downloads.rend(); ++it) out << build_download_row_html(*it);
+    for (auto it = downloads.rbegin(); it != downloads.rend(); ++it) {
+        const auto lv = live ? live->find(it->id) : DownloadLiveMap::const_iterator();
+        out << build_download_row_html(*it, live && lv != live->end() ? &lv->second : nullptr);
+    }
     out << "</div>"
         << "<div class=\"empty\" id=\"dl-empty\"" << (downloads.empty() ? "" : " hidden") << ">" << art::img("empty/downloads", pal.is_light, 220, 132)
         << "<p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download appear here (Ctrl+J).</p></div>"
@@ -512,6 +614,7 @@ function filterHist(){
  document.getElementById('hist-empty').hidden=total>0;
  var nm=document.getElementById('hist-nomatch');nm.hidden=!(total>0&&n===0);
  if(!nm.hidden)document.getElementById('hist-nomatch-t').textContent='No matches for \u201c'+q+'\u201d';}
+function histSite(a){var i=document.getElementById('hist-q');i.value=a.dataset.host;filterHist();i.focus();window.scrollTo(0,0);}
 function clearHistSearch(){var i=document.getElementById('hist-q');i.value='';filterHist();i.focus();}
 function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post('history-remove:'+JSON.stringify({url:row.dataset.url}));row.parentNode.removeChild(row);filterHist();}
 )HJS"
@@ -521,6 +624,8 @@ function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post(
         << "<div class=\"muted\">Isolated and Tor tabs are never recorded. The cache is deleted when you close the browser.</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"post('history-export:csv')\">Export as CSV</button>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"post('history-export:html')\">Export as HTML</button>"
         << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('history_clear:')\">Clear history</button></div></header>"
         << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"hist-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search history\" aria-label=\"Search history\" oninput=\"filterHist()\">"
@@ -538,8 +643,13 @@ function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post(
         const std::string safe_u = normalize_browser_input(it->url, cfg);
         out << "<div class=\"row\" data-hist data-url=\"" << extra_html_escape(it->url) << "\">"
             << "<a href=\"" << extra_html_escape(safe_u) << "\" style=\"color:inherit;text-decoration:none;word-break:break-all;flex:1;\">"
-            << extra_html_escape(it->url) << "</a>"
-            << "<a class=\"btn btn-sm\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
+            << extra_html_escape(it->url) << "</a>";
+        // "More from this site": the host fills the search box and filters the list.
+        const std::string host = site_modes::host_of_url(it->url);
+        if (!host.empty())
+            out << "<a class=\"muted\" href=\"#\" data-host=\"" << extra_html_escape(host) << "\" title=\"More from this site\" "
+                << "onclick=\"histSite(this);return false\">" << extra_html_escape(host) << "</a>";
+        out << "<a class=\"btn btn-sm\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
             << "<button type=\"button\" class=\"btn btn-sm btn-ghost\" aria-label=\"Remove from history\" title=\"Remove from history\" "
             << "onclick=\"histRemove(this)\">&times;</button>"
             << "</div>";
@@ -733,7 +843,8 @@ function filterReading(){const q=document.getElementById('reading-search').value
     }
     out << "</section>";
     if (order.empty())
-        out << "<div class=\"empty\">" << art::img("empty/reading", pal.is_light, 220, 132) << "<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p></div>";
+        out << "<div class=\"empty\">" << art::img("empty/reading", pal.is_light, 220, 132) << "<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p>"
+            << "<p class=\"muted\" id=\"reading-empty-hint\">Use the reading list button or the command palette (Ctrl+K) to add the current page.</p></div>";
     else
         out << "<div class=\"empty\" id=\"reading-nomatch\" hidden>" << art::img("empty/search", pal.is_light, 220, 132) << "<p class=\"empty-title\">No matches</p><p class=\"muted\">No saved page matches your search. Try a different title or address.</p></div>";
     out << "<footer>" << "<span>Prowseir &middot; Reading list</span><span>by roman a. s. arco</span></footer></main>" << slash_focus_script("reading-search") << "</body></html>";
@@ -784,7 +895,8 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     if (!load_error.empty()) {
         out << "<p class=\"muted\">Could not read the passkey store: " << extra_html_escape(load_error) << "</p>";
     } else if (entries.empty()) {
-        out << "<div class=\"empty\">" << art::img("privacy/identity", pal.is_light, 220, 132) << "<p class=\"empty-title\">No passkeys yet</p><p class=\"muted\">When a site offers &ldquo;Sign in with a passkey&rdquo;, Prowseir Passkeys creates one here " << empty_hint << ".</p></div>";
+        out << "<div class=\"empty\">" << art::img("privacy/identity", pal.is_light, 220, 132) << "<p class=\"empty-title\">No passkeys yet</p><p class=\"muted\">Sites that support passkeys will offer to create one when you sign in. "
+            << "Prowseir Passkeys then creates it here " << empty_hint << ".</p></div>";
     } else {
         for (const auto& e : entries) {
             char when[32] = "unknown";
@@ -816,8 +928,28 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
 // ==================== PASSWORDS PAGE ====================
 // horeyeus://passwords — password vault (all actions go through the privileged bridge). Stored
 // passwords are never written into the page; they only leave the vault through "Fill password".
+// Which saved passwords are worth a look. Entry ids only: a password is never put into the page for this.
+struct PasswordHealth {
+    std::vector<std::string> reused;  // ids of entries whose password is used more than once
+    std::vector<std::string> weak;    // ids of entries with a weak password
+};
+
+// health (optional): adds "Reused" / "Weak" badges and a "Needs attention (N)" filter. addresses_json (optional): the saved
+// address profile as a JSON object {"name","email","phone","street","city","postcode","country"}; it is handed to the page as one
+// string literal and filled into the fields with .value, so nothing in it can act as markup or script.
 inline std::string build_passwords_page_html(bool exists, bool unlocked, const std::vector<VaultEntry>& entries,
-                                             const UserConfig& cfg, const std::string& load_error = "") {
+                                             const UserConfig& cfg, const std::string& load_error = "",
+                                             const PasswordHealth* health = nullptr, const std::string& addresses_json = "") {
+    const auto in_list = [](const std::vector<std::string>& v, const std::string& id) { return std::find(v.begin(), v.end(), id) != v.end(); };
+    size_t attention = 0;
+    if (health)
+        for (const auto& e : entries) if (in_list(health->reused, e.id) || in_list(health->weak, e.id)) ++attention;
+    // Generator controls shared by the add and the edit form (the password field is the form's "pass").
+    const std::string gen_controls =
+        "<span class=\"pwgen\"><button type=\"button\" class=\"btn btn-sm\" onclick=\"pwGen(this)\">Generate</button>"
+        "<label class=\"muted\">Length <input type=\"number\" name=\"pwlen\" min=\"8\" max=\"64\" value=\"20\" aria-label=\"Password length\"></label>"
+        "<label class=\"muted\"><input type=\"checkbox\" name=\"pwsym\" checked> Symbols</label>"
+        "<span class=\"muted pw-strength\" aria-live=\"polite\"></span></span>";
     const bool off = !cfg.password_manager_enabled;
     const auto pal = cfg.palette();
     std::ostringstream out;
@@ -828,6 +960,9 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "form.vf{display:flex;gap:8px;flex-wrap:wrap;align-items:center;width:100%;}"
         << "form.vf input{flex:1;min-width:180px;width:auto!important;}form.vf[hidden]{display:none;}"
         << ".art-split h2{font-size:16px;margin:0 0 12px}.art-split p{margin:0 0 12px}"
+        << ".pwgen{display:flex;gap:8px;align-items:center;flex-wrap:wrap;width:100%}.pwgen label{display:flex;gap:6px;align-items:center}"
+        << ".pwgen input[type=number]{flex:none;min-width:0;width:72px!important}.pwgen input[type=checkbox]{flex:none;min-width:0;width:auto!important}"
+        << ".addr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:12px}"
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
@@ -841,10 +976,26 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "function vEdit(b){const f=b.closest('.row').querySelector('form');f.hidden=!f.hidden;if(!f.hidden)f.user.focus();}"
         << "function vDelete(b){if(confirm('Delete the password for '+b.dataset.site+'?'))post('vault_delete:'+b.dataset.id);}"
         << "function pwFilter(){var q=(document.getElementById('pw-q').value||'').toLowerCase().trim(),rows=document.querySelectorAll('[data-pw]'),n=0;"
-        << "rows.forEach(function(r){var ok=!q||r.firstElementChild.textContent.toLowerCase().indexOf(q)>=0;r.style.display=ok?'':'none';if(ok)n++;});"
+        << "var at=document.getElementById('pw-attn'),only=!!(at&&at.checked);"
+        << "rows.forEach(function(r){var ok=(!q||r.firstElementChild.textContent.toLowerCase().indexOf(q)>=0)&&(!only||r.hasAttribute('data-attn'));r.style.display=ok?'':'none';if(ok)n++;});"
         << "var nm=document.getElementById('pw-nomatch');nm.hidden=!(rows.length&&n===0);"
-        << "if(!nm.hidden)document.getElementById('pw-nomatch-t').textContent='No matches for \u201c'+q+'\u201d';}"
+        << "if(!nm.hidden)document.getElementById('pw-nomatch-t').textContent=q?'No matches for \u201c'+q+'\u201d':'Nothing needs attention';}"
         << "function pwClearSearch(){var i=document.getElementById('pw-q');i.value='';pwFilter();i.focus();}"
+        // Password generator: the browser makes the password (password-generate:{"length":N,"symbols":bool}) and calls
+        // window.__pwGenerated(pw) with it; it is put into the password field of the form whose Generate was pressed.
+        << "var PW_FORM=null;"
+        << "function pwStrength(f){var el=f.querySelector('.pw-strength'),v=f.pass.value;if(!el)return;if(!v){el.textContent='';return;}"
+        << "var c=(/[a-z]/.test(v)?1:0)+(/[A-Z]/.test(v)?1:0)+(/[0-9]/.test(v)?1:0)+(/[^A-Za-z0-9]/.test(v)?1:0),L=[...v].length;"
+        << "var t=(L<8||c<2)?'Weak':(L<12||c<3)?'Fair':L<16?'Strong':'Very strong';el.textContent='Strength: '+t;}"
+        << "function pwGen(b){var f=b.closest('form'),n=parseInt(f.pwlen.value,10);if(!(n>=8))n=8;if(n>64)n=64;f.pwlen.value=n;PW_FORM=f;"
+        << "post('password-generate:'+JSON.stringify({length:n,symbols:!!f.pwsym.checked}));}"
+        << "window.__pwGenerated=function(pw){var f=PW_FORM;if(!f||typeof pw!=='string')return;f.pass.value=pw;f.pass.type='text';pwStrength(f);};"
+        << "document.addEventListener('input',function(e){var t=e.target;if(t&&t.name==='pass'&&t.form)pwStrength(t.form);});"
+        // Addresses (one profile): fill from the saved JSON, save as JSON, delete.
+        << "var ADDR_FIELDS=['name','email','phone','street','city','postcode','country'];"
+        << "function addrFill(json){try{var o=JSON.parse(json||'{}')||{};ADDR_FIELDS.forEach(function(k){var i=document.getElementById('addr-'+k);if(i&&typeof o[k]==='string')i.value=o[k];});}catch(_){}}"
+        << "function addrSave(){var o={};ADDR_FIELDS.forEach(function(k){var i=document.getElementById('addr-'+k);o[k]=i?i.value.trim():'';});post('autofill-save:'+JSON.stringify(o));}"
+        << "function addrDelete(){ADDR_FIELDS.forEach(function(k){var i=document.getElementById('addr-'+k);if(i)i.value='';});post('autofill-delete');}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/private", pal.is_light, 112, 91)
         << "<div><h1>Prowseir Passwords</h1>"
@@ -877,17 +1028,27 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
             << "<input type=\"text\" name=\"host\" placeholder=\"Site, e.g. example.com\" autocomplete=\"off\" required autofocus>"
             << "<input type=\"text\" name=\"user\" placeholder=\"Username\" autocomplete=\"off\">"
             << "<input type=\"password\" name=\"pass\" placeholder=\"Password\" autocomplete=\"off\" required>"
+            << gen_controls
             << "<button type=\"submit\" class=\"btn btn-primary\">Add</button></form></section>"
             << "<section class=\"card\"><h2>Saved passwords (" << entries.size() << ")</h2>";
         if (!entries.empty() && load_error.empty())
             out << "<div style=\"margin-bottom:12px;\"><input id=\"pw-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search saved passwords\" "
-                << "aria-label=\"Search saved passwords\" oninput=\"pwFilter()\"></div>";
+                << "aria-label=\"Search saved passwords\" oninput=\"pwFilter()\">";
+        if (health && !entries.empty() && load_error.empty())
+            out << "<label class=\"muted\" style=\"display:flex;gap:6px;align-items:center;margin-top:8px\"><input type=\"checkbox\" id=\"pw-attn\" onchange=\"pwFilter()\"> "
+                << "<span>Needs attention (" << attention << ")</span></label>";
+        if (!entries.empty() && load_error.empty()) out << "</div>";
         if (!load_error.empty()) out << "<p class=\"muted\">" << extra_html_escape(load_error) << "</p>";
-        else if (entries.empty()) out << "<div class=\"empty\">" << art::img("empty/passwords", pal.is_light, 220, 132) << "<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Add a site above and it is kept here, encrypted.</p></div>";
+        else if (entries.empty()) out << "<div class=\"empty\">" << art::img("empty/passwords", pal.is_light, 220, 132) << "<p class=\"empty-title\">No saved passwords yet</p><p class=\"muted\">Add a site above and it is kept here, encrypted.</p>"
+                                       << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://import/#csv-import\">Import from a CSV file</a>"
+                                       << "<a class=\"btn\" href=\"horeyeus://import/\">Import from another browser</a></div></div>";
         for (const auto& e : entries) {
             const std::string id = extra_html_escape(e.id), host = extra_html_escape(e.host), user = extra_html_escape(e.username);
-            out << "<div class=\"row\" data-pw><div><strong>" << host << "</strong> "
-                << "<span class=\"badge\">" << (user.empty() ? std::string("no username") : user) << "</span></div>"
+            const bool is_reused = health && in_list(health->reused, e.id), is_weak = health && in_list(health->weak, e.id);
+            out << "<div class=\"row\" data-pw" << (is_reused || is_weak ? " data-attn" : "") << "><div><strong>" << host << "</strong> "
+                << "<span class=\"badge\">" << (user.empty() ? std::string("no username") : user) << "</span>"
+                << (is_reused ? " <span class=\"badge\" data-health=\"reused\">Reused</span>" : "")
+                << (is_weak ? " <span class=\"badge\" data-health=\"weak\">Weak</span>" : "") << "</div>"
                 << "<div class=\"actions\"><button type=\"button\" class=\"btn\" onclick=\"vEdit(this)\">Edit</button>"
                 << "<button type=\"button\" class=\"btn btn-del\" data-id=\"" << id << "\" data-site=\"" << host
                 << "\" onclick=\"vDelete(this)\">Delete</button></div>"
@@ -895,12 +1056,23 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
                 << "<input type=\"text\" name=\"host\" value=\"" << host << "\" autocomplete=\"off\" required>"
                 << "<input type=\"text\" name=\"user\" value=\"" << user << "\" autocomplete=\"off\">"
                 << "<input type=\"password\" name=\"pass\" placeholder=\"New password (empty keeps it)\" autocomplete=\"off\">"
+                << gen_controls
                 << "<button type=\"submit\" class=\"btn\">Save</button></form></div>";
         }
         if (!entries.empty() && load_error.empty())
             out << "<div class=\"empty\" id=\"pw-nomatch\" hidden><p class=\"empty-title\" id=\"pw-nomatch-t\"></p>"
                 << "<p class=\"muted\"><a href=\"#\" onclick=\"pwClearSearch();return false\">Clear search</a></p></div>";
         out << "</section>";
+        // One address profile for filling forms: stored by the browser, shown here as plain fields.
+        static const struct { const char* key; const char* label; } kAddr[] = {{"name", "Full name"}, {"email", "Email"}, {"phone", "Phone"},
+            {"street", "Street"}, {"city", "City"}, {"postcode", "Postcode"}, {"country", "Country"}};
+        out << "<section class=\"card\" id=\"addresses\"><h2>Addresses</h2>"
+            << "<p class=\"muted\">One address profile that can be used to fill forms. It stays on this computer.</p><div class=\"addr-grid\">";
+        for (const auto& f : kAddr)
+            out << "<label class=\"muted\">" << f.label << "<input id=\"addr-" << f.key << "\" type=\"text\" autocomplete=\"off\" aria-label=\"" << f.label << "\"></label>";
+        out << "</div><div class=\"actions\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"addrSave()\">Save</button>"
+            << "<button type=\"button\" class=\"btn btn-del\" onclick=\"addrDelete()\">Delete</button></div>"
+            << "<script>addrFill(" << extra_json_string(addresses_json) << ");</script></section>";
     }
     out << "<section class=\"card\"><h2>About</h2><p class=\"muted\">"
         << "Nothing is filled or saved automatically. On an https page use the menu: Page &rarr; Fill password on this page "
@@ -945,7 +1117,9 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
             << "if(!t.trim()){alert('Paste a passwords CSV, or choose a file.');return;}post('import_csv:'+E(t));}"
             << "function loadCsvFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;"
             << "const r=new FileReader();r.onload=()=>{document.getElementById('csv-box').value=String(r.result||'');};r.readAsText(f);}";
-    out << "</script></head><body><main class=\"wrap\">"
+    // The browser calls this with the result text of an HTML bookmarks import, e.g. "Imported 12 bookmarks into folder Imported".
+    out << "window.__importDone=function(t){var e=document.getElementById('import-done');if(!e)return;e.textContent=String(t==null?'':t);e.hidden=!e.textContent;};"
+        << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/private", pal.is_light, 112, 91)
         << "<div><h1>Import your data</h1>"
         << "<div class=\"muted\">Bring bookmarks, history and saved passwords over from another browser</div></div></div>"
@@ -955,6 +1129,10 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
     if (!status.empty())
         out << "<section class=\"card\"><p>" << extra_html_escape(status) << "</p></section>";
 
+    out << "<section class=\"card\" id=\"bookmarks-html\"><h2>Bookmarks from an HTML file</h2>"
+        << "<p class=\"muted\">Every browser can export its bookmarks as an HTML file. Choose that file to add them to Prowseir.</p>"
+        << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('import-bookmarks-html')\">Import bookmarks from an HTML file&hellip;</button></div>"
+        << "<p id=\"import-done\" role=\"status\" aria-live=\"polite\" hidden></p></section>";
     out << "<section class=\"card\"><h2>Browsers found on this computer</h2>";
     if (profiles.empty()) {
         out << "<div class=\"empty\">" << art::img("empty/history", pal.is_light, 220, 132)
@@ -985,7 +1163,7 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
     out << "</section>";
 
     if (vault_available) {
-        out << "<section class=\"card\"><h2>Import passwords from a CSV</h2>"
+        out << "<section class=\"card\" id=\"csv-import\"><h2>Import passwords from a CSV</h2>"
             << "<p class=\"muted\">Works for any browser. In the other browser, export its saved passwords to a CSV "
             << "file, then paste it here or load the file. ";
         if (!vault_unlocked)

@@ -117,6 +117,15 @@ static int run_pkg3_tests() {
         CHECK(has(page, "data-url=\"https://a.example/?q=&quot;1&quot;\""), "row url is escaped");
     }
 
+    // ---- B26 more from this site ----
+    {
+        const std::string page = hy::build_history_page_dated_html({{"https://www.example.org/a?b=1", 50}, {"horeyeus://home/", 40}}, cfg, 100, 0);
+        CHECK(has(page, "data-host=\"") && has(page, "onclick=\"histSite(this);return false\"") && has(page, "title=\"More from this site\""), "history row has the site filter link");
+        CHECK(has(page, "function histSite(a){var i=document.getElementById('hist-q');i.value=a.dataset.host;filterHist();"), "the link fills the search box and applies the filter");
+        const std::string host = hy::site_modes::host_of_url("https://www.example.org/a?b=1");
+        CHECK(!host.empty() && has(page, "data-host=\"" + host + "\""), "the link carries the row's host");
+    }
+
     // ---- B28 downloads row actions per state ----
     {
         hy::DownloadItemInfo done{7, "a.zip", "https://e.org/a.zip", "/d/a.zip", "completed", 1.0, 2048};
@@ -142,6 +151,66 @@ static int run_pkg3_tests() {
         CHECK(page.find("id=\"dl-list\"") < page.find("data-id=\"9\"") && page.find("data-id=\"9\"") < page.find("data-id=\"8\"") && page.find("data-id=\"8\"") < page.find("data-id=\"7\""),
               "newest download is on top");
         CHECK(has(page, "Downloads (<span id=\"dl-count\">3</span>)"), "download count");
+    }
+
+    // ---- B45 live download details ----
+    {
+        CHECK(hy::download_progress_text(4404019, 18874368, 1205000) == "4.2 MB of 18 MB, 1.1 MB/s, about 12 s left", "progress text: " + hy::download_progress_text(4404019, 18874368, 1205000));
+        CHECK(hy::download_progress_text(4404019, 18874368, 0) == "4.2 MB of 18 MB", "no speed: size of total only");
+        CHECK(hy::download_progress_text(4404019, 0, 1205000) == "4.2 MB, 1.1 MB/s", "no total: size and speed, no time left");
+        CHECK(hy::download_progress_text(4404019, 0, 0).empty(), "nothing known: empty (the plain size is shown)");
+        CHECK(hy::download_progress_text(1000, 10000000, 100).find("about 28 h left") != std::string::npos, "hours: " + hy::download_progress_text(1000, 10000000, 100));
+        CHECK(hy::download_time_text(0.2) == "1 s" && hy::download_time_text(90) == "2 min" && hy::download_time_text(7200) == "2 h", "time left rounding");
+        CHECK(hy::download_human_bytes(512) == "512 B" && hy::download_human_bytes(1536) == "1.5 KB" && hy::download_human_bytes(10240) == "10 KB" && hy::download_human_bytes(2048) == "2 KB",
+              "human bytes");
+        hy::DownloadItemInfo d{5, "big.iso", "https://e.org/big.iso", "/d/big.iso", "downloading", 0.23, 4404019};
+        hy::DownloadLiveMap live;
+        live[5] = {18874368, 1205000};
+        const std::string row = hy::build_download_row_html(d, &live[5]);
+        CHECK(has(row, "downloading &middot; 4.2 MB of 18 MB, 1.1 MB/s, about 12 s left"), "row shows the live details");
+        CHECK(has(hy::build_download_row_html(d), "downloading &middot; 4.2 MB<"), "without live data the row shows the plain size");
+        CHECK(has(hy::build_download_row_html(d), hy::download_size_label(d.bytes)), "plain size is what was shown before");
+        const std::string json = hy::build_downloads_rows_json({d}, &live);
+        CHECK(has(json, "\"total\":18874368,\"speed\":1205000"), "row json carries total and speed");
+        CHECK(!has(hy::build_downloads_rows_json({d}), "\"total\"") && !has(hy::build_downloads_rows_json({d}), "\"speed\""), "row json omits them when unknown");
+        const std::string page = hy::build_downloads_page_html({d}, cfg, "", &live);
+        CHECK(has(page, "of 18 MB, 1.1 MB/s, about 12 s left") && has(page, "function dlProgress(d)") && has(page, "function dlLeft(s)") && has(page, "function dlHuman(b)"),
+              "page shows the details and its script has the same helpers");
+        CHECK(has(hy::build_downloads_update_js({d}, &live), "\"speed\":1205000"), "update script passes live data");
+    }
+
+    // ---- B77 runnable downloads ----
+    {
+        for (const char* n : {"a.sh", "A.RUN", "x.AppImage", "app.desktop", "p.deb", "p.rpm", "setup.EXE", "firmware.bin", "t.jar", "s.py", "archive.tar.sh"})
+            CHECK(hy::is_runnable_download(n), std::string(n) + " is runnable");
+        for (const char* n : {"a.txt", "script.sh.txt", "sh", "noext", "a.", "photo.png", "a.zip", "", ".sh.bak", "binary", "my.shx"})
+            CHECK(!hy::is_runnable_download(n), std::string("'") + n + "' is not runnable");
+        CHECK(hy::is_runnable_download(".sh"), "a dotfile named .sh has the extension sh");
+        hy::DownloadItemInfo run{1, "setup.sh", "https://e.org/setup.sh", "/d/setup.sh", "completed", 1.0, 10};
+        const std::string r = hy::build_download_row_html(run);
+        CHECK(has(r, "This file can run programs on your computer. Open only if you trust the site."), "runnable row has the warning");
+        CHECK(has(r, "data-act=\"open-check\" data-id=\"1\">Open</button>") && has(r, ">Open anyway</button>") && has(r, "data-act=\"open\" data-id=\"1\" style=\"display:none\""),
+              "Open only reveals Open anyway, which posts the open");
+        CHECK(!has(hy::build_download_row_html({2, "pic.png", "https://e.org/p", "/d/pic.png", "completed", 1.0, 10}), "can run programs") &&
+                  !has(hy::build_download_row_html({2, "pic.png", "https://e.org/p", "/d/pic.png", "completed", 1.0, 10}), "Open anyway"),
+              "safe file has no warning and opens at once");
+        CHECK(!has(hy::build_download_row_html({3, "setup.sh", "https://e.org/p", "/d/setup.sh", "downloading", 0.5, 10}), "can run programs"), "no warning while it is still downloading");
+        const std::string page = hy::build_downloads_page_html({run}, cfg);
+        CHECK(has(page, "a==='open-check'") && has(page, "oa.style.display=''") && !has(page, "confirm("), "the page script reveals the button without a dialog");
+        CHECK(has(hy::build_downloads_rows_json({run}), "\"runnable\":true") && has(hy::build_downloads_rows_json({{4, "a.zip", "u", "/d/a.zip", "completed", 1.0, 1}}), "\"runnable\":false"),
+              "row json says whether a file is runnable");
+        CHECK(has(page, "d.status==='completed'&&d.runnable"), "live rows show the warning too");
+    }
+
+    // ---- A73 retry failed downloads ----
+    {
+        const std::string r = hy::build_download_row_html({6, "c.bin", "https://e.org/c", "/d/c.bin", "failed: network down", 0.2, 10});
+        CHECK(has(r, "data-act=\"retry\" data-id=\"6\">Retry</button>"), "failed row has Retry");
+        CHECK(!has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "completed", 1.0, 10}), "Retry") &&
+                  !has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "downloading", 0.1, 10}), "Retry"),
+              "only failed rows have Retry");
+        const std::string page = hy::build_downloads_page_html({}, cfg);
+        CHECK(has(page, "post('download-retry:'+id)") && has(page, "dlBtn('Retry','retry',id,'btn-sm btn-primary')"), "Retry posts download-retry with the id");
     }
 
     // ---- FIX-4 the downloads page updates itself ----
@@ -191,6 +260,138 @@ static int run_pkg3_tests() {
         }
         const std::string missing = hy::build_load_error_page_html(cfg, "https://a.example/m", "no such prowseir page");
         CHECK(has(missing, "There is no such page") && !has(missing, "Try again") && has(missing, "data-cause=\"missing-page\""), "missing Prowseir page keeps no retry");
+    }
+
+    // ---- A71 history export ----
+    {
+        const std::string page = hy::build_history_page_html({"https://a.example/"}, cfg);
+        CHECK(has(page, "onclick=\"post('history-export:csv')\">Export as CSV</button>") && has(page, "onclick=\"post('history-export:html')\">Export as HTML</button>"),
+              "history page has both export buttons");
+        CHECK(hy::page_messages::find("history-export:") != nullptr, "history-export is whitelisted");
+    }
+
+    // ---- B86 search from the error page ----
+    {
+        const std::string nf = "Error resolving 'x': Name or service not known";
+        const std::string page = hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "exmple <b>\"com\"", "Duck & Co", "https://s.example/?q=exmple%20com&x=1");
+        CHECK(has(page, "<a id=\"err-search\" href=\"https://s.example/?q=exmple%20com&amp;x=1\">Search for exmple &lt;b&gt;&quot;com&quot; with Duck &amp; Co</a>"),
+              "search link names the text and engine, escaped");
+        CHECK(has(page, "with Duck &amp; Co</a>") && !has(page, "<b>") && !has(page, "Duck & Co"), "engine name escaped");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf), "err-search"), "no link without typed text");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "E", ""), "err-search") &&
+                  !has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "E", "javascript:alert(1)"), "err-search"),
+              "no link without an http(s) search address");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://a.example/", "Connection refused", "x", "E", "https://s.example/?q=x"), "err-search"),
+              "the link is only for the address-not-found cause");
+        CHECK(has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "", "https://s.example/?q=x"), ">Search for x</a>"), "without an engine name it says just Search for");
+    }
+
+    // ---- B95 auto-retry when back online ----
+    {
+        const std::string off = hy::build_load_error_page_html(cfg, "https://a.example/p?q=</script>", "Network is unreachable");
+        CHECK(has(off, "Waiting for the connection\xE2\x80\xA6") && has(off, "addEventListener('online'") && has(off, "{once:true}"), "offline page waits and reloads once");
+        CHECK(has(off, "location.href=\"https://a.example/p?q=\\u003c/script\\u003e\""), "the address in the script is escaped: " + off.substr(off.find("addEventListener")));
+        for (const char* r : {"Error resolving 'x': Name or service not known", "Connection refused", "TLS error: certificate", "Operation timed out", "weird"})
+            CHECK(!has(hy::build_load_error_page_html(cfg, "https://a.example/", r), "addEventListener('online'") &&
+                      !has(hy::build_load_error_page_html(cfg, "https://a.example/", r), "Waiting for the connection"),
+                  std::string("no auto-retry for ") + r);
+        CHECK(!has(hy::build_load_error_page_html(cfg, "javascript:alert(1)", "Network is unreachable"), "addEventListener('online'"), "never for an address that gets no retry");
+    }
+
+    // ---- B55 / B65 / B96 empty states ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        const std::string pw0 = hy::build_passwords_page_html(true, true, {}, on, "");
+        CHECK(has(pw0, "No saved passwords yet") && has(pw0, ">Import from a CSV file</a>") && has(pw0, ">Import from another browser</a>") && has(pw0, "href=\"horeyeus://import/#csv-import\"") &&
+                  has(pw0, "href=\"horeyeus://import/\""),
+              "empty passwords page text and import buttons");
+        const std::string pw1 = hy::build_passwords_page_html(true, true, {hy::VaultEntry{}}, on, "");
+        CHECK(!has(pw1, "No saved passwords yet") && !has(pw1, "Import from a CSV file"), "no empty text when passwords exist");
+        CHECK(has(hy::build_import_page_html({}, on, true, true), "id=\"csv-import\""), "the import page has the CSV section the button points at");
+        const std::string pk0 = hy::build_passkeys_page_html({}, cfg, "");
+        CHECK(has(pk0, "No passkeys yet") && has(pk0, "Sites that support passkeys will offer to create one when you sign in."), "empty passkeys text");
+        const std::string pk1 = hy::build_passkeys_page_html({hy::passkeys::PasskeyEntry{}}, cfg, "");
+        CHECK(!has(pk1, "No passkeys yet") && !has(pk1, "Sites that support passkeys will offer"), "no empty text when passkeys exist");
+        hy::ReadingList rl;
+        const auto rl_dir = hy::platform::temp_root_dir() / "horeyeus_test_pkg3_reading";
+        std::error_code rl_ec;
+        std::filesystem::remove_all(rl_dir, rl_ec);
+        rl.init(rl_dir.string());
+        const std::string rd0 = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(has(rd0, "Use the reading list button or the command palette (Ctrl+K) to add the current page."), "empty reading list text");
+        rl.add("https://pkg3.example/", "A", 10);
+        const std::string rd1 = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(!has(rd1, "command palette (Ctrl+K)") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
+    }
+
+    // ---- A38 password health ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        hy::VaultEntry a, b, c;
+        a.id = "id-a"; a.host = "a.example"; b.id = "id-b"; b.host = "b.example"; c.id = "id-c"; c.host = "c.example";
+        a.username = "ann"; b.username = "bob"; c.username = "cy"; a.password = "TOPSECRET"; b.password = "TOPSECRET";
+        hy::PasswordHealth health;
+        health.reused = {"id-a", "id-b"};
+        health.weak = {"id-b"};
+        const std::string page = hy::build_passwords_page_html(true, true, {a, b, c}, on, "", &health);
+        CHECK(has(page, "<span>Needs attention (2)</span>") && has(page, "id=\"pw-attn\""), "attention filter counts entries needing a look once");
+        const size_t ra = page.find("<strong>a.example</strong>"), rb = page.find("<strong>b.example</strong>"), rc = page.find("<strong>c.example</strong>");
+        CHECK(ra != std::string::npos && rb > ra && rc > rb, "rows in order");
+        const std::string row_a = page.substr(ra, rb - ra), row_b = page.substr(rb, rc - rb), row_c = page.substr(rc, 400);
+        CHECK(has(row_a, ">Reused</span>") && !has(row_a, ">Weak</span>"), "reused row");
+        CHECK(has(row_b, ">Reused</span>") && has(row_b, ">Weak</span>"), "reused and weak row");
+        CHECK(!has(row_c, ">Reused</span>") && !has(row_c, ">Weak</span>"), "healthy row has no badge");
+        CHECK(has(page.substr(page.rfind("data-pw", ra)), "data-pw data-attn") && !has(page.substr(page.rfind("data-pw", rc), 30), "data-attn"), "rows needing attention are marked");
+        CHECK(has(page, "r.hasAttribute('data-attn')"), "the filter script uses the marker");
+        const std::string plain = hy::build_passwords_page_html(true, true, {a, b, c}, on, "");
+        CHECK(!has(plain, "Needs attention") && !has(plain, ">Reused</span>"), "without health input there are no badges and no filter");
+        CHECK(!has(page, "TOPSECRET"), "no password is rendered");
+    }
+
+    // ---- A39 password generator ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        hy::VaultEntry a;
+        a.id = "id-a"; a.host = "a.example";
+        const std::string page = hy::build_passwords_page_html(true, true, {a}, on, "");
+        size_t n = 0;
+        for (size_t at = page.find(">Generate</button>"); at != std::string::npos; at = page.find(">Generate</button>", at + 1)) ++n;
+        CHECK(n == 2, "Generate in the add form and in the edit form (found " + std::to_string(n) + ")");
+        CHECK(has(page, "name=\"pwlen\" min=\"8\" max=\"64\" value=\"20\"") && has(page, "name=\"pwsym\" checked> Symbols") && has(page, "class=\"muted pw-strength\""),
+              "length, symbols and strength controls");
+        CHECK(has(page, "post('password-generate:'+JSON.stringify({length:n,symbols:!!f.pwsym.checked}))") && has(page, "if(n>64)n=64"), "Generate posts the length (8..64) and the symbols flag");
+        CHECK(has(page, "window.__pwGenerated=function(pw){") && has(page, "f.pass.value=pw"), "the browser fills the field through window.__pwGenerated(pw)");
+        CHECK(has(page, "'Weak'") && has(page, "'Very strong'") && has(page, "Strength: "), "strength label");
+        CHECK(!has(hy::build_passwords_page_html(true, false, {}, on, ""), ">Generate</button>"), "no generator while the vault is locked");
+    }
+
+    // ---- A51 addresses editor ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        const std::string hostile = "{\"name\":\"</script><img src=x onerror=alert(1)>\\\"\",\"city\":\"A&B\"}";
+        const std::string page = hy::build_passwords_page_html(true, true, {}, on, "", nullptr, hostile);
+        CHECK(has(page, "<h2>Addresses</h2>") && has(page, "onclick=\"addrSave()\">Save</button>") && has(page, "onclick=\"addrDelete()\">Delete</button>"), "Addresses section with Save and Delete");
+        for (const char* k : {"name", "email", "phone", "street", "city", "postcode", "country"})
+            CHECK(has(page, std::string("id=\"addr-") + k + "\""), std::string("address field ") + k);
+        CHECK(has(page, "post('autofill-save:'+JSON.stringify(o))") && has(page, "post('autofill-delete')"), "posts autofill-save with json and autofill-delete");
+        CHECK(!has(page, "<img src=x") && !has(page, "</script><img") && has(page, "\\u003c/script\\u003e\\u003cimg src=x onerror=alert(1)\\u003e"), "hostile profile is escaped");
+        CHECK(has(hy::build_passwords_page_html(true, true, {}, on, ""), "addrFill(\"\")"), "no profile: empty literal");
+    }
+
+    // ---- A99 import bookmarks from an HTML file ----
+    {
+        for (bool vault : {false, true}) {
+            const std::string page = hy::build_import_page_html({}, cfg, vault, vault);
+            CHECK(has(page, "onclick=\"post('import-bookmarks-html')\">Import bookmarks from an HTML file&hellip;</button>"), "import page has the HTML bookmarks button");
+            CHECK(has(page, "window.__importDone=function(t){") && has(page, "id=\"import-done\" role=\"status\"") && has(page, "e.textContent=String(t==null?'':t)"),
+                  "the browser reports the result through window.__importDone, shown as text");
+            CHECK(hy::page_messages::posted_by(page).size() > 0 && [&] { for (const auto& n : hy::page_messages::posted_by(page)) if (!hy::page_messages::find(n)) return false; return true; }(),
+                  "every message the import page posts is whitelisted");
+        }
     }
 
     // ---- B46 slash focuses search ----
