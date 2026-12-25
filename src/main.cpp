@@ -18,6 +18,7 @@
 #include <vector>
 #if !defined(_WIN32)
   #include "updater.hpp"
+  #include <signal.h>
   #include <sys/stat.h>
   #include <sys/types.h>
   #include <unistd.h>
