@@ -5,6 +5,9 @@
 #include "../src/content_scripts.hpp"
 #include "../src/navigation.hpp"
 #include "../src/page_messages.hpp"
+#include "../src/web_suggest.hpp"
+#include "../src/port_common.hpp"
+#include "../src/extensions_manager.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
     const auto* a = horeyeus::keybinds::find_action(action);
@@ -88,6 +91,20 @@ static int run_pkg1_tests() {
         CHECK(horeyeus::scroll_restore_js(120).find("120") != std::string::npos, "scroll restore script carries the offset");
         CHECK(!horeyeus::force_dark_css().empty() && !horeyeus::force_dark_guard_js().empty(), "force dark css and guard exist");
         CHECK(!horeyeus::vim_scroll_js().empty() && !horeyeus::reader_extract_js().empty(), "vim scroll and reader scripts exist");
+    }
+
+    // Wiring item 2: recently-used hookups
+    CHECK(horeyeus::should_query_web_suggest("weather in paris", false), "ordinary search may query live suggestions");
+    CHECK(!horeyeus::should_query_web_suggest("weather in paris", true), "private tab never queries live suggestions");
+    CHECK(!horeyeus::should_query_web_suggest("user@example.com", false), "email-like text never leaves the machine");
+    CHECK(horeyeus::should_record_history("https://example.com/", false) && !horeyeus::should_record_history("https://example.com/", true),
+          "history is not recorded for private tabs");
+    CHECK(!horeyeus::should_record_history("horeyeus://home/", false), "internal pages are not recorded in history");
+    CHECK(horeyeus::port::download_failure_reason("g-io-error-quark", 39, "x") == "Network problem", "download failure text for refused connection");
+    CHECK(horeyeus::port::download_failure_reason("g-io-error-quark", 19, "x") == "Cancelled", "download failure text for cancel");
+    {
+        horeyeus::HoreyeusExtension e;
+        CHECK(!horeyeus::validate_pext(e).empty(), "an extension without a name gets a warning");
     }
     return 0;
 }

@@ -46,6 +46,7 @@ typedef void (*GDestroyNotify)(gpointer data);
 struct GInputStream;
 
 void g_free(gpointer mem);
+const gchar* g_quark_to_string(uint32_t quark);
 gpointer g_malloc(gsize n_bytes);
 void g_error_free(GError* error);
 void g_list_free(GList* list);
@@ -752,6 +753,7 @@ const gchar* webkit_uri_request_get_uri(WebKitURIRequest* request);
 WebKitURIResponse* webkit_response_policy_decision_get_response(WebKitResponsePolicyDecision* decision);
 gboolean webkit_response_policy_decision_is_mime_type_supported(WebKitResponsePolicyDecision* decision);
 const gchar* webkit_uri_response_get_suggested_filename(WebKitURIResponse* response);
+guint64 webkit_uri_response_get_content_length(WebKitURIResponse* response);
 void webkit_policy_decision_use(WebKitPolicyDecision* decision);
 void webkit_policy_decision_ignore(WebKitPolicyDecision* decision);
 void webkit_policy_decision_download(WebKitPolicyDecision* decision);

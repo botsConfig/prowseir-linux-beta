@@ -736,6 +736,12 @@ void site_prefs_load(const std::string& root) {
 // throttled to about 4 per second (progress); every state change passes force=true.
 std::function<void(bool)> g_downloads_push;
 
+// Total size and speed of the running downloads (id -> live numbers), for the downloads page. Memory only.
+DownloadLiveMap g_download_live;
+std::map<uint64_t, std::pair<gint64, uint64_t>> g_download_sample;  // id -> time (monotonic us) and bytes of the last sample
+std::set<uint64_t> g_download_private;  // downloads that ran in an isolated or Tor tab's own context (never retried elsewhere)
+void download_live_forget(uint64_t id) { g_download_live.erase(id); g_download_sample.erase(id); }
+
 std::shared_ptr<std::atomic<bool>>& app_alive_flag() {
     static auto* flag = new std::shared_ptr<std::atomic<bool>>(std::make_shared<std::atomic<bool>>(true));
     return *flag;
@@ -2412,7 +2418,7 @@ void BrowserApp::rebuild_three_dots_menu() {
             add(menu_entry("Command bar", "", "terminal", "s"), cmd_on, [this]() { on_cmd_btn_clicked(nullptr, this); });
         }
     }
-    const bool bm_on = current_tab_ && bookmarks_.is_bookmarked(current_tab_->uri);
+    const bool bm_on = current_tab_ && bookmarks_.find_equivalent(current_tab_->uri) != nullptr;
     add(menu_entry("Bookmark this page", key("bookmark"), "bookmark", "s"), bm_on, [this]() { toggle_bookmark_current_page(); });
     const bool site_saved = !cur_host.empty() && privacy_.is_site_saved(cur_host);
     add(menu_entry(cur_host.empty() ? "Save site data (open a site first)" : ("Always save data for " + cur_host), "", "lock", "s"),
@@ -3135,7 +3141,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         const gint64 now = g_get_monotonic_time();
         if (!force && now - last_push < 250000) return;
         last_push = now;
-        const std::string js = build_downloads_update_js(downloads_);
+        const std::string js = build_downloads_update_js(downloads_, &g_download_live);
         for (const auto& t : tabs_)
             if (t->web_view && t->uri.rfind("horeyeus://downloads", 0) == 0)
                 webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -5935,8 +5941,10 @@ void BrowserApp::toggle_bookmark_current_page() {
     if (!current_tab_ || current_tab_->uri.empty()) return;
     const std::string& uri = current_tab_->uri;
     if (uri.rfind("horeyeus://bookmarks", 0) == 0) return;
-    if (bookmarks_.is_bookmarked(uri)) {
-        const std::string gone = uri;  // `uri` refers to the tab and the removal below must not change it
+    // An address that only differs by http/https, www., a trailing slash or a #fragment counts as the same bookmark.
+    const PageBookmark* equiv = bookmarks_.find_equivalent(uri);
+    if (equiv) {
+        const std::string gone = equiv->url;  // a copy: `uri` refers to the tab, `equiv` to the list the removal changes
         bookmarks_.remove_page(gone);
         forget_bookmark_icon(gone);
         bookmarks_changed();
@@ -5953,7 +5961,7 @@ void BrowserApp::toggle_bookmark_current_page() {
 void BrowserApp::update_bookmark_button() {
     if (!bookmark_btn_) return;
     GtkStyleContext* sc = gtk_widget_get_style_context(bookmark_btn_);
-    if (current_tab_ && bookmarks_.is_bookmarked(current_tab_->uri)) {
+    if (current_tab_ && bookmarks_.find_equivalent(current_tab_->uri)) {
         gtk_icons::set(static_cast<GtkWidget*>(g_object_get_data(bookmark_btn_, "icon")), "bookmark", true);
         gtk_style_context_add_class(sc, "bm-on");
     } else {
@@ -7062,11 +7070,12 @@ void BrowserApp::on_extensions_btn_clicked(GtkButton*, gpointer data) {
 }
 
 // ==================== DOWNLOADS ====================
-void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download, gpointer data) {
+void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload* download, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     if (!app || !download) return;
     DownloadItemInfo item;
     item.id = app->next_download_id_++;
+    if (from_ctx != app->web_ctx_) g_download_private.insert(item.id);
     if (WebKitURIRequest* req = webkit_download_get_request(download)) {
         const gchar* u = webkit_uri_request_get_uri(req);
         if (u) item.url = u;
@@ -7113,6 +7122,19 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
             if (!c || !c->alive || !c->alive->load()) return;
             double p = webkit_download_get_estimated_progress(dl);
             guint64 bytes = webkit_download_get_received_data_length(dl);
+            {
+                DownloadLive& live = g_download_live[c->id];
+                if (WebKitURIResponse* resp = webkit_download_get_response(dl)) live.total = webkit_uri_response_get_content_length(resp);
+                if (live.total == 0 && p > 0.01 && p < 1.0) live.total = static_cast<uint64_t>(static_cast<double>(bytes) / p);
+                const gint64 now_us = g_get_monotonic_time();
+                auto& smp = g_download_sample[c->id];
+                if (smp.first == 0) smp = {now_us, bytes};
+                else if (now_us - smp.first >= 500000) {
+                    const double inst = static_cast<double>(bytes - smp.second) * 1e6 / static_cast<double>(now_us - smp.first);
+                    live.speed = live.speed > 0 ? live.speed * 0.6 + inst * 0.4 : inst;
+                    smp = {now_us, bytes};
+                }
+            }
             for (auto& entry : c->app->downloads_) {
                 if (entry.id == c->id) {
                     entry.progress = p;
@@ -7131,10 +7153,11 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
             if (!c || !c->alive || !c->alive->load()) return;
             std::string name = "download";
             bool canceled = false;
+            download_live_forget(c->id);
             for (auto& entry : c->app->downloads_) {
                 if (entry.id == c->id) {
                     canceled = entry.status == "canceled";
-                    if (!canceled) entry.status = std::string("failed: ") + (err && err->message ? err->message : "error");
+                    if (!canceled) entry.status = std::string("failed: ") + (err ? port::download_failure_reason(g_quark_to_string(err->domain), err->code, err->message ? err->message : "") : "Download failed");
                     name = entry.filename;
                     break;
                 }
@@ -7156,6 +7179,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
             if (!c || !c->alive || !c->alive->load()) return;
             std::string name = "download";
             std::string dest;
+            download_live_forget(c->id);
             bool completed = false;  // "finished" also follows a failure or a cancel
             for (auto& entry : c->app->downloads_) {
                 if (entry.id == c->id) {
@@ -7296,7 +7320,9 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     const unsigned long long gen = ++app->url_suggest_gen_;
     // Live suggestions from the search provider (setting on, never in Tor mode): fetched off the UI thread and
     // merged in only if this is still the newest text, the entry still has focus and no row is highlighted.
-    if (!web_suggest_wanted(app->config_, typed, app->current_tab_ && app->current_tab_->tor_enabled)) return;
+    const bool priv_tab = app->current_tab_ && (app->current_tab_->tor_enabled || app->current_tab_->isolated);
+    if (!web_suggest_wanted(app->config_, typed, app->current_tab_ && app->current_tab_->tor_enabled) ||
+        !should_query_web_suggest(typed, priv_tab)) return;
     struct WebMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; unsigned long long gen; std::string typed; std::vector<std::string> web; };
     auto alive = app_alive_flag();
     const std::string engine = app->config_.search_engine;
@@ -7311,7 +7337,8 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
                 !gtk_widget_has_focus(a->url_entry_)) return 0;
             const gchar* now = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(a->url_entry_));
             if (m->typed != (now ? now : "")) return 0;
-            if (!web_suggest_wanted(a->config_, m->typed, a->current_tab_ && a->current_tab_->tor_enabled)) return 0;
+            if (!web_suggest_wanted(a->config_, m->typed, a->current_tab_ && a->current_tab_->tor_enabled) ||
+                !should_query_web_suggest(m->typed, a->current_tab_ && (a->current_tab_->tor_enabled || a->current_tab_->isolated))) return 0;
             const std::vector<Suggestion> merged = suggest_merge_web(a->url_suggest_local_, m->web, m->typed, 8);
             if (!merged.empty()) a->url_suggest_show(merged, false);  // no fade replay: rows must not flicker per key
             return 0;
@@ -8083,6 +8110,23 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                 else open_path_detached(dest.string());
             }
         }
+    } else if (trusted && msg.rfind("download-retry:", 0) == 0) {
+        // Starts a failed download again from its stored address. The id must be one of our own failed entries.
+        const std::string id = msg.substr(15);
+        size_t at = app->downloads_.size();
+        for (size_t i = 0; i < app->downloads_.size(); ++i) if (std::to_string(app->downloads_[i].id) == id) { at = i; break; }
+        if (at >= app->downloads_.size()) return;
+        const DownloadItemInfo old = app->downloads_[at];
+        if (old.status.rfind("failed", 0) != 0 || !is_web_uri(old.url) || old.url.size() > 8192) return;
+        if (g_download_private.count(old.id)) {
+            app->show_status_toast("This download came from a private tab: open the link there again.", 5000);
+            return;
+        }
+        app->downloads_.erase(app->downloads_.begin() + static_cast<std::ptrdiff_t>(at));  // the new attempt takes its place
+        g_download_private.erase(old.id);
+        app->update_downloads_button();
+        if (g_downloads_push) g_downloads_push(true);
+        webkit_web_context_download_uri(app->web_ctx_, old.url.c_str());
     } else if (msg == "dl_open_dir:") {
         app->show_status_toast("Downloads folder: " + platform::downloads_dir().string(), 7500);
     } else if (msg.rfind("site_save:", 0) == 0) {
@@ -8227,7 +8271,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         // Start page search box: same live suggestions as the address bar (trusted horeyeus:// page with the
         // bridge token only; refused when the setting is off or Tor mode is on).
         const std::string typed = msg.substr(7);
-        if (!web_suggest_wanted(app->config_, typed, sender->tor_enabled)) return;
+        if (!web_suggest_wanted(app->config_, typed, sender->tor_enabled) || !should_query_web_suggest(typed, sender->tor_enabled || sender->isolated)) return;
         struct WebMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; BrowserTab* tab; std::string typed; std::vector<std::string> web; };
         auto alive = app_alive_flag();
         const std::string engine = app->config_.search_engine;
@@ -8242,7 +8286,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                     if (t.get() != m->tab) continue;
                     const char* uri = t->web_view ? webkit_web_view_get_uri(t->web_view) : nullptr;
                     if (!uri || std::string(uri).rfind("horeyeus://", 0) != 0 || t->udp) return 0;
-                    if (!web_suggest_wanted(m->app->config_, m->typed, t->tor_enabled)) return 0;
+                    if (!web_suggest_wanted(m->app->config_, m->typed, t->tor_enabled) || !should_query_web_suggest(m->typed, t->tor_enabled || t->isolated)) return 0;
                     const std::string js = home_web_suggest_reply_js(m->typed, m->web);
                     webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
                     return 0;
@@ -8443,6 +8487,9 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg.rfind("ext_install:", 0) == 0) {
         // ==================== EXTENSION INSTALL AND SAVE ====================
         HoreyeusExtension incoming = ExtensionsManager::parse_json_payload(msg.substr(12));
+        // Advice only: what is accepted today is still accepted; the reason is shown so the author can fix the file.
+        const std::string pext_why = validate_pext(incoming);
+        if (!pext_why.empty()) app->show_status_toast("Extension: " + pext_why, 8000);
         if (!incoming.name.empty() || !incoming.id.empty()) app->prompt_install_extension(incoming);
     } else if (msg.rfind("ext_save:", 0) == 0) {
         HoreyeusExtension updated = ExtensionsManager::parse_json_payload(msg.substr(9));
@@ -8655,7 +8702,7 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
             // WebKit still reports the previous page's icon here: drop it when the site changed.
             if (PrivacyManager::extract_site_host(tab->uri) != tab->icon_host) app->update_tab_icon(tab, true);
             if (!app->config_.tor_whole_browser && !tab->isolated && !tab->tor_enabled) {
-                app->privacy_.record_history(tab->uri);
+                if (should_record_history(tab->uri, false)) app->privacy_.record_history(tab->uri);
                 engagement_note_page(app->config_, tab->uri);
             }
             if (app->privacy_.is_site_saved(tab->uri)) {
@@ -9019,7 +9066,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "downloads") {
         send_html(build_downloads_page_html(app->downloads_, app->config_,
-                                            app->config_.download_folder(platform::downloads_dir()).string()));
+                                            app->config_.download_folder(platform::downloads_dir()).string(), &g_download_live));
         return;
     }
     if (host == "history") {
