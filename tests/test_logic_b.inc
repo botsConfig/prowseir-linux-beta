@@ -732,6 +732,37 @@ static int run_logic_b_wheel_markdown_tests() {
     return 0;
 }
 
+// [keys] B60 zoom chip text and A31 hover link text
+static int run_logic_b_chip_hover_tests() {
+    using horeyeus::link_hover_text;
+    using horeyeus::zoom_chip_text;
+    CHECK(zoom_chip_text(1.0, 1.0).empty(), "chip: default zoom hides it");
+    CHECK(zoom_chip_text(1.25, 1.0) == "125%", "chip: 125%");
+    CHECK(zoom_chip_text(0.9, 1.0) == "90%", "chip: 90%");
+    CHECK(zoom_chip_text(1.2, 1.2).empty() && zoom_chip_text(1.0, 1.2) == "100%", "chip: relative to the configured default");
+    CHECK(link_hover_text("https://example.com/a") == "https://example.com/a", "hover: short url unchanged");
+    CHECK(link_hover_text("https://a.com/\x01\x1b[31mx\x7f") == "https://a.com/[31mx", "hover: control characters dropped");
+    CHECK(link_hover_text("https://a.com/\xE2\x80\xAEgpj.exe") == "https://a.com/gpj.exe", "hover: bidi override dropped");
+    CHECK(link_hover_text("https://a.com/\xE2\x80\x8Bx\xEF\xBB\xBFy") == "https://a.com/xy", "hover: zero-width dropped");
+    CHECK(link_hover_text("ab\xFF" "cd\xC3") == "abcd", "hover: invalid UTF-8 dropped");
+    CHECK(link_hover_text("caf\xC3\xA9") == "caf\xC3\xA9", "hover: valid UTF-8 kept");
+    CHECK(link_hover_text("\xED\xA0\x80x") == "x", "hover: surrogate dropped");
+    CHECK(link_hover_text("<b>x</b> & y") == "<b>x</b> & y", "hover: markup stays literal text");
+    const std::string longu = "https://example.com/" + std::string(300, 'a') + "/end.html";
+    const std::string cut = link_hover_text(longu);
+    CHECK(cut.size() == 3 + 99 && cut.rfind("https://example.com/", 0) == 0 && cut.find("\xE2\x80\xA6") != std::string::npos, "hover: long url cut to 100 chars");
+    CHECK(cut.size() >= 9 && cut.compare(cut.size() - 9, 9, "/end.html") == 0, "hover: end of a long url stays");
+    const std::string huge = "https://h.com/" + std::string(200000, 'z') + "/tail";
+    const std::string hc = link_hover_text(huge);
+    CHECK(hc.size() == 3 + 99 && hc.compare(hc.size() - 5, 5, "/tail") == 0, "hover: huge url handled");
+    std::string wide;
+    for (int i = 0; i < 150; ++i) wide += "\xC3\xA9";
+    CHECK(link_hover_text(wide).size() == 2 * 99 + 3, "hover: multi-byte characters counted as characters");
+    CHECK(link_hover_text("abcdefghij", 5) == "ab\xE2\x80\xA6ij", "hover: custom max");
+    CHECK(link_hover_text("").empty(), "hover: empty");
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
@@ -743,5 +774,6 @@ static int run_logic_b_tests() {
     if (run_logic_b_find_counter_tests() != 0) return 1;
     if (run_logic_b_keys_tests() != 0) return 1;
     if (run_logic_b_wheel_markdown_tests() != 0) return 1;
+    if (run_logic_b_chip_hover_tests() != 0) return 1;
     return 0;
 }

@@ -937,6 +937,15 @@ std::string tls_summary_for(WebKitWebView* view) {
 std::string g_source_url, g_source_text;
 // [keys] A85 / A87 / A95: session-only toggles and the address shown on horeyeus://qr/ (memory only, never written to disk)
 bool g_caret_browsing = false, g_zoom_text_only = false;
+// [keys] A31 link address on hover and B60 zoom chip: widgets built in init_ui, reused from the existing toast / badge looks
+GtkWidget *g_link_bar = nullptr, *g_link_lbl = nullptr, *g_zoom_box = nullptr, *g_zoom_chip = nullptr;
+void keys_zoom_chip_set(double zoom, double default_zoom) {
+    if (!g_zoom_box || !g_zoom_chip) return;
+    const std::string txt = zoom_chip_text(zoom, default_zoom);
+    if (txt.empty()) { gtk_widget_hide(g_zoom_box); return; }
+    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_zoom_chip), txt.c_str());
+    gtk_widget_show_all(g_zoom_box);
+}
 std::string g_qr_url;
 void keys_apply_view_settings(WebKitSettings* st) {
     if (!st) return;
@@ -4360,6 +4369,22 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), home_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), sec_w(sec_badge_), 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), url_entry_, 1, 1, 2);
+    // [keys] B60: zoom chip right of the address bar, shown only while the tab's zoom differs from the default. It reuses the
+    // address bar's "sec-badge" look (same widget name) and click-to-reset like Ctrl+0.
+    g_zoom_chip = gtk_label_new("");
+    gtk_widget_set_name(g_zoom_chip, "sec-badge");
+    gtk_widget_set_valign(g_zoom_chip, GTK_ALIGN_CENTER);
+    g_zoom_box = gtk_event_box_new();
+    gtk_event_box_set_visible_window(g_zoom_box, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(g_zoom_box), g_zoom_chip);
+    gtk_widget_add_events(g_zoom_box, GDK_BUTTON_PRESS_MASK);
+    gtk_widget_set_tooltip_text(g_zoom_box, "Zoom level: click to reset (Ctrl+0)");
+    g_signal_connect_data(g_zoom_box, "button-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer, gpointer d) -> gboolean {
+        static_cast<BrowserApp*>(d)->run_action("zoom_reset");
+        return 1;
+    }), this, nullptr, 0);
+    gtk_widget_set_no_show_all(g_zoom_box, 1);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), g_zoom_box, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), bookmark_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), downloads_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), share_btn_, 0, 0, 0);
@@ -4462,7 +4487,27 @@ void BrowserApp::build_window() {
     gtk_widget_set_vexpand(notebook_, 1);
     gtk_notebook_set_show_tabs(reinterpret_cast<GtkNotebook*>(notebook_), 0);
     gtk_notebook_set_show_border(reinterpret_cast<GtkNotebook*>(notebook_), 0);
-    gtk_paned_pack1(reinterpret_cast<GtkPaned*>(workspace_paned_), notebook_, 1, 1);
+    // [keys] A31: the page area sits in an overlay so the hovered link address can float bottom-left without moving the page.
+    // Its look is the existing toast bar (same widget names, so the same CSS rules); it is a small box, not full width.
+    GtkWidget* page_overlay = gtk_overlay_new();
+    gtk_widget_set_hexpand(page_overlay, 1);
+    gtk_widget_set_vexpand(page_overlay, 1);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(page_overlay), notebook_);
+    g_link_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_name(g_link_bar, "toast-bar");
+    gtk_widget_set_halign(g_link_bar, GTK_ALIGN_START);
+    gtk_widget_set_valign(g_link_bar, GTK_ALIGN_END);
+    g_link_lbl = gtk_label_new("");
+    gtk_widget_set_name(g_link_lbl, "toast-lbl");
+    gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(g_link_lbl), 2);  // middle, in case the text is still wider than the page
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(g_link_bar), g_link_lbl, 0, 0, 0);
+    gtk_widget_show(g_link_lbl);
+    gtk_widget_set_no_show_all(g_link_bar, 1);
+    gtk_overlay_add_overlay(page_overlay, g_link_bar);
+    gtk_overlay_set_overlay_pass_through(page_overlay, g_link_bar, 1);
+    horeyeus_signal_connect(notebook_, "hide", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer o) { gtk_widget_hide(static_cast<GtkWidget*>(o)); }), page_overlay);
+    horeyeus_signal_connect(notebook_, "show", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer o) { gtk_widget_show(static_cast<GtkWidget*>(o)); }), page_overlay);
+    gtk_paned_pack1(reinterpret_cast<GtkPaned*>(workspace_paned_), page_overlay, 1, 1);
 
     split_container_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_name(split_container_, "split-container");
@@ -4893,6 +4938,17 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         return 1;
     }), this);
     horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
+    // [keys] A31: the address of the hovered link, as plain text (keys link_hover_text), only for the visible tab; never logged or stored
+    horeyeus_signal_connect(tab->web_view, "mouse-target-changed", reinterpret_cast<GCallback>(+[](WebKitWebView* v, WebKitHitTestResult* hit, guint, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!g_link_bar || !g_link_lbl) return;
+        if (!app->current_tab_ || app->current_tab_->web_view != v) return;
+        const gchar* uri = (hit && webkit_hit_test_result_context_is_link(hit)) ? webkit_hit_test_result_get_link_uri(hit) : nullptr;
+        const std::string text = uri ? link_hover_text(uri) : std::string();
+        if (text.empty()) { gtk_widget_hide(g_link_bar); return; }
+        gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_link_lbl), text.c_str());
+        gtk_widget_show(g_link_bar);
+    }), this);
     // [keys] B61: Ctrl+mouse wheel zooms in 10% steps through adjust_zoom (per-site memory; isolated and Tor tabs never write it)
     horeyeus_signal_connect(tab->web_view, "scroll-event", reinterpret_cast<GCallback>(+[](GtkWidget* w, GdkEvent* ev, gpointer d) -> gboolean {
         auto* app = static_cast<BrowserApp*>(d);
@@ -5962,6 +6018,7 @@ void BrowserApp::adjust_zoom(double delta, bool reset) {
     }
     webkit_web_view_set_zoom_level(current_tab_->web_view, std::clamp(current_tab_->zoom_level * config_.ui_scale, 0.5, 3.0));
     show_status_toast("ZOOM: " + std::to_string(static_cast<int>(std::round(current_tab_->zoom_level * 100.0))) + "%", 2500);
+    keys_zoom_chip_set(current_tab_->zoom_level, config_.default_zoom);  // [keys] B60
 }
 
 void BrowserApp::update_tab_styles() {
@@ -5988,6 +6045,8 @@ void BrowserApp::update_tab_styles() {
 }
 
 void BrowserApp::update_nav_buttons() {
+    if (g_link_bar) gtk_widget_hide(g_link_bar);  // [keys] A31: a tab switch or a page load ends the hover
+    keys_zoom_chip_set(current_tab_ ? current_tab_->zoom_level : config_.default_zoom, config_.default_zoom);  // [keys] B60
     if (!current_tab_ || !current_tab_->web_view) {
         gtk_widget_set_sensitive(back_btn_, 0);
         gtk_widget_set_sensitive(forward_btn_, 0);
@@ -6753,6 +6812,7 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
                 current_tab_->zoom_level = std::clamp(pct / 100.0, 0.5, 2.5);
                 webkit_web_view_set_zoom_level(current_tab_->web_view, std::clamp(current_tab_->zoom_level * config_.ui_scale, 0.5, 3.0));
                 show_status_toast("ZOOM -> " + std::to_string(static_cast<int>(pct)) + "%");
+                keys_zoom_chip_set(current_tab_->zoom_level, config_.default_zoom);  // [keys] B60
             }
         } catch (...) {}
     } else if (verb == "c" || verb == "clearcache") {
@@ -9396,6 +9456,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             webkit_web_view_set_zoom_level(t->web_view, std::clamp(t->zoom_level * app->config_.ui_scale, 0.5, 3.0));
             apply_site_view_settings(t->web_view, t->uri, false, false, app->build_user_agent(), app->config_.allow_popups);
         }
+        if (app->current_tab_) keys_zoom_chip_set(app->current_tab_->zoom_level, app->config_.default_zoom);  // [keys] B60
         app->show_status_toast("Site settings for " + host + ": " + what_changed + (what_changed == "user_agent" ? " (reload the site to use it)" : ""), 4000);
     } else if (trusted && (msg.rfind("session-save:", 0) == 0 || msg.rfind("session-open:", 0) == 0 || msg.rfind("session-delete:", 0) == 0) &&
                source_uri.rfind("horeyeus://sessions", 0) == 0) {
@@ -10392,6 +10453,7 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         if (std::fabs(want - tab->zoom_level) > 1e-6) {
             tab->zoom_level = want;
             webkit_web_view_set_zoom_level(view, std::clamp(want * app->config_.ui_scale, 0.5, 3.0));
+            if (tab == app->current_tab_) keys_zoom_chip_set(want, app->config_.default_zoom);  // [keys] B60
         }
     }
     // The page the view committed to: its own site settings, and nothing may still wait for an answer of the old page.

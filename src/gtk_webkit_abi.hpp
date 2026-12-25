@@ -491,6 +491,7 @@ struct WebKitPolicyDecision;
 struct WebKitNavigationPolicyDecision;
 struct WebKitResponsePolicyDecision;
 struct WebKitFindController;
+struct WebKitHitTestResult;  // [keys] A31
 struct WebKitNetworkProxySettings;
 struct WebKitDownload;
 struct WebKitURIResponse;
@@ -790,6 +791,11 @@ gboolean webkit_web_view_is_playing_audio(WebKitWebView* web_view);
 void webkit_web_view_set_is_muted(WebKitWebView* web_view, gboolean muted);
 gboolean webkit_web_view_get_is_muted(WebKitWebView* web_view);
 WebKitFindController* webkit_web_view_get_find_controller(WebKitWebView* web_view);
+gboolean webkit_hit_test_result_context_is_link(WebKitHitTestResult* hit);  // [keys] A31
+const gchar* webkit_hit_test_result_get_link_uri(WebKitHitTestResult* hit);  // [keys] A31
+GtkWidget* gtk_overlay_new(void);  // [keys] A31
+void gtk_overlay_add_overlay(GtkWidget* overlay, GtkWidget* widget);  // [keys] A31 (a GtkOverlay*)
+void gtk_overlay_set_overlay_pass_through(GtkWidget* overlay, GtkWidget* widget, gboolean pass_through);  // [keys] A31
 void webkit_find_controller_search(WebKitFindController* fc, const gchar* search_text, guint find_options, guint max_match_count);
 void webkit_find_controller_search_next(WebKitFindController* fc);
 void webkit_find_controller_search_previous(WebKitFindController* fc);
