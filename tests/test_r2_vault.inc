@@ -4,26 +4,19 @@
 #include "../src/gcm_portable.hpp"
 #include "../src/sha1_portable.hpp"
 #include "../src/password_gen.hpp"
+#include "test_crypto.hpp"
 
-#include <openssl/evp.h>
+#if defined(__linux__)
 #include <openssl/hmac.h>
+#endif
 
 namespace r2vault {
 
 namespace gcm = horeyeus::gcm;
 using horeyeus::passkeys::Bytes;
 
-// AES-256 single-block encrypt through OpenSSL EVP ECB: the primitive macOS CommonCrypto offers.
-static gcm::BlockFn ecb_block_fn(const Bytes& key32) {
-    if (key32.size() != 32) return nullptr;
-    std::shared_ptr<EVP_CIPHER_CTX> ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-    if (!ctx || EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_ecb(), nullptr, key32.data(), nullptr) != 1) return nullptr;
-    EVP_CIPHER_CTX_set_padding(ctx.get(), 0);
-    return [ctx](const uint8_t in[16], uint8_t out[16]) {
-        int n = 0;
-        return EVP_EncryptUpdate(ctx.get(), out, &n, in, 16) == 1 && n == 16;
-    };
-}
+// AES-256 single-block encrypt of the platform (ECB): the primitive macOS CommonCrypto offers.
+static gcm::BlockFn ecb_block_fn(const Bytes& key32) { return test_crypto::aes256_block_fn(key32); }
 
 // A deliberately wrong factory: flips one output bit of the last byte.
 static gcm::BlockFn wrong_block_fn(const Bytes& key32) {
@@ -36,7 +29,7 @@ static gcm::BlockFn wrong_block_fn(const Bytes& key32) {
     };
 }
 
-static Bytes rnd(horeyeus::passkeys::OpenSslCryptoBackend& c, size_t n) {
+static Bytes rnd(test_crypto::PlatformCryptoBackend& c, size_t n) {
     Bytes b(n);
     if (n) c.random_bytes(b.data(), n);
     return b;
@@ -60,7 +53,7 @@ static Bytes hex(const std::string& h) {
 }
 
 // CryptoBackend that runs AES-GCM through gcm_portable (as the macOS backend will) and everything else
-// through OpenSSL.
+// through the platform's crypto.
 class PortableGcmBackend final : public horeyeus::passkeys::CryptoBackend {
 public:
     bool random_bytes(uint8_t* out, size_t n) override { return base_.random_bytes(out, n); }
@@ -78,7 +71,7 @@ public:
     bool sign_es256(const Bytes& blob, const Bytes& msg, Bytes& sig) override { return base_.sign_es256(blob, msg, sig); }
 
 private:
-    horeyeus::passkeys::OpenSslCryptoBackend base_;
+    test_crypto::PlatformCryptoBackend base_;
 };
 
 }  // namespace r2vault
@@ -88,7 +81,7 @@ static int r2_vault_tests() {
     namespace hy = horeyeus;
     using r2vault::hex;
     using r2vault::Bytes;
-    hy::passkeys::OpenSslCryptoBackend ossl;
+    test_crypto::PlatformCryptoBackend native;
 
     // ---- S1: known-answer vectors and self test
     CHECK(gcm::self_test(r2vault::ecb_block_fn), "gcm self_test passes with a correct AES-256 block function");
@@ -114,25 +107,25 @@ static int r2_vault_tests() {
         CHECK(!gcm::seal(failing, iv, aad, pt, out) && out.empty(), "gcm seal reports a failing block function");
     }
 
-    // ---- S1: 200 random cases against OpenSSL, byte for byte
+    // ---- S1: 200 random cases against the platform's GCM, byte for byte (on macOS both sides are gcm_portable)
     for (int i = 0; i < 200; ++i) {
-        const Bytes key = r2vault::rnd(ossl, 32), iv = r2vault::rnd(ossl, 12);
-        Bytes lens = r2vault::rnd(ossl, 2);
-        const Bytes aad = r2vault::rnd(ossl, i % 4 == 0 ? 0 : lens[0] % 40);
+        const Bytes key = r2vault::rnd(native, 32), iv = r2vault::rnd(native, 12);
+        Bytes lens = r2vault::rnd(native, 2);
+        const Bytes aad = r2vault::rnd(native, i % 4 == 0 ? 0 : lens[0] % 40);
         const size_t plen = static_cast<size_t>(lens[1]) * 301 / 256;  // 0..300
-        const Bytes pt = r2vault::rnd(ossl, i < 20 ? static_cast<size_t>(i * 17 % 301) : plen);
+        const Bytes pt = r2vault::rnd(native, i < 20 ? static_cast<size_t>(i * 17 % 301) : plen);
         Bytes mine, theirs, back;
         const gcm::BlockFn enc = r2vault::ecb_block_fn(key);
-        CHECK(gcm::seal(enc, iv, aad, pt, mine) && ossl.aes256gcm_encrypt(key, iv, aad, pt, theirs), "gcm random: both seal");
-        CHECK(mine == theirs, "gcm random: seal equals OpenSSL byte for byte");
-        CHECK(gcm::open(enc, iv, aad, theirs, back) && back == pt, "gcm random: open accepts OpenSSL output");
-        CHECK(ossl.aes256gcm_decrypt(key, iv, aad, mine, back) && back == pt, "gcm random: OpenSSL accepts our output");
+        CHECK(gcm::seal(enc, iv, aad, pt, mine) && native.aes256gcm_encrypt(key, iv, aad, pt, theirs), "gcm random: both seal");
+        CHECK(mine == theirs, "gcm random: seal equals the platform's byte for byte");
+        CHECK(gcm::open(enc, iv, aad, theirs, back) && back == pt, "gcm random: open accepts the platform's output");
+        CHECK(native.aes256gcm_decrypt(key, iv, aad, mine, back) && back == pt, "gcm random: the platform accepts our output");
     }
 
     // ---- S1: tampering
     {
-        const Bytes key = r2vault::rnd(ossl, 32), iv = r2vault::rnd(ossl, 12), aad = r2vault::rnd(ossl, 20);
-        const Bytes pt = r2vault::rnd(ossl, 77);
+        const Bytes key = r2vault::rnd(native, 32), iv = r2vault::rnd(native, 12), aad = r2vault::rnd(native, 20);
+        const Bytes pt = r2vault::rnd(native, 77);
         const gcm::BlockFn enc = r2vault::ecb_block_fn(key);
         Bytes sealed, out;
         CHECK(gcm::seal(enc, iv, aad, pt, sealed) && sealed.size() == pt.size() + 16, "gcm tamper: seal");
@@ -151,7 +144,7 @@ static int r2_vault_tests() {
         Bytes iv2 = iv;
         iv2[11] ^= 1;
         CHECK(!gcm::open(enc, iv2, aad, sealed, out) && out.empty(), "gcm tamper: changed IV is rejected");
-        const Bytes key2 = r2vault::rnd(ossl, 32);
+        const Bytes key2 = r2vault::rnd(native, 32);
         CHECK(!gcm::open(r2vault::ecb_block_fn(key2), iv, aad, sealed, out), "gcm tamper: another key is rejected");
         CHECK(gcm::open(enc, iv, aad, sealed, out) && out == pt, "gcm tamper: the untouched input still opens");
     }
@@ -181,9 +174,10 @@ static int r2_vault_tests() {
               "hmac-sha1 RFC 2202 case 6 (key longer than the block)");
         CHECK(hm(Bytes(80, 0xaa), "Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data") ==
                   "e8e99d0f45237d786d6bbaa7965c7808bbff1a91", "hmac-sha1 RFC 2202 case 7");
+#if defined(__linux__)
         // Cross-check against OpenSSL on random inputs, key and message lengths around the block size.
         for (int i = 0; i < 100; ++i) {
-            const Bytes key = r2vault::rnd(ossl, static_cast<size_t>(i * 3 % 131)), msg = r2vault::rnd(ossl, static_cast<size_t>(i * 7 % 200));
+            const Bytes key = r2vault::rnd(native, static_cast<size_t>(i * 3 % 131)), msg = r2vault::rnd(native, static_cast<size_t>(i * 7 % 200));
             unsigned char mac[EVP_MAX_MD_SIZE];
             unsigned int mlen = 0;
             static const unsigned char kNone = 0;  // OpenSSL treats a null key pointer as "reuse the old key"
@@ -191,6 +185,7 @@ static int r2_vault_tests() {
             const auto mine = hy::sha1::hmac(key.data(), key.size(), msg.data(), msg.size());
             CHECK(mlen == 20 && Bytes(mac, mac + 20) == mine, "hmac-sha1 equals OpenSSL");
         }
+#endif
     }
 
     // ---- S2: TOTP (RFC 6238 appendix B, SHA1, 8 digits, secret "12345678901234567890")
@@ -222,9 +217,9 @@ static int r2_vault_tests() {
         fs::remove_all(dir);
         fs::create_directories(dir);
         for (int backend = 0; backend < 2; ++backend) {
-            // backend 0: OpenSSL GCM, backend 1: gcm_portable on an ECB block function
+            // backend 0: the platform's GCM, backend 1: gcm_portable on an ECB block function
             r2vault::PortableGcmBackend portable;
-            hy::passkeys::CryptoBackend& crypto = backend == 0 ? static_cast<hy::passkeys::CryptoBackend&>(ossl) : portable;
+            hy::passkeys::CryptoBackend& crypto = backend == 0 ? static_cast<hy::passkeys::CryptoBackend&>(native) : portable;
             const fs::path path = dir / ("old-" + std::to_string(backend) + ".bin");
             {
                 std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -254,7 +249,7 @@ static int r2_vault_tests() {
             CHECK(after.size() > 52 && std::equal(file.begin(), file.begin() + 24, after.begin()),
                   "vault rewrite keeps magic and salt");
             CHECK(after != file, "vault rewrite uses a fresh IV and content");
-            hy::passkeys::CryptoBackend& other = backend == 0 ? static_cast<hy::passkeys::CryptoBackend&>(portable) : ossl;
+            hy::passkeys::CryptoBackend& other = backend == 0 ? static_cast<hy::passkeys::CryptoBackend&>(portable) : native;
             hy::Vault v2(other, path);
             CHECK(v2.unlock("correct horse battery staple").empty() && v2.list().size() == 3,
                   "vault written by one GCM implementation opens with the other");

@@ -6,13 +6,15 @@
 #include "../src/password_gen.hpp"
 #include "../src/vault.hpp"
 #include "../src/data_import.hpp"
-#include "../src/passkeys_openssl.hpp"
+#include "test_crypto.hpp"
 #include "../src/ui_tabs.hpp"
 #include "../src/tab_groups.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/port_common.hpp"
 #include "../src/bookmarks.hpp"
+#if !defined(_WIN32)
 #include <sys/stat.h>
+#endif
 
 #include <set>
 
@@ -372,7 +374,7 @@ static int logic_a_vault_tests() {
     const fs::path dir = test_tmp_path("horeyeus-logic-a-vault");
     fs::remove_all(dir);
     fs::create_directories(dir);
-    passkeys::OpenSslCryptoBackend crypto;
+    test_crypto::PlatformCryptoBackend crypto;
     Vault a(crypto, dir / "a.bin");
     CHECK(a.create("correct horse battery").empty(), "vault sample: create");
     CHECK(a.add("one.test", "u1", "Xk9#mQ2!vL7@pR4$wT6%").empty() && a.add("two.test", "u2", "samepass-123").empty() &&
@@ -428,7 +430,7 @@ static int logic_a_totp_storage_tests() {
     fs::create_directories(dir);
     const std::string master = "correct horse battery";
     const std::string sec = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-    passkeys::OpenSslCryptoBackend crypto;
+    test_crypto::PlatformCryptoBackend crypto;
 
     // A vault file written by the pre-2FA format: entries JSON with only id/host/user/pass.
     {
@@ -731,19 +733,26 @@ static int logic_a_fix5_tests() {
         bm.add_or_update_page("https://example.com/", "Example");
         // A wide-open exports folder from an older build gets tightened.
         fs::create_directories(root / "exports");
+#if !defined(_WIN32)
         ::chmod((root / "exports").c_str(), 0755);
+#endif
         const std::string path = port::export_bookmarks_file(bm);
         CHECK(!path.empty() && fs::exists(path), "fix5: bookmark export wrote a file");
+#if !defined(_WIN32)  // Windows has no permission bits
         struct stat fst{}, dst{};
         CHECK(::stat(path.c_str(), &fst) == 0, "fix5: export file can be stat'ed");
         CHECK((fst.st_mode & 0777) == 0600, "fix5: exported file mode is 0600");
         CHECK(::stat((root / "exports").c_str(), &dst) == 0 && (dst.st_mode & 0777) == 0700, "fix5: exports folder mode is 0700");
-        std::ifstream in(path);
-        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+#endif
+        const std::string text = logic_a_slurp(path);  // closed again before the folder is removed
         CHECK(text.find("https://example.com/") != std::string::npos, "fix5: export file holds the bookmarks");
         // A second export in the same second does not overwrite or fail.
         const std::string path2 = port::export_bookmarks_file(bm);
+#if !defined(_WIN32)
         CHECK(!path2.empty() && ::stat(path2.c_str(), &fst) == 0 && (fst.st_mode & 0777) == 0600, "fix5: second export is 0600 too");
+#else
+        CHECK(!path2.empty() && fs::exists(path2), "fix5: second export wrote a file");
+#endif
     }
     {
         const keybinds::Action* a = keybinds::find_action("quit_app");
