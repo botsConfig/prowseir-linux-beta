@@ -135,11 +135,74 @@ static int tools_test_clear_data() {
     return 0;
 }
 
+static int tools_test_shortcuts_help() {
+    using namespace horeyeus;
+    const std::string json = "[{\"action\":\"New <tab>\",\"keys\":[\"Ctrl+T\",\"Ctrl+Shift+<\"]},"
+                             "{\"label\":\"Find\",\"keys\":\"Ctrl+F\"},{\"action\":\"Unbound\",\"keys\":[]},5,{\"keys\":[\"x\"]}]";
+    const std::string html = shortcuts_help_html(json);
+    CHECK(tools_count(html, "<tr data-shortcut>") == 3, "shortcuts: one row per valid action");
+    CHECK(html.find("New <tab>") == std::string::npos && html.find("New &lt;tab&gt;") != std::string::npos, "shortcuts: action escaped");
+    CHECK(html.find("<kbd>Ctrl+T</kbd> <kbd>Ctrl+Shift+&lt;</kbd>") != std::string::npos, "shortcuts: keys escaped and listed");
+    CHECK(html.find("<kbd>Ctrl+F</kbd>") != std::string::npos, "shortcuts: single string keys");
+    CHECK(html.find("No shortcut</span>") != std::string::npos, "shortcuts: unbound action says so");
+    CHECK(html.find("id=\"sc-q\"") != std::string::npos && html.find("filterShortcuts") != std::string::npos, "shortcuts: search box");
+    CHECK(html.find("href=\"horeyeus://settings/?tab=shortcuts\">Edit shortcuts</a>") != std::string::npos, "shortcuts: edit link");
+    CHECK(html.find("3 shortcuts") != std::string::npos, "shortcuts: count");
+    CHECK(shortcuts_help_html("[]").find("No shortcuts to show") != std::string::npos, "shortcuts: empty state");
+    return 0;
+}
+
+static int tools_test_sessions() {
+    using namespace horeyeus;
+    const std::string empty = sessions_html({});
+    CHECK(empty.find("No saved sessions yet") != std::string::npos && empty.find("id=\"s-empty\" hidden") == std::string::npos, "sessions: empty state shown");
+    CHECK(tools_count(empty, "<div class=\"row\" data-session data-name=\"\">") == 1, "sessions: only the template row when empty");
+    const std::string html = sessions_html({"Work", "<img src=x onerror=1>", "Q\"uote"});
+    CHECK(html.find("id=\"s-empty\" hidden") != std::string::npos, "sessions: empty state hidden with entries");
+    CHECK(html.find("<div class=\"row\" data-session data-name=\"Work\">") != std::string::npos, "sessions: row for Work");
+    CHECK(html.find("<img src=x") == std::string::npos && html.find("&lt;img src=x onerror=1&gt;") != std::string::npos, "sessions: name escaped");
+    CHECK(html.find("data-name=\"Q&quot;uote\"") != std::string::npos, "sessions: attribute escaped");
+    CHECK(tools_count(html, ">Open</button>") == 4, "sessions: Open per row (three rows plus the template)");
+    CHECK(html.find("Save current tabs as&hellip;") != std::string::npos && html.find(">Save</button>") != std::string::npos, "sessions: save field and button");
+    CHECK(html.find("post('session_save:'+JSON.stringify({name:name}))") != std::string::npos, "sessions: posts session_save");
+    CHECK(html.find("post('session_open:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session_open");
+    CHECK(html.find("post('session_delete:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session_delete");
+    CHECK(html.find("Yes, delete") != std::string::npos && html.find("confirm(") == std::string::npos, "sessions: in-page confirm row");
+    return 0;
+}
+
+static int tools_test_cookies() {
+    using namespace horeyeus;
+    const std::string empty = cookies_html("[]");
+    CHECK(empty.find("No cookies stored") != std::string::npos, "cookies: empty state");
+    const std::string json =
+        "[{\"domain\":\"a.example\",\"name\":\"sid\",\"expires\":1767225600,\"secure\":true,\"http_only\":true,\"same_site\":\"Lax\"},"
+        "{\"domain\":\"a.example\",\"name\":\"<b>x\"},"
+        "{\"domain\":\".b.example\\\"\",\"name\":\"t\",\"expires\":0},{\"name\":\"nodomain\"}]";
+    const std::string html = cookies_html(json);
+    CHECK(tools_count(html, "<details class=\"ck\"") == 2, "cookies: sites grouped");
+    CHECK(tools_count(html, "<div class=\"row\" data-cookie") == 3, "cookies: one row per cookie");
+    CHECK(html.find("a.example</strong> <span class=\"muted ck-n\">2 cookies") != std::string::npos, "cookies: per-site count");
+    CHECK(html.find("Expires: 2026-01-01 00:00 UTC") != std::string::npos, "cookies: expiry date");
+    CHECK(html.find("Flags: Secure, HttpOnly, SameSite=Lax") != std::string::npos, "cookies: flags");
+    CHECK(html.find("Expires: Session") != std::string::npos, "cookies: session cookie");
+    CHECK(html.find("<b>x") == std::string::npos && html.find("&lt;b&gt;x") != std::string::npos, "cookies: name escaped");
+    CHECK(html.find("data-domain=\".b.example&quot;\"") != std::string::npos, "cookies: domain attribute escaped");
+    CHECK(html.find("id=\"ck-q\"") != std::string::npos, "cookies: search box");
+    CHECK(html.find("post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}))") != std::string::npos, "cookies: posts per-cookie delete");
+    CHECK(html.find("post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain}))") != std::string::npos, "cookies: posts per-site delete");
+    CHECK(html.find("Delete all") != std::string::npos && html.find("Yes, delete all") != std::string::npos, "cookies: delete all with confirmation");
+    return 0;
+}
+
 static int run_tools_tests() {
     if (int r = tools_test_source_view()) return r;
     if (int r = tools_test_recently_closed()) return r;
     if (int r = tools_test_page_info()) return r;
     if (int r = tools_test_site_settings()) return r;
     if (int r = tools_test_clear_data()) return r;
+    if (int r = tools_test_shortcuts_help()) return r;
+    if (int r = tools_test_sessions()) return r;
+    if (int r = tools_test_cookies()) return r;
     return 0;
 }
