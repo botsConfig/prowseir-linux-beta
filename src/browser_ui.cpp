@@ -3157,8 +3157,14 @@ void BrowserApp::update_downloads_button() {
     gtk_widget_set_tooltip_text(downloads_btn_, tip.c_str());
     // Hidden until the first download exists; the narrow-window and minimal-toolbar rules still win.
     const bool room = homebar_fit_tier_ < 2 && config_.beta.get(beta::kToolbar) != "minimal";
-    if (!downloads_.empty() && room) gtk_widget_show(downloads_btn_);
-    else gtk_widget_hide(downloads_btn_);
+    if (!downloads_.empty() && room) {
+        // [fix2] 3: the button is no_show_all, so the window's show_all skipped its children (icon box): show them with it.
+        if (GtkWidget* ic = static_cast<GtkWidget*>(g_object_get_data(downloads_btn_, "icon"))) {
+            if (GtkWidget* box = gtk_widget_get_parent(ic)) gtk_widget_show(box);
+            gtk_widget_show(ic);
+        }
+        gtk_widget_show(downloads_btn_);
+    } else gtk_widget_hide(downloads_btn_);
 }
 
 void BrowserApp::sync_account_to_project_origins(WebKitWebView* view) {
