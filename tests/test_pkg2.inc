@@ -283,6 +283,23 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "bookmarks, history, saved passwords, extensions and downloads are kept"), "B29: the page says what is kept");
     }
 
+    // ---- B30: the search pill names the engine ----
+    {
+        for (const char* spec : {"ddg=DuckDuckGo", "brave=Brave", "startpage=Startpage", "wikipedia=Wikipedia", "scholar=Scholar", "wiki=Wikipedia"}) {
+            const std::string s = spec;
+            horeyeus::UserConfig c;
+            c.search_engine = s.substr(0, s.find('='));
+            const std::string home = horeyeus::build_home_page_html(bm, c, &pm);
+            CHECK(pkg2_has(home, "placeholder=\"Search with " + s.substr(s.find('=') + 1) + " or type an address\""), "B30: placeholder names " + s);
+        }
+        horeyeus::UserConfig custom;
+        custom.search_engine = "custom";
+        custom.custom_search_url = "https://example.com/search?q=%s";
+        CHECK(pkg2_has(horeyeus::build_home_page_html(bm, custom, &pm), "placeholder=\"Search or type an address\""), "B30: a custom engine gets the plain placeholder");
+        CHECK(!pkg2_has(horeyeus::build_home_page_html(bm, custom, &pm), "Search or enter a web address\" "), "B30: the old placeholder is gone");
+        CHECK(horeyeus::home_search_placeholder("Brave") == "Search with Brave or type an address" && horeyeus::home_search_placeholder("", true) == "Search or type an address", "B30: the helper builds both texts");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

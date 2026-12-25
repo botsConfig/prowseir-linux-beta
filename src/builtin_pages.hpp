@@ -1083,6 +1083,13 @@ const act=t.dataset.extAction||'';if(!/^[a-z0-9_-]{1,24}$/.test(act))return;post
 )JS";
 }
 
+// Placeholder of the start page search box: names the search engine in use ("Search with DuckDuckGo or type an address").
+// A custom engine has no name worth showing, so it gets the plain text.
+inline std::string home_search_placeholder(const std::string& engine_label, bool custom = false) {
+    if (custom || engine_label.empty()) return "Search or type an address";
+    return "Search with " + engine_label + " or type an address";
+}
+
 inline std::string build_home_page_html(const BookmarkManager& bm,
                                         const UserConfig& cfg,
                                         const PrivacyManager* pm = nullptr,
@@ -1211,7 +1218,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
     }
     out << "</div></details>"
         << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
-        << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search or enter a web address\">"
+        << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"" << html_escape(home_search_placeholder(engine_label, cur_engine == "custom" && engine_label == "Custom")) << "\">"
         << "<button class=\"go\" type=\"submit\" aria-label=\"Search\">&rarr;</button>" << home_suggest_markup(cfg.suggestion_animation_enabled) << "</form>"
         << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
 
