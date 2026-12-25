@@ -166,7 +166,9 @@ struct UserConfig {
     std::string search_engine = "ddg"; // ddg | wikipedia | scholar | brave | startpage
     double default_zoom = 1.0;
     bool strict_tracker_block_on_start = false;
-    bool allow_popups = true;
+    bool allow_popups = true;  // the saved setting; "Block pop-up windows" in Settings is its opposite (see block_popups())
+    bool block_popups() const { return !allow_popups; }
+    void set_block_popups(bool on) { allow_popups = !on; }
     bool vim_mode_enabled = false;
     bool hardware_acceleration = false;
     bool strip_tracking_params = false;
@@ -246,6 +248,12 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool adblock_enabled = false;     // block ads and trackers with the filter list below (never downloads a list itself)
+    std::string filter_list_path;     // "" or the absolute path of an EasyList-format file the user downloaded
+    bool spell_check = true;                  // check spelling in text fields with dictionaries installed on this computer
+    std::string spell_check_languages;        // "" = the interface language; else a comma list like "en_US,de_DE" (see sanitize_spell_languages)
+    std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
+    bool ask_download_location = false; // ask where to save each download (Settings -> General)
 
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
@@ -256,6 +264,76 @@ struct UserConfig {
     void reset_session_privacy_controls() {
         if (!std::isfinite(ui_scale)) ui_scale = 1.0;
         ui_scale = std::clamp(ui_scale, 0.75, 2.0);
+    }
+
+    // Address allowed for startup_url: http, https or horeyeus:// only, one line, no spaces or quote characters.
+    static bool valid_startup_url(const std::string& u) {
+        if (u.empty() || u.size() > 2000) return false;
+        const bool ok = u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("horeyeus://", 0) == 0;
+        if (!ok) return false;
+        const size_t scheme_end = u.find("://") + 3;
+        if (scheme_end >= u.size()) return false;  // no host or page after the scheme
+        for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
+        return true;
+    }
+
+    // "en_us, DE-de,,xx" -> "en_US,de_DE": a language is 2-3 letters, optionally "_" or "-" and a 2-letter region. Anything else is dropped,
+    // repeats are dropped, at most 8 remain. Empty result means "use the interface language".
+    static std::string sanitize_spell_languages(const std::string& raw) {
+        std::vector<std::string> out;
+        std::string cur;
+        auto flush = [&]() {
+            std::string s;
+            for (unsigned char c : cur) if (!std::isspace(c)) s.push_back(static_cast<char>(c));
+            cur.clear();
+            if (s.empty()) return;
+            const size_t sep = s.find_first_of("_-");
+            const std::string lang = sep == std::string::npos ? s : s.substr(0, sep);
+            const std::string region = sep == std::string::npos ? std::string() : s.substr(sep + 1);
+            if (lang.size() < 2 || lang.size() > 3 || (sep != std::string::npos && region.size() != 2)) return;
+            for (unsigned char c : lang) if (!std::isalpha(c)) return;
+            for (unsigned char c : region) if (!std::isalpha(c)) return;
+            std::string norm;
+            for (unsigned char c : lang) norm.push_back(static_cast<char>(std::tolower(c)));
+            if (!region.empty()) {
+                norm.push_back('_');
+                for (unsigned char c : region) norm.push_back(static_cast<char>(std::toupper(c)));
+            }
+            if (std::find(out.begin(), out.end(), norm) == out.end() && out.size() < 8) out.push_back(norm);
+        };
+        for (char c : raw) { if (c == ',') flush(); else cur.push_back(c); }
+        flush();
+        std::string joined;
+        for (const auto& l : out) joined += (joined.empty() ? "" : ",") + l;
+        return joined;
+    }
+    // Codes the spell checker should load: the saved list, or the interface language (en -> en_US).
+    std::vector<std::string> spell_check_language_list() const {
+        std::vector<std::string> out;
+        const std::string list = sanitize_spell_languages(spell_check_languages);
+        if (list.empty()) {
+            static const std::pair<const char*, const char*> kDefault[] = {{"en", "en_US"}, {"fr", "fr_FR"}, {"de", "de_DE"}, {"ru", "ru_RU"}, {"es", "es_ES"}, {"zh", "en_US"}};
+            std::string code = "en_US";
+            for (const auto& [l, c] : kDefault) if (ui_language == l) code = c;
+            out.push_back(code);
+            return out;
+        }
+        std::istringstream in(list);
+        std::string item;
+        while (std::getline(in, item, ',')) out.push_back(item);
+        return out;
+    }
+
+    // A path the filter-list setting accepts: absolute, one line, no control characters. The file need not exist yet
+    // (it may sit on a drive that is not mounted); use filter_list_file_exists() before reading it.
+    static bool valid_filter_list_path(const std::string& p) {
+        if (p.empty() || p.size() > 1024) return false;
+        for (unsigned char c : p) if (c < 0x20 || c == 0x7F) return false;
+        return path_from_utf8(p).is_absolute();
+    }
+    bool filter_list_file_exists() const {
+        std::error_code ec;
+        return valid_filter_list_path(filter_list_path) && std::filesystem::is_regular_file(path_from_utf8(filter_list_path), ec);
     }
 
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
@@ -995,6 +1073,18 @@ struct UserConfig {
             } else if (k == "search_keywords") {
                 std::string text = unescape_config_line(v);
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
+            } else if (k == "ask_download_location") {
+                ask_download_location = (v == "1" || v == "true" || v == "on");
+            } else if (k == "startup_url") {
+                startup_url = valid_startup_url(v) ? v : "";
+            } else if (k == "spell_check") {
+                spell_check = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "spell_check_languages") {
+                spell_check_languages = sanitize_spell_languages(v);
+            } else if (k == "adblock_enabled") {
+                adblock_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "filter_list_path") {
+                filter_list_path = valid_filter_list_path(v) ? v : "";
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1072,6 +1162,12 @@ struct UserConfig {
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
+            << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "startup_url=" << startup_url << "\n"
+            << "spell_check=" << (spell_check ? "1" : "0") << "\n"
+            << "spell_check_languages=" << spell_check_languages << "\n"
+            << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
+            << "filter_list_path=" << filter_list_path << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1160,6 +1256,12 @@ struct UserConfig {
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
+            << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "startup_url=" << startup_url << "\n"
+            << "spell_check=" << (spell_check ? "1" : "0") << "\n"
+            << "spell_check_languages=" << spell_check_languages << "\n"
+            << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
+            << "filter_list_path=" << filter_list_path << "\n"
             << beta.export_text();
     }
 };
