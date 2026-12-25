@@ -56,5 +56,45 @@ static int run_pkg4_tests() {
         pfs::remove_all(dir, ec);
     }
 
+    // A33 cookie grouping and JSON.
+    {
+        using horeyeus::CookieRow;
+        std::vector<CookieRow> rows;
+        auto add = [&](const char* d, const char* n, const char* p = "/") {
+            CookieRow r; r.domain = d; r.name = n; r.path = p; rows.push_back(r);
+        };
+        add(".example.com", "zeta");
+        add("www.example.com", "alpha");
+        add("shop.example.com", "mid");
+        add("a.shop.example.com", "deep");
+        add("Other.org", "o1");
+        add("cdn.lonely.net", "c1");
+        add("www.lonely.net", "w1");   // www-stripped key "lonely.net" counts as the present parent of cdn.lonely.net
+        add("a.solo.io", "s1");        // no parent present: keeps its own name
+        add("bar.org", "b1");
+        add(".bar.org", "a1");
+        const auto groups = horeyeus::group_cookies_by_site(rows);
+        CHECK(groups.size() == 5, "A33: five sites");
+        CHECK(groups[0].first == "a.solo.io" && groups[1].first == "bar.org" &&
+              groups[2].first == "example.com" && groups[3].first == "lonely.net" && groups[4].first == "other.org",
+              "A33: sites sorted alphabetically, www/dot stripped, lower-cased");
+        CHECK(groups[2].second.size() == 4 && groups[3].second.size() == 2, "A33: subdomains merge into present parent");
+        CHECK(groups[2].second[0].name == "alpha" && groups[2].second[1].name == "deep" &&
+              groups[2].second[2].name == "mid" && groups[2].second[3].name == "zeta", "A33: cookies sorted by name");
+        CHECK(groups[1].second[0].name == "a1", "A33: .bar.org and bar.org share a site");
+
+        std::vector<CookieRow> esc(1);
+        esc[0].domain = ".x.test"; esc[0].name = "q\"u\\o\nte"; esc[0].path = "/<script>";
+        esc[0].expires = 1700000000; esc[0].secure = true;
+        const std::string js = horeyeus::cookies_to_json(esc);
+        CHECK(js.find("\"name\":\"q\\\"u\\\\o\\nte\"") != std::string::npos, "A33: quotes, backslashes, newlines escaped");
+        CHECK(js.find("<") == std::string::npos && js.find("\\u003c") != std::string::npos, "A33: < escaped for script embedding");
+        CHECK(js.find("\"expires\":1700000000") != std::string::npos && js.find("\"secure\":true") != std::string::npos &&
+              js.find("\"httpOnly\":false") != std::string::npos, "A33: scalar fields");
+        CHECK(horeyeus::cookies_to_json({}) == "[]", "A33: empty list");
+        CookieRow bad; bad.domain = "b.test"; bad.name = "x\xff\x01"; 
+        CHECK(horeyeus::cookies_to_json({bad}).find("\\ufffd\\u0001") != std::string::npos, "A33: invalid UTF-8 and control chars escaped");
+    }
+
     return 0;
 }
