@@ -111,6 +111,7 @@ static int run_pkg1_tests() {
 
     // Wiring item 3: Delete browsing data
     CHECK(pkg1_default_has("clear_data", "ctrl+shift+delete"), "clear_data defaults to Ctrl+Shift+Delete");
+    CHECK(pkg1_default_has("view_source", "ctrl+u"), "view_source defaults to Ctrl+U");
     {
         int uses = 0;
         for (const auto& a : kb::actions()) for (const auto& c : a.defaults) if (c == "ctrl+shift+delete") ++uses;

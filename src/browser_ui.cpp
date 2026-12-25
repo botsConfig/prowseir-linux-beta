@@ -860,6 +860,16 @@ std::string tls_summary_for(WebKitWebView* view) {
     return out;
 }
 
+// View source: the text of the last page asked for. Memory only, replaced by the next request, 5 MB at most.
+std::string g_source_url, g_source_text;
+constexpr size_t kSourceCap = 5u * 1024u * 1024u;
+
+// Only ordinary web and file pages show their source. Built-in pages hold passwords, passkeys, accounts and AI chats,
+// and goudp pages are encrypted chats, so they are refused.
+bool source_viewable(const std::string& url) {
+    return url.size() < 2048 && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 || url.rfind("file://", 0) == 0);
+}
+
 // Set around the reader started by a stored per-site choice: no CSS fallback (a page without an article stays as it is).
 bool g_reader_auto = false;
 
@@ -2621,6 +2631,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry(cur_host.empty() ? "Save site data (open a site first)" : ("Always save data for " + cur_host), "", "lock", "s"),
         site_saved, [this]() { toggle_save_current_site(); });
     const bool is_reader = current_tab_ && current_tab_->reader_mode;
+    add(menu_entry("View page source", key("view_source"), "code"), false, [this]() { run_action("view_source"); });
     add(menu_entry("Page info", "", "shield"), false, [this]() { run_action("page_info"); });
     add(menu_entry("Reader mode", "", "book-open", "s"), is_reader, [this]() { toggle_reader_mode(); });
     add(menu_entry("Save to reading list", key("read_later"), "list-plus"), false, [this]() { save_current_to_reading_list(); });
@@ -2698,7 +2709,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("View or edit config"), false, [this]() { open_settings("advanced"); });
     add(menu_entry("Extensions (.pext)"), false, [this]() { open_settings("extensions"); });
     add(menu_entry("Check for updates", "", "rotate-cw"), false, [this]() { check_for_updates_now(); });
-    add(menu_entry("Keyboard shortcuts"), false, [this]() { open_settings("shortcuts"); });
+    add(menu_entry("Keyboard shortcuts"), false, [this]() { open_tab("horeyeus://shortcuts/", true); });
     add(menu_entry("Documentation", "", "circle-help"), false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
     add(menu_entry("Contact and support"), false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
     add(menu_entry("Developer tools", key("devtools"), "terminal"), false, [this]() { execute_command("devtools"); });
@@ -7093,6 +7104,36 @@ void BrowserApp::run_action(const std::string& id) {
             c->open_it();
         }, new Ctx{this, cm, host, open_it, app_alive_flag()});
     }
+    else if (id == "view_source") {
+        if (!current_tab_ || !current_tab_->web_view) return;
+        const std::string url = current_tab_->uri;
+        if (!source_viewable(url)) { show_status_toast("The source of this page cannot be shown: only web and file pages have a viewable source.", 5000); return; }
+        WebKitWebResource* res = webkit_web_view_get_main_resource(current_tab_->web_view);
+        if (!res) { show_status_toast("This page has not loaded yet.", 4000); return; }
+        struct Ctx { BrowserApp* app; WebKitWebResource* res; std::string url; std::shared_ptr<std::atomic<bool>> alive; };
+        auto* ctx = new Ctx{this, res, url, app_alive_flag()};
+        g_object_ref(res);
+        webkit_web_resource_get_data(res, nullptr, +[](GObject*, GAsyncResult* r, gpointer d) {
+            std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
+            gsize len = 0;
+            GError* err = nullptr;
+            unsigned char* data = webkit_web_resource_get_data_finish(c->res, r, &len, &err);
+            if (err) g_error_free(err);
+            g_object_unref(c->res);
+            if (!c->alive || !c->alive->load()) { if (data) g_free(data); return; }
+            if (!data) { c->app->show_status_toast("The source of this page is not available.", 4000); return; }
+            const bool cut = len > kSourceCap;
+            g_source_text.assign(reinterpret_cast<const char*>(data), cut ? kSourceCap : len);
+            g_free(data);
+            if (cut) g_source_text += "\n... (shown up to 5 MB, the page is larger)\n";
+            g_source_url = c->url;
+            BrowserApp* app = c->app;
+            for (const auto& t : app->tabs_) {
+                if (t->uri.rfind("horeyeus://source", 0) == 0) { app->select_tab(t.get()); app->load_uri_in_tab(t.get(), "horeyeus://source/"); return; }
+            }
+            app->open_tab("horeyeus://source/", true);
+        }, ctx);
+    }
     else if (id == "clear_data") {
         for (const auto& t : tabs_) if (t->uri.rfind("horeyeus://clear-data", 0) == 0) { select_tab(t.get()); return; }
         open_tab("horeyeus://clear-data/", true);
@@ -7865,7 +7906,7 @@ const char* palette_action_icon(const std::string& id) {
         {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
         {"reopen_tab", "rotate-cw"}, {"reopen_window", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
         {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
-        {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"clear_data", "trash"}, {"history", "clock"},
+        {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"clear_data", "trash"}, {"view_source", "code"}, {"history", "clock"},
         {"mute", "volume-x"}, {"print", "printer"}, {"settings", "sliders"}, {"menu", "ellipsis-vertical"},
         {"split", "layout-grid"}, {"ai_panel", "sparkles"}, {"zoom_in", "zoom-in"}, {"zoom_out", "zoom-in"}, {"zoom_reset", "zoom-in"},
         {"fullscreen", "layout-grid"}, {"devtools", "terminal"}};
@@ -9464,6 +9505,39 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
                 return 0;
             }, done);
         }).detach();
+        return;
+    }
+    if (host == "shortcuts") {
+        // The list comes from the keymap as it is now, so a rebound key shows up here.
+        auto q = [](const std::string& v) {
+            std::string o = "\"";
+            for (const char ch : v) {
+                if (ch == '"' || ch == '\\') { o += '\\'; o += ch; }
+                else if (static_cast<unsigned char>(ch) < 0x20) o += ' ';
+                else o += ch;
+            }
+            return o + "\"";
+        };
+        std::string rows = "[";
+        bool first = true;
+        for (const auto& a : keybinds::actions()) {
+            if (!first) rows += ",";
+            first = false;
+            rows += "{\"action\":" + q(a.label) + ",\"keys\":[";
+            bool fk = true;
+            for (const auto& c : app->keymap_.combos(a.id)) {
+                if (!fk) rows += ",";
+                fk = false;
+                rows += q(keybinds::display(c));
+            }
+            rows += "]}";
+        }
+        rows += "]";
+        send_html(shortcuts_help_html(rows, &app->config_));
+        return;
+    }
+    if (host == "source") {
+        send_html(source_view_html(g_source_url, g_source_text, &app->config_));
         return;
     }
     if (host == "page-info") {

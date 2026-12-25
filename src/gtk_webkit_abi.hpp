@@ -696,6 +696,11 @@ void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, co
 void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
                                          const gchar* base_uri);
 const gchar* webkit_web_view_get_uri(WebKitWebView* web_view);
+struct WebKitWebResource;
+WebKitWebResource* webkit_web_view_get_main_resource(WebKitWebView* web_view);
+void webkit_web_resource_get_data(WebKitWebResource* resource, GCancellable* cancellable, GAsyncReadyCallback callback,
+                                  gpointer user_data);
+unsigned char* webkit_web_resource_get_data_finish(WebKitWebResource* resource, GAsyncResult* result, gsize* length, GError** error);
 struct GTlsCertificate;
 gboolean webkit_web_view_get_tls_info(WebKitWebView* web_view, GTlsCertificate** certificate, guint* errors);
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
