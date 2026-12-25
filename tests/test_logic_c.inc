@@ -3,6 +3,7 @@
 #include <cctype>
 #include "../src/filter_list.hpp"
 #include "../src/tab_groups.hpp"
+#include "../src/ui_life.hpp"
 #include "../src/web_suggest.hpp"
 
 namespace logic_c_test {
@@ -699,6 +700,177 @@ static int run_logic_c_tests() {
         CHECK(!q.accept(d), "sequencer: cancel_all twice is fine");
         CHECK(!q.accept(12345), "sequencer: unknown id is rejected");
         CHECK(horeyeus::kWebSuggestTimeoutMs == 800, "sequencer: timeout constant is 800 ms");
+    }
+
+    // ==================== [life] closed tabs on disk, unload, lazy restore, recovery, links, context menu ====================
+    {
+        namespace ul = horeyeus::ui_life;
+        // item 1: closed tabs reach the disk only while tabs are kept across restarts
+        CHECK(ul::closed_tabs_may_persist(true, false), "life: restore_tabs on -> the closed list may be written");
+        CHECK(!ul::closed_tabs_may_persist(false, false), "life: restore_tabs off -> memory only");
+        CHECK(!ul::closed_tabs_may_persist(true, true), "life: Tor for the whole browser -> memory only");
+        CHECK(!ul::closed_tabs_may_persist(false, true), "life: both off -> memory only");
+        for (const char* ok : {"https://example.org/a?b=c", "http://example.org/", "file:///home/x/doc.html"})
+            CHECK(ul::closed_tab_address_ok(ok), std::string("life: closed address kept: ") + ok);
+        for (const char* no : {"", "about:blank", "horeyeus://home/", "horeyeus://reskins/", "horeyeus://page-info/", "goudp://host/room",
+                               "go://x", "data:text/html,hi", "javascript:alert(1)", "https://a/\nb", "https://x/@internal:tok:y",
+                               "ftp://example.org/"})
+            CHECK(!ul::closed_tab_address_ok(no), std::string("life: closed address refused: ") + no);
+        CHECK(!ul::closed_tab_address_ok("https://example.org/" + std::string(5000, 'a')), "life: a 5000 byte address is refused");
+
+        // A77: unload verdicts
+        {
+            ul::UnloadFacts f;
+            f.web_page = true;
+            f.tab_count = 3;
+            CHECK(ul::unload_verdict(f) == ul::UnloadVerdict::Ok, "life: plain background web tab unloads");
+            f.current = true;
+            CHECK(ul::unload_verdict(f) == ul::UnloadVerdict::Ok, "life: the current tab unloads when another tab exists");
+            f.tab_count = 1;
+            CHECK(ul::unload_verdict(f) == ul::UnloadVerdict::OnlyTab, "life: the only tab never unloads");
+            f = ul::UnloadFacts();
+            f.web_page = true;
+            f.tab_count = 2;
+            auto with = [&](auto setter) { ul::UnloadFacts g = f; setter(g); return ul::unload_verdict(g); };
+            CHECK(with([](ul::UnloadFacts& g) { g.pinned = true; }) == ul::UnloadVerdict::Pinned, "life: pinned tab refused");
+            CHECK(with([](ul::UnloadFacts& g) { g.playing_audio = true; }) == ul::UnloadVerdict::PlayingAudio, "life: audio tab refused");
+            CHECK(with([](ul::UnloadFacts& g) { g.private_tab = true; }) == ul::UnloadVerdict::PrivateTab, "life: private tab refused");
+            CHECK(with([](ul::UnloadFacts& g) { g.web_page = false; }) == ul::UnloadVerdict::NotWebPage, "life: built-in page refused");
+            CHECK(with([](ul::UnloadFacts& g) { g.loading = true; }) == ul::UnloadVerdict::Loading, "life: loading tab refused");
+            CHECK(with([](ul::UnloadFacts& g) { g.split_pane = true; }) == ul::UnloadVerdict::SplitPane, "life: split pane refused");
+            CHECK(with([](ul::UnloadFacts& g) { g.already_unloaded = true; }) == ul::UnloadVerdict::AlreadyUnloaded, "life: unloaded tab refused");
+            CHECK(std::string(ul::unload_refusal_text(ul::UnloadVerdict::Ok)).empty(), "life: Ok has no refusal text");
+            for (auto v : {ul::UnloadVerdict::AlreadyUnloaded, ul::UnloadVerdict::NotWebPage, ul::UnloadVerdict::PrivateTab, ul::UnloadVerdict::Pinned,
+                           ul::UnloadVerdict::PlayingAudio, ul::UnloadVerdict::Loading, ul::UnloadVerdict::SplitPane, ul::UnloadVerdict::OnlyTab})
+                CHECK(*ul::unload_refusal_text(v) != 0, "life: every refusal has a text");
+        }
+        CHECK(ul::neighbour_to_select(0, {false}) == -1, "life: neighbour of a lone tab: none");
+        CHECK(ul::neighbour_to_select(0, {false, false, false}) == 1, "life: neighbour prefers the right side");
+        CHECK(ul::neighbour_to_select(2, {false, false, false}) == 1, "life: last tab falls back to the left neighbour");
+        CHECK(ul::neighbour_to_select(1, {false, true, true, false}) == 0, "life: loaded left neighbour beats an unloaded right one");
+        CHECK(ul::neighbour_to_select(1, {true, true, true}) == 2, "life: all unloaded -> the right neighbour");
+        CHECK(ul::neighbour_to_select(2, {true, true, true}) == 1, "life: all unloaded, last tab -> the left neighbour");
+        CHECK(ul::neighbour_to_select(5, {false, false}) == -1, "life: index out of range -> none");
+
+        // A76: lazy restore
+        CHECK(ul::starts_unloaded(false, false, true), "life: a restored background tab starts unloaded");
+        CHECK(!ul::starts_unloaded(true, false, true), "life: the shown tab loads at once");
+        CHECK(!ul::starts_unloaded(false, false, false), "life: tabs opened any other way load at once");
+        CHECK(!ul::starts_unloaded(false, true, true), "life: private tabs are never lazy");
+        CHECK(ul::lazy_tab_title("https://www.example.org/path?q=1") == "example.org", "life: lazy title is the site name");
+        CHECK(ul::lazy_tab_title("https://user:pw@secret.example/x") == "secret.example", "life: lazy title never shows a password");
+        CHECK(ul::lazy_tab_title("horeyeus://settings/") == "settings", "life: lazy title of a built-in page");
+        CHECK(ul::lazy_tab_title("") == "New Tab", "life: lazy title of nothing");
+        CHECK(ul::lazy_tab_title("https://" + std::string(200, 'a') + ".org/").size() <= 60, "life: lazy title is short");
+        CHECK(ul::session_address("https://a.org/", "https://a.org/", true, "") == "https://a.org/", "life: unloaded tab writes its pending address");
+        CHECK(ul::session_address("about:blank", "https://a.org/", true, "about:blank") == "https://a.org/", "life: never about:blank for an unloaded tab");
+        CHECK(ul::session_address("https://a.org/x", "", false, "https://a.org/x") == "https://a.org/x", "life: loaded tab writes its address");
+        CHECK(ul::session_address("", "", false, "https://v.org/") == "https://v.org/", "life: view address as the last resort");
+        CHECK(ul::session_address("about:blank", "", false, "about:blank").empty(), "life: about:blank alone writes nothing");
+
+        // B92: recovery lock
+        CHECK(ul::recovery_lock_name(4242) == "running-4242.lock", "life: lock file name");
+        CHECK(ul::recovery_lock_pid("running-4242.lock") == 4242, "life: pid from lock file name");
+        for (const char* bad : {"running-.lock", "running-12a.lock", "running-1.lock.bak", "closed_tabs.txt", "running-99999999999.lock", "xrunning-1.lock", ""})
+            CHECK(ul::recovery_lock_pid(bad) == 0, std::string("life: not a lock file name: ") + bad);
+        {
+            const std::vector<ul::RecoveryTab> tabs = {{"https://a.org/", false}, {"https://b.org/x?y=1", true}, {"horeyeus://home/", false},
+                                                       {"file:///etc/passwd", false}, {"about:blank", false}, {"https://c.org/\nhttps://evil/", false}};
+            const std::string text = ul::serialize_recovery_lock(77, 123456, tabs);
+            CHECK(text.find("horeyeus://") == std::string::npos && text.find("file://") == std::string::npos && text.find("about:") == std::string::npos,
+                  "life: lock holds no internal, file or blank address");
+            CHECK(text.find("evil") == std::string::npos, "life: an address with a line break is dropped");
+            const ul::RecoveryLock l = ul::parse_recovery_lock(text);
+            CHECK(l.valid && l.pid == 77 && l.start == 123456, "life: lock round trip header");
+            CHECK(l.tabs.size() == 2 && l.tabs[0].url == "https://a.org/" && !l.tabs[0].pinned && l.tabs[1].url == "https://b.org/x?y=1" && l.tabs[1].pinned,
+                  "life: lock round trip tabs and pinned flag");
+            CHECK(!ul::parse_recovery_lock("").valid && !ul::parse_recovery_lock("garbage\npid 1\nstart 2\n").valid &&
+                      !ul::parse_recovery_lock("PWLOCK 1\npid x\nstart 2\n").valid && !ul::parse_recovery_lock("PWLOCK 1\npid 1\n").valid,
+                  "life: damaged lock files do not parse");
+            const ul::RecoveryLock hostile = ul::parse_recovery_lock("PWLOCK 1\r\npid 5\r\nstart 6\r\nhoreyeus://passwords/\r\nhttps://ok.org/\r\njavascript:1\r\n");
+            CHECK(hostile.valid && hostile.tabs.size() == 1 && hostile.tabs[0].url == "https://ok.org/", "life: a hand-edited lock only yields web addresses");
+            std::vector<ul::RecoveryTab> many;
+            for (int i = 0; i < 300; ++i) many.push_back({"https://h" + std::to_string(i) + ".org/", false});
+            CHECK(ul::parse_recovery_lock(ul::serialize_recovery_lock(1, 1, many)).tabs.size() == ul::kMaxRecoveryTabs, "life: lock holds at most 100 tabs");
+            CHECK(ul::serialize_recovery_lock(1, 1, {}) == "PWLOCK 1\npid 1\nstart 1\n", "life: an empty lock holds no address");
+        }
+        CHECK(ul::parse_proc_start_time("1234 (bash) S 1 1234 1234 34816 1234 4194304 100 0 0 0 1 2 0 0 20 0 1 0 987654 12345 600 18446744073709551615 0 0")
+                  == 987654, "life: /proc stat start time");
+        CHECK(ul::parse_proc_start_time("77 (my (odd) name) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 424242 1 1") == 424242,
+              "life: /proc stat with parentheses in the command name");
+        CHECK(ul::parse_proc_start_time("") == -1 && ul::parse_proc_start_time("1 (x) S 1 2") == -1, "life: short /proc stat gives -1");
+        CHECK(!ul::lock_owner_alive(false, 5, 5), "life: dead pid -> lock is stale");
+        CHECK(ul::lock_owner_alive(true, 5, 5), "life: same pid and start -> still running");
+        CHECK(!ul::lock_owner_alive(true, 5, 6), "life: reused pid -> lock is stale");
+        CHECK(ul::lock_owner_alive(true, 0, 6), "life: unknown start time -> assume running (no offer by mistake)");
+        {
+            const std::vector<ul::RecoveryTab> rec = {{"https://a.org/", false}, {"https://b.org/", true}, {"https://a.org/", false}, {"horeyeus://home/", false}};
+            CHECK(ul::recovery_to_offer(rec, {}).size() == 2, "life: offer drops duplicates and internal pages");
+            CHECK(ul::recovery_to_offer(rec, {"https://a.org/"}).size() == 1, "life: offer drops tabs that are already open");
+            CHECK(ul::recovery_to_offer(rec, {"https://a.org/", "https://b.org/"}).empty(), "life: nothing to offer when everything is open");
+            CHECK(ul::recovery_to_offer({}, {}).empty(), "life: nothing recovered, nothing offered");
+        }
+        CHECK(ul::recovery_offer_text(1) == "Prowseir closed unexpectedly. Restore your tab?", "life: offer text, one tab");
+        CHECK(ul::recovery_offer_text(5) == "Prowseir closed unexpectedly. Restore your 5 tabs?", "life: offer text, several tabs");
+
+        // A43: link clicks
+        using LO = ul::LinkOpen;
+        CHECK(ul::link_open_mode(true, true, 1, ul::kModCtrl) == LO::Background, "life: Ctrl+click -> background tab");
+        CHECK(ul::link_open_mode(true, true, 2, 0) == LO::Background, "life: middle click -> background tab");
+        CHECK(ul::link_open_mode(true, true, 1, ul::kModCtrl | ul::kModShift) == LO::Foreground, "life: Ctrl+Shift+click -> tab in front");
+        CHECK(ul::link_open_mode(true, true, 2, ul::kModShift) == LO::Foreground, "life: Shift+middle click -> tab in front");
+        CHECK(ul::link_open_mode(true, true, 1, 0) == LO::Normal, "life: plain click is untouched");
+        CHECK(ul::link_open_mode(true, true, 1, ul::kModShift) == LO::Normal, "life: Shift+click is untouched");
+        CHECK(ul::link_open_mode(true, true, 3, ul::kModCtrl) == LO::Normal, "life: right button is untouched");
+        CHECK(ul::link_open_mode(true, true, 1, ul::kModCtrl | ul::kModAlt) == LO::Normal, "life: Ctrl+Alt+click is untouched");
+        CHECK(ul::link_open_mode(true, true, 2, ul::kModSuper) == LO::Normal, "life: Super+middle is untouched");
+        CHECK(ul::link_open_mode(false, true, 2, 0) == LO::Normal, "life: not a link click -> untouched");
+        CHECK(ul::link_open_mode(true, false, 2, ul::kModCtrl) == LO::Normal, "life: a script's click without a gesture is untouched");
+        CHECK(ul::link_open_mode(true, true, 0, ul::kModCtrl) == LO::Normal, "life: no mouse button (script event) is untouched");
+        {
+            ul::TabMode m = ul::inherited_tab_mode(false, false, false);
+            CHECK(!m.isolated && !m.tor, "life: a normal tab opens normal tabs");
+            m = ul::inherited_tab_mode(true, false, false);
+            CHECK(m.isolated && !m.tor, "life: an isolated tab opens isolated tabs");
+            m = ul::inherited_tab_mode(true, true, false);
+            CHECK(m.isolated && m.tor, "life: a Tor tab opens Tor tabs");
+            m = ul::inherited_tab_mode(false, true, false);
+            CHECK(m.isolated && m.tor, "life: Tor implies isolated, never downgraded");
+            m = ul::inherited_tab_mode(false, false, true);
+            CHECK(m.isolated && !m.tor, "life: Tor for the whole browser keeps tabs isolated");
+        }
+
+        // A44: context menu text
+        CHECK(ul::menu_label_text("hello world") == "hello world", "life: short label unchanged");
+        CHECK(ul::menu_label_text("snake_case_name") == "snake case name", "life: no mnemonic underscores in a label");
+        CHECK(ul::menu_label_text("_Quit").find('_') == std::string::npos, "life: a leading underscore is gone too");
+        CHECK(ul::menu_label_text("a\n\n  b\t\tc") == "a b c", "life: white space collapses to one space");
+        CHECK(ul::menu_label_text(std::string("a\x01\x1b[31m" "b")) == "a[31m" "b", "life: control characters are dropped");
+        CHECK(ul::menu_label_text("<b>bold</b> & \"x\"") == "<b>bold</b> & \"x\"", "life: plain text kept as text (labels are never markup)");
+        CHECK(ul::menu_label_text(std::string(100, 'x')) == std::string(40, 'x') + "\xE2\x80\xA6", "life: label cut at 40 characters with an ellipsis");
+        {
+            std::string u;
+            for (int i = 0; i < 60; ++i) u += "\xC3\xA9";  // 60 x e-acute, 120 bytes
+            const std::string l = ul::menu_label_text(u);
+            CHECK(l.size() == 80 + 3, "life: label cut counts characters, not bytes");
+            CHECK(ul::menu_label_text(std::string("ok\xff\xfe" "ok")) == "okok", "life: invalid UTF-8 bytes are dropped");
+            CHECK(ul::menu_label_text(std::string("a\xC3")) == "a", "life: a cut-off character is dropped");
+        }
+        CHECK(ul::menu_label_text("   ").empty() && ul::menu_label_text("").empty(), "life: blank selection gives an empty label");
+        CHECK(ul::clean_selection(std::string(500, 'q')).size() == 200, "life: the searched text is capped at 200 characters");
+        {
+            std::string u;
+            for (int i = 0; i < 300; ++i) u += "\xE2\x82\xAC";
+            const std::string c = ul::clean_selection(u);
+            CHECK(c.size() == 600, "life: the 200 character cap counts characters");
+        }
+        CHECK(ul::clean_selection("  two\nwords \t") == "two words", "life: searched text is one trimmed line");
+        CHECK(ul::search_selection_label("ddg", "rust lang") == "Search DuckDuckGo for \xE2\x80\x9Crust lang\xE2\x80\x9D", "life: search label");
+        CHECK(ul::search_selection_label("brave", "x_y").find("Brave") != std::string::npos && ul::search_selection_label("brave", "x_y").find('_') == std::string::npos,
+              "life: search label names the engine, no underscore from the page");
+        CHECK(ul::search_engine_label("wiki") == "Wikipedia" && ul::search_engine_label("Startpage") == "Startpage" && ul::search_engine_label("scholar") == "Scholar" &&
+                  ul::search_engine_label("") == "DuckDuckGo" && ul::search_engine_label("custom") == "your search engine",
+              "life: engine names");
     }
     return 0;
 }
