@@ -339,6 +339,30 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html2, "data-post=\"cfg_ask_download\" checked"), "B38: the toggle follows the saved value");
     }
 
+    // ---- B39: start-up page ----
+    {
+        using horeyeus::UserConfig;
+        CHECK(UserConfig().startup_url.empty(), "B39: startup_url defaults to empty");
+        CHECK(UserConfig::valid_startup_url("https://example.com/a?b=1") && UserConfig::valid_startup_url("http://localhost:8080/") &&
+                  UserConfig::valid_startup_url("horeyeus://bookmarks/"),
+              "B39: http, https and horeyeus:// addresses are accepted");
+        for (const char* bad : {"", "javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "ftp://example.com/", "about:blank", "https://", "https://a b.com/",
+                                "https://example.com/\"x", "example.com", "HTTPS://example.com", "https://example.com/\r\nx=1"})
+            CHECK(!UserConfig::valid_startup_url(bad), std::string("B39: rejected: ") + bad);
+        UserConfig a;
+        a.startup_url = "https://example.org/start";
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.startup_url == "https://example.org/start", "B39: startup_url round-trips");
+        UserConfig c;
+        c.import_config_text("startup_url=javascript:alert(1)\n");
+        CHECK(c.startup_url.empty(), "B39: an invalid value in the file is dropped");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "general", &pm);
+        CHECK(pkg2_has(html, "Open a specific page at start-up") && pkg2_has(html, "id=\"cfg-startup\"") && pkg2_has(html, "value=\"https://example.org/start\"") &&
+                  pkg2_has(html, "post('cfg_startup_url:'"),
+              "B39: the settings row has the address field");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

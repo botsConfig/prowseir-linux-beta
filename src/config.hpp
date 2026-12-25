@@ -246,6 +246,7 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
     bool ask_download_location = false; // ask where to save each download (Settings -> General)
 
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
@@ -257,6 +258,17 @@ struct UserConfig {
     void reset_session_privacy_controls() {
         if (!std::isfinite(ui_scale)) ui_scale = 1.0;
         ui_scale = std::clamp(ui_scale, 0.75, 2.0);
+    }
+
+    // Address allowed for startup_url: http, https or horeyeus:// only, one line, no spaces or quote characters.
+    static bool valid_startup_url(const std::string& u) {
+        if (u.empty() || u.size() > 2000) return false;
+        const bool ok = u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("horeyeus://", 0) == 0;
+        if (!ok) return false;
+        const size_t scheme_end = u.find("://") + 3;
+        if (scheme_end >= u.size()) return false;  // no host or page after the scheme
+        for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
+        return true;
     }
 
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
@@ -998,6 +1010,8 @@ struct UserConfig {
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
             } else if (k == "ask_download_location") {
                 ask_download_location = (v == "1" || v == "true" || v == "on");
+            } else if (k == "startup_url") {
+                startup_url = valid_startup_url(v) ? v : "";
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1076,6 +1090,7 @@ struct UserConfig {
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "startup_url=" << startup_url << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1165,6 +1180,7 @@ struct UserConfig {
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "startup_url=" << startup_url << "\n"
             << beta.export_text();
     }
 };
