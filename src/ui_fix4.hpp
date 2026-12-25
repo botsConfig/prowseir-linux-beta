@@ -35,8 +35,11 @@ inline std::string pick_search_phrase(bool has_fetched, const std::string& fetch
 // by them) are applied before the answer, so the reload sees the new config. All messages of the request must qualify.
 inline bool act_applies_before_answer(const std::vector<std::string>& messages) {
     if (messages.empty() || messages.size() > 8) return false;
-    for (const std::string& m : messages)
-        if (m.size() > 64 || m.rfind("cfg_home_show:", 0) != 0) return false;
+    for (const std::string& m : messages) {
+        const bool show = m.size() <= 64 && m.rfind("cfg_home_show:", 0) == 0;
+        const bool pin = m.size() <= 8192 && m.rfind("cfg_home_pin:", 0) == 0;  // own start page tiles
+        if (!show && !pin) return false;
+    }
     return true;
 }
 

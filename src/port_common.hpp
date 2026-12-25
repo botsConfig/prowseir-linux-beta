@@ -11,6 +11,7 @@
 #include "page_actions.hpp"
 #include "platform.hpp"
 #include "site_modes.hpp"
+#include "start_tiles.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -168,6 +169,15 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         }
         cfg.save();
         r.pages_changed = true;
+    } else if (is("cfg_home_pin:")) {
+        // The user's own start page tiles: add, edit, remove, move (start_tiles.hpp).
+        const start_tiles::Applied a = start_tiles::apply(msg.substr(13), cfg.home_pins);
+        if (a.text != cfg.home_pins) {
+            cfg.home_pins = a.text;
+            cfg.save();
+        }
+        r.toast = a.message;
+        r.pages_changed = true;  // also after a refusal: the form waits for the page to come back
     } else if (is("cfg_home_bg:")) {
         const std::string v = msg.substr(12);
         cfg.home_background = v.empty() ? "" : UserConfig::sanitize_hex_color(v, "");
