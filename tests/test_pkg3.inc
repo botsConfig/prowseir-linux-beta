@@ -1,6 +1,325 @@
-// Tests for ideas package 3. Included by tests/test_suite.cpp after the CHECK macro.
+// Tests for ideas package 3 (downloads, history, error page, local-AI memory text, page message whitelist).
+// Included by tests/test_suite.cpp after the CHECK macro.
 // Include the headers under test here, the same way test_suite.cpp does.
+#include "../src/ai_core.hpp"
+#include "../src/ai_tiers.hpp"
+#include "../src/builtin_extra_pages.hpp"
+#include "../src/page_messages.hpp"
+#include "../src/vault.hpp"
 
 static int run_pkg3_tests() {
+    namespace hy = horeyeus;
+    auto has = [](const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; };
+    hy::UserConfig cfg;
+    cfg.bridge_token = "tokpkg3";
+
+    // ---- page message whitelist ----
+    {
+        namespace pm = hy::page_messages;
+        const char* wanted[] = {"reopen-closed", "site-pref-set", "site-pref-clear", "clear-data", "clear-site-data", "scroll-pos",
+                                "top-site-hide", "bookmark-edit", "bookmark-move", "session-save", "session-open", "session-delete",
+                                "download-open", "download-show", "download-copy-link", "cookie-delete", "password-generate",
+                                "history-remove", "autofill-save", "autofill-delete", "cfg_confirm_close", "cfg_force_dark", "cfg_search_keywords",
+                                "cfg_reset_defaults", "totp-refresh", "history-export", "download-retry", "hide-element", "gesture", "vault-export",
+                                "import-bookmarks-html", "set-default-browser"};
+        for (const char* n : wanted)
+            CHECK(pm::find(n) != nullptr || pm::find(std::string(n) + ":") != nullptr, std::string("whitelist accepts ") + n);
+        CHECK(pm::find("top-site-hide:") && pm::find("cfg_confirm_close:") && pm::find("cfg_force_dark:") && pm::find("cfg_search_keywords:") &&
+                  pm::find("history-export:") && pm::find("download-retry:"),
+              "payload messages are listed with ':'");
+        CHECK(pm::find("history-remove:") && pm::find("download-open:") && pm::find("download-show:") && pm::find("download-copy-link:"),
+              "messages the downloads and history pages post carry a payload");
+        CHECK(!pm::find("not-a-real-message") && !pm::find("history-remove-all:") && !pm::find("download-open") && !pm::find(""),
+              "unknown names are still rejected");
+        const auto posted = pm::posted_by("<script>post('history-remove:'+x);post('download-copy-link:'+y)</script>");
+        CHECK(posted.size() == 2 && posted[0] == "history-remove:" && posted[1] == "download-copy-link:", "names with a dash are scanned whole");
+        size_t seen_unique = 0;
+        for (const auto& m : pm::all()) {
+            int same = 0;
+            for (const auto& o : pm::all()) same += std::string(o.name) == m.name;
+            seen_unique += same == 1;
+        }
+        CHECK(seen_unique == pm::all().size(), "no message is listed twice");
+        // Every message the new pages post is on the list.
+        const std::vector<hy::DownloadItemInfo> dls = {{1, "a.zip", "https://e.org/a.zip", "/d/a.zip", "completed", 1.0, 2048}};
+        const std::vector<hy::HistoryEntry> hist = {{"https://e.org/", 100}};
+        for (const std::string& page : {hy::build_downloads_page_html(dls, cfg), hy::build_history_page_dated_html(hist, cfg, 200, 0)})
+            for (const auto& name : pm::posted_by(page)) CHECK(pm::find(name) != nullptr, "page posts '" + name + "' which is not on the whitelist");
+    }
+
+    // ---- B37 honest heading, folder note ----
+    {
+        const std::string page = hy::build_downloads_page_html({}, cfg, "/home/u/My <Files>");
+        CHECK(has(page, "This list clears when Prowseir closes. Your files stay in /home/u/My &lt;Files&gt;."), "downloads note names the folder, escaped");
+        CHECK(!has(page, "Session downloads") && has(page, "<h2>Downloads ("), "downloads heading no longer says Session");
+        CHECK(has(hy::build_downloads_page_html({}, cfg), "Your files stay in your Downloads folder."), "downloads note without a folder");
+    }
+
+    // ---- B2 empty and no-result states ----
+    {
+        const std::string d = hy::build_downloads_page_html({}, cfg);
+        CHECK(has(d, "No downloads yet") && has(d, "Files you download appear here (Ctrl+J)"), "empty downloads text");
+        CHECK(has(d, "No matches for \\u201c") && has(d, "Clear search") && has(d, "id=\"dl-nomatch\" hidden"), "downloads no-match text and Clear search link");
+        const std::string h = hy::build_history_page_html({}, cfg);
+        CHECK(has(h, "No history yet") && !has(h, "id=\"hist-empty\" hidden"), "empty history text is visible");
+        CHECK(has(h, "No matches for \\u201c") && has(h, "Clear search") && has(h, "id=\"hist-nomatch\" hidden"), "history no-match text and Clear search link");
+        const std::string h2 = hy::build_history_page_html({"https://a.example/"}, cfg);
+        CHECK(has(h2, "id=\"hist-empty\" hidden"), "empty history text is hidden while there are entries");
+    }
+
+    // ---- B1 history grouped by day ----
+    {
+        using hy::history_day_label;
+        const long long day = hy::history_days_from_civil(2026, 12, 25) * 86400;  // Friday 25 Dec 2026, 00:00 UTC
+        const long long now = day + 12 * 3600;
+        CHECK(history_day_label(now - 3600, now, 0) == "Today", "an hour ago is Today");
+        CHECK(history_day_label(day + 1, now, 0) == "Today", "start of today is Today");
+        CHECK(history_day_label(day - 1, now, 0) == "Yesterday", "last second of yesterday");
+        CHECK(history_day_label(day - 5 * 3600, now, 0) == "Yesterday", "yesterday evening");
+        CHECK(history_day_label(day - 2 * 86400 + 100, now, 0) == "Wednesday", "two days ago is a weekday name");
+        CHECK(history_day_label(day - 3 * 86400 + 100, now, 0) == "Tuesday", "three days ago");
+        CHECK(history_day_label(day - 6 * 86400 + 100, now, 0) == "Saturday", "six days ago is still a weekday name");
+        CHECK(history_day_label(day - 7 * 86400 + 100, now, 0) == "18 Dec 2026", "seven days ago is a date");
+        CHECK(history_day_label(hy::history_days_from_civil(2025, 1, 5) * 86400 + 5, now, 0) == "5 Jan 2025", "a year ago is a date");
+        CHECK(history_day_label(0, now, 0) == "Earlier" && history_day_label(-5, now, 0) == "Earlier", "unknown time is Earlier");
+        CHECK(history_day_label(now + 7200, now, 0) == "Today", "a time slightly in the future is Today");
+        // The viewer's calendar day decides: 23:00 UTC on the 24th is already the 25th two hours east.
+        const long long early = day + 1800;
+        CHECK(history_day_label(day - 3600, early, 0) == "Yesterday" && history_day_label(day - 3600, early, 2 * 3600) == "Today",
+              "the day boundary follows the time zone offset");
+        CHECK(history_day_label(day - 3600, early, -5 * 3600) == "Today" && history_day_label(day - 20 * 3600, early, -5 * 3600) == "Yesterday",
+              "a negative offset moves the boundary the other way");
+        int off = hy::history_local_utc_offset_sec(now);
+        CHECK(off > -15 * 3600 && off < 15 * 3600, "local offset is plausible");
+
+        const std::vector<hy::HistoryEntry> entries = {{"https://old.example/", day - 20 * 86400}, {"https://wed.example/", day - 2 * 86400 + 5},
+                                                         {"https://yest.example/", day - 100}, {"https://today.example/", now - 60}};
+        const std::string page = hy::build_history_page_dated_html(entries, cfg, now, 0);
+        const size_t p_today = page.find(">Today</h3>"), p_yest = page.find(">Yesterday</h3>"), p_wed = page.find(">Wednesday</h3>"), p_old = page.find(">5 Dec 2026</h3>");
+        CHECK(p_today != std::string::npos && p_yest != std::string::npos && p_wed != std::string::npos && p_old != std::string::npos, "all four headings are present");
+        CHECK(p_today < p_yest && p_yest < p_wed && p_wed < p_old, "headings are newest first");
+        const size_t u_today = page.find("data-url=\"https://today.example/\""), u_yest = page.find("data-url=\"https://yest.example/\""),
+                     u_wed = page.find("data-url=\"https://wed.example/\""), u_old = page.find("data-url=\"https://old.example/\"");
+        CHECK(p_today < u_today && u_today < p_yest && p_yest < u_yest && u_yest < p_wed && p_wed < u_wed && u_wed < p_old && p_old < u_old,
+              "each entry sits under its own heading");
+        // Two visits on one day share one heading.
+        const std::string two = hy::build_history_page_dated_html({{"https://a.example/", now - 100}, {"https://b.example/", now - 50}}, cfg, now, 0);
+        CHECK(two.find(">Today</h3>") != std::string::npos && two.find(">Today</h3>", two.find(">Today</h3>") + 1) == std::string::npos, "one heading per day");
+        // Without times the list stays flat.
+        CHECK(!has(hy::build_history_page_html({"https://a.example/"}, cfg), "data-day-head style"), "no headings without times");
+    }
+
+    // ---- B36 remove a single history entry ----
+    {
+        const std::string page = hy::build_history_page_dated_html({{"https://a.example/?q=\"1\"", 50}}, cfg, 100, 0);
+        CHECK(has(page, "aria-label=\"Remove from history\"") && has(page, "onclick=\"histRemove(this)\"") && has(page, "&times;"), "history row has the remove control");
+        CHECK(has(page, "post('history-remove:'+JSON.stringify({url:row.dataset.url}))") && has(page, "row.parentNode.removeChild(row)"), "remove posts the url and drops the row at once");
+        CHECK(has(page, "data-url=\"https://a.example/?q=&quot;1&quot;\""), "row url is escaped");
+    }
+
+    // ---- B26 more from this site ----
+    {
+        const std::string page = hy::build_history_page_dated_html({{"https://www.example.org/a?b=1", 50}, {"horeyeus://home/", 40}}, cfg, 100, 0);
+        CHECK(has(page, "data-host=\"") && has(page, "onclick=\"histSite(this);return false\"") && has(page, "title=\"More from this site\""), "history row has the site filter link");
+        CHECK(has(page, "function histSite(a){var i=document.getElementById('hist-q');i.value=a.dataset.host;filterHist();"), "the link fills the search box and applies the filter");
+        const std::string host = hy::site_modes::host_of_url("https://www.example.org/a?b=1");
+        CHECK(!host.empty() && has(page, "data-host=\"" + host + "\""), "the link carries the row's host");
+    }
+
+    // ---- B28 downloads row actions per state ----
+    {
+        hy::DownloadItemInfo done{7, "a.zip", "https://e.org/a.zip", "/d/a.zip", "completed", 1.0, 2048};
+        const std::string r = hy::build_download_row_html(done);
+        CHECK(has(r, ">Open</button>") && has(r, ">Show in folder</button>") && has(r, ">Copy link</button>") && !has(r, ">Cancel</button>") && !has(r, "Failed"),
+              "completed row has Open, Show in folder and Copy link");
+        CHECK(has(r, "data-act=\"open\" data-id=\"7\"") && has(r, "data-act=\"show\" data-id=\"7\"") && has(r, "data-act=\"link\" data-id=\"7\""), "buttons carry the row id");
+        hy::DownloadItemInfo run{8, "b.iso", "https://e.org/b.iso", "/d/b.iso", "downloading", 0.5, 1024};
+        const std::string rr = hy::build_download_row_html(run);
+        CHECK(has(rr, ">Cancel</button>") && !has(rr, ">Open</button>") && !has(rr, "Copy link") && has(rr, "width:50%"), "running row has Cancel and progress");
+        hy::DownloadItemInfo bad{9, "c.bin", "https://e.org/c.bin", "/d/c.bin", "failed: disk <full>", 0.2, 10};
+        const std::string rb = hy::build_download_row_html(bad);
+        CHECK(has(rb, ">Failed</span>") && has(rb, "disk &lt;full&gt;") && !has(rb, ">Open</button>") && !has(rb, ">Cancel</button>"), "failed row says Failed and the reason");
+        hy::DownloadItemInfo bare{10, "d.bin", "https://e.org/d", "", "failed", 0.0, 0};
+        const std::string rn = hy::build_download_row_html(bare);
+        CHECK(has(rn, ">Failed</span>") && !has(rn, "dl-reason"), "failed row without a reason shows only Failed");
+        hy::DownloadItemInfo can{11, "e.bin", "https://e.org/e", "/d/e.bin", "canceled", 0.1, 5};
+        CHECK(has(hy::build_download_row_html(can), ">Canceled</span>"), "canceled row says Canceled");
+        // The page posts the right messages for the buttons.
+        const std::string page = hy::build_downloads_page_html({done, run, bad}, cfg);
+        CHECK(has(page, "post('download-open:'+id)") && has(page, "post('download-show:'+id)") && has(page, "post('download-copy-link:'+id)") && has(page, "post('dl_cancel:'+id)"),
+              "the downloads page script posts open, show, copy link and cancel");
+        CHECK(page.find("id=\"dl-list\"") < page.find("data-id=\"9\"") && page.find("data-id=\"9\"") < page.find("data-id=\"8\"") && page.find("data-id=\"8\"") < page.find("data-id=\"7\""),
+              "newest download is on top");
+        CHECK(has(page, "Downloads (<span id=\"dl-count\">3</span>)"), "download count");
+    }
+
+    // ---- B45 live download details ----
+    {
+        CHECK(hy::download_progress_text(4404019, 18874368, 1205000) == "4.2 MB of 18 MB, 1.1 MB/s, about 12 s left", "progress text: " + hy::download_progress_text(4404019, 18874368, 1205000));
+        CHECK(hy::download_progress_text(4404019, 18874368, 0) == "4.2 MB of 18 MB", "no speed: size of total only");
+        CHECK(hy::download_progress_text(4404019, 0, 1205000) == "4.2 MB, 1.1 MB/s", "no total: size and speed, no time left");
+        CHECK(hy::download_progress_text(4404019, 0, 0).empty(), "nothing known: empty (the plain size is shown)");
+        CHECK(hy::download_progress_text(1000, 10000000, 100).find("about 28 h left") != std::string::npos, "hours: " + hy::download_progress_text(1000, 10000000, 100));
+        CHECK(hy::download_time_text(0.2) == "1 s" && hy::download_time_text(90) == "2 min" && hy::download_time_text(7200) == "2 h", "time left rounding");
+        CHECK(hy::download_human_bytes(512) == "512 B" && hy::download_human_bytes(1536) == "1.5 KB" && hy::download_human_bytes(10240) == "10 KB" && hy::download_human_bytes(2048) == "2 KB",
+              "human bytes");
+        hy::DownloadItemInfo d{5, "big.iso", "https://e.org/big.iso", "/d/big.iso", "downloading", 0.23, 4404019};
+        hy::DownloadLiveMap live;
+        live[5] = {18874368, 1205000};
+        const std::string row = hy::build_download_row_html(d, &live[5]);
+        CHECK(has(row, "downloading &middot; 4.2 MB of 18 MB, 1.1 MB/s, about 12 s left"), "row shows the live details");
+        CHECK(has(hy::build_download_row_html(d), "downloading &middot; 4.2 MB<"), "without live data the row shows the plain size");
+        CHECK(has(hy::build_download_row_html(d), hy::download_size_label(d.bytes)), "plain size is what was shown before");
+        const std::string json = hy::build_downloads_rows_json({d}, &live);
+        CHECK(has(json, "\"total\":18874368,\"speed\":1205000"), "row json carries total and speed");
+        CHECK(!has(hy::build_downloads_rows_json({d}), "\"total\"") && !has(hy::build_downloads_rows_json({d}), "\"speed\""), "row json omits them when unknown");
+        const std::string page = hy::build_downloads_page_html({d}, cfg, "", &live);
+        CHECK(has(page, "of 18 MB, 1.1 MB/s, about 12 s left") && has(page, "function dlProgress(d)") && has(page, "function dlLeft(s)") && has(page, "function dlHuman(b)"),
+              "page shows the details and its script has the same helpers");
+        CHECK(has(hy::build_downloads_update_js({d}, &live), "\"speed\":1205000"), "update script passes live data");
+    }
+
+    // ---- B77 runnable downloads ----
+    {
+        for (const char* n : {"a.sh", "A.RUN", "x.AppImage", "app.desktop", "p.deb", "p.rpm", "setup.EXE", "firmware.bin", "t.jar", "s.py", "archive.tar.sh"})
+            CHECK(hy::is_runnable_download(n), std::string(n) + " is runnable");
+        for (const char* n : {"a.txt", "script.sh.txt", "sh", "noext", "a.", "photo.png", "a.zip", "", ".sh.bak", "binary", "my.shx"})
+            CHECK(!hy::is_runnable_download(n), std::string("'") + n + "' is not runnable");
+        CHECK(hy::is_runnable_download(".sh"), "a dotfile named .sh has the extension sh");
+        hy::DownloadItemInfo run{1, "setup.sh", "https://e.org/setup.sh", "/d/setup.sh", "completed", 1.0, 10};
+        const std::string r = hy::build_download_row_html(run);
+        CHECK(has(r, "This file can run programs on your computer. Open only if you trust the site."), "runnable row has the warning");
+        CHECK(has(r, "data-act=\"open-check\" data-id=\"1\">Open</button>") && has(r, ">Open anyway</button>") && has(r, "data-act=\"open\" data-id=\"1\" style=\"display:none\""),
+              "Open only reveals Open anyway, which posts the open");
+        CHECK(!has(hy::build_download_row_html({2, "pic.png", "https://e.org/p", "/d/pic.png", "completed", 1.0, 10}), "can run programs") &&
+                  !has(hy::build_download_row_html({2, "pic.png", "https://e.org/p", "/d/pic.png", "completed", 1.0, 10}), "Open anyway"),
+              "safe file has no warning and opens at once");
+        CHECK(!has(hy::build_download_row_html({3, "setup.sh", "https://e.org/p", "/d/setup.sh", "downloading", 0.5, 10}), "can run programs"), "no warning while it is still downloading");
+        const std::string page = hy::build_downloads_page_html({run}, cfg);
+        CHECK(has(page, "a==='open-check'") && has(page, "oa.style.display=''") && !has(page, "confirm("), "the page script reveals the button without a dialog");
+        CHECK(has(hy::build_downloads_rows_json({run}), "\"runnable\":true") && has(hy::build_downloads_rows_json({{4, "a.zip", "u", "/d/a.zip", "completed", 1.0, 1}}), "\"runnable\":false"),
+              "row json says whether a file is runnable");
+        CHECK(has(page, "d.status==='completed'&&d.runnable"), "live rows show the warning too");
+    }
+
+    // ---- A73 retry failed downloads ----
+    {
+        const std::string r = hy::build_download_row_html({6, "c.bin", "https://e.org/c", "/d/c.bin", "failed: network down", 0.2, 10});
+        CHECK(has(r, "data-act=\"retry\" data-id=\"6\">Retry</button>"), "failed row has Retry");
+        CHECK(!has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "completed", 1.0, 10}), "Retry") &&
+                  !has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "downloading", 0.1, 10}), "Retry"),
+              "only failed rows have Retry");
+        const std::string page = hy::build_downloads_page_html({}, cfg);
+        CHECK(has(page, "post('download-retry:'+id)") && has(page, "dlBtn('Retry','retry',id,'btn-sm btn-primary')"), "Retry posts download-retry with the id");
+    }
+
+    // ---- FIX-4 the downloads page updates itself ----
+    {
+        const std::string page = hy::build_downloads_page_html({}, cfg);
+        CHECK(has(page, "window.__dlUpdate=function(rows)") && has(page, "function dlRender()"), "the page defines window.__dlUpdate");
+        CHECK(has(page, "r.dataset.status!==d.status") && has(page, "dlPatch(r,d)"), "rows are updated in place, not the whole page");
+        CHECK(!has(page, "location.reload"), "an update never reloads the page");
+        std::vector<hy::DownloadItemInfo> dls = {{3, "ev\"il</script>.zip", "https://e.org/x?a=1&b=2", "/d/x\\y.zip", "failed: no <space>\n", 0.25, 99},
+                                                  {4, "ok.zip", "https://e.org/ok", "/d/ok.zip", "downloading", 1.5, 5}};
+        const std::string json = hy::build_downloads_rows_json(dls);
+        CHECK(json.front() == '[' && json.back() == ']' && !has(json, "</script>") && !has(json, "<") && has(json, "\"id\":3,\"name\":\"ev\\\"il\\u003c/script\\u003e.zip\""),
+              "rows json is escaped for use inside a script");
+        CHECK(has(json, "\"status\":\"failed\",\"reason\":\"no \\u003cspace\\u003e\\u000a\"") && has(json, "\"pct\":25,\"bytes\":99") && has(json, "\"pct\":100"),
+              "rows json carries status, reason and progress");
+        CHECK(has(json, "\"path\":\"/d/x\\\\y.zip\"") && has(json, "\"url\":\"https://e.org/x?a=1\\u0026b=2\""), "rows json escapes backslashes and ampersands");
+        CHECK(hy::build_downloads_rows_json({}) == "[]", "no downloads is an empty array");
+        const std::string js = hy::build_downloads_update_js(dls);
+        CHECK(js.rfind("if(window.__dlUpdate)window.__dlUpdate([", 0) == 0 && js.back() == ';', "update script calls the page hook");
+        CHECK(hy::extra_json_string(std::string("a\xff") + "b\xe2\x80\xa8") == "\"a\\ufffdb\\u2028\"", "invalid UTF-8 and line separators are escaped");
+        CHECK(hy::extra_json_string("caf\xc3\xa9") == "\"caf\xc3\xa9\"", "valid UTF-8 passes through");
+    }
+
+    // ---- B27 error page causes ----
+    {
+        struct Case { const char* reason; const char* cause; const char* heading; const char* hint; };
+        const Case cases[] = {
+            {"Error resolving 'x.example': Name or service not known", "not-found", "This site could not be found", "Check the address for typing mistakes."},
+            {"Network is unreachable", "offline", "You appear to be offline", "Check your internet connection or Wi-Fi, then try again."},
+            {"Could not connect to server: Connection refused", "refused", "The site refused the connection", "Try again later."},
+            {"TLS error: certificate has expired", "certificate", "This connection is not secure", "Go back."},
+            {"Operation timed out", "timeout", "The site took too long to answer", "Try again in a moment."},
+            {"Something strange happened", "other", "This page did not load", "Try again in a moment."},
+        };
+        for (const auto& c : cases) {
+            const auto info = hy::classify_load_error(c.reason);
+            CHECK(info.cause == c.cause, std::string("cause of '") + c.reason + "' is " + c.cause + ", got " + info.cause);
+            const std::string page = hy::build_load_error_page_html(cfg, "https://a.example/", c.reason);
+            CHECK(has(page, std::string("<h1>") + c.heading + "</h1>") && has(page, c.hint) && has(page, std::string("data-cause=\"") + c.cause + "\""),
+                  std::string("error page heading and hint for ") + c.cause);
+            CHECK(has(page, ">Try again</a>") && has(page, "Technical details"), std::string("error page keeps Try again and details for ") + c.cause);
+            if (std::string(c.cause) == "certificate") {
+                CHECK(page.find(">Go back</button>") < page.find(">Try again</a>"), "certificate errors put Go back first");
+            } else {
+                CHECK(!has(page, ">Go back</button>"), std::string("only certificate errors offer Go back (") + c.cause + ")");
+            }
+        }
+        const std::string missing = hy::build_load_error_page_html(cfg, "https://a.example/m", "no such prowseir page");
+        CHECK(has(missing, "There is no such page") && !has(missing, "Try again") && has(missing, "data-cause=\"missing-page\""), "missing Prowseir page keeps no retry");
+    }
+
+    // ---- B46 slash focuses search ----
+    {
+        const std::vector<hy::VaultEntry> vault = {hy::VaultEntry{}};
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        struct P { std::string html; const char* id; };
+        hy::ReadingList rl;
+        const P pages[] = {{hy::build_downloads_page_html({}, cfg), "dl-q"}, {hy::build_history_page_html({"https://a.example/"}, cfg), "hist-q"},
+                           {hy::build_passwords_page_html(true, true, vault, on, ""), "pw-q"}, {hy::build_reading_page_html(rl, cfg, 1000), "reading-search"}};
+        for (const auto& p : pages) {
+            CHECK(has(p.html, std::string("document.getElementById('") + p.id + "')") && has(p.html, "e.key!=='/'") && has(p.html, "e.key!=='Escape'") &&
+                      has(p.html, "n==='INPUT'||n==='TEXTAREA'"),
+                  std::string("slash and Esc script present for ") + p.id);
+        }
+        CHECK(has(pages[0].html, "id=\"dl-q\"") && has(pages[1].html, "id=\"hist-q\"") && has(pages[2].html, "id=\"pw-q\""), "the search boxes exist");
+        CHECK(has(pages[2].html, "Clear search") && has(pages[2].html, "data-pw"), "passwords page filters its rows and has a no-match state");
+        // Esc clears the box and tells the page so the list is shown again.
+        CHECK(has(hy::slash_focus_script("x"), "q.value='';q.dispatchEvent(new Event('input'))"), "Esc clears and refreshes the list");
+    }
+
+    // ---- FIX-5b local-AI memory text comes from one place ----
+    {
+        namespace ai = hy::ai;
+        const ai::Tier& smallest = ai::tiers().front();
+        const std::string need = ai::free_ram_needed_text(smallest);  // e.g. "4.0 GB"
+        // The refusal reason names the same figure the page states.
+        ai::Hardware hw;
+        hw.disk_free_mb = 50000;
+        hw.ram_free_mb = 3584;  // exactly 3.5 GB
+        const ai::TierChoice no = ai::pick_tier(hw);
+        CHECK(!no.ok && has(no.reason, "needs about " + need + " free RAM, you have 3.5 GB"), "refusal reason: " + no.reason);
+        const std::string page = hy::build_ai_page_html(cfg);
+        CHECK(has(page, hy::extra_html_escape(ai::local_ram_note())) && has(ai::local_ram_note(), need), "AI page note states the same requirement as the refusal");
+        // The need always reads higher than what the refused user has, whatever the free memory.
+        for (std::uint64_t free_mb = 0; free_mb < ai::free_ram_needed_mb(smallest); free_mb += 37) {
+            hw.ram_free_mb = free_mb;
+            const ai::TierChoice c = ai::pick_tier(hw);
+            const std::string have = ai::gb_text_down(free_mb);
+            CHECK(!c.ok && c.reason == "needs about " + need + " free RAM, you have " + have + " GB", "reason at " + std::to_string(free_mb) + " MB: " + c.reason);
+            CHECK(std::stod(have) < std::stod(need), "the amount the user has reads lower than the need (" + have + " vs " + need + ")");
+        }
+        hw.ram_free_mb = ai::free_ram_needed_mb(smallest);
+        CHECK(ai::pick_tier(hw).ok && ai::pick_tier(hw).tier.name == smallest.name, "exactly the stated amount of free RAM picks the smallest model");
+        hw.ram_free_mb = ai::free_ram_needed_mb(smallest) - 1;
+        CHECK(!ai::pick_tier(hw).ok, "one MB less does not");
+        // Every model in the list shows its own requirement, from the same table.
+        for (const auto& t : ai::tiers()) {
+            CHECK(has(page, "value=\"" + t.model + "\">" + ai::tier_model_label(t) + "</option>"), "model list entry for " + t.model);
+            CHECK(has(ai::tier_model_label(t), "needs about " + ai::free_ram_needed_text(t) + " free RAM"), "label states the free RAM for " + t.model);
+        }
+        CHECK(ai::tier_model_label(smallest).rfind("Tiny: qwen2.5 1.5B", 0) == 0, "model labels keep their names");
+        // Units: one GB is 1024 MB, a need rounds up and an amount you have rounds down.
+        CHECK(ai::gb_text_up(1024) == "1.0" && ai::gb_text_up(1025) == "1.1" && ai::gb_text_down(1025) == "1.0" && ai::gb_text_near(1536) == "1.5", "GB text rounding");
+        CHECK(ai::free_ram_needed_mb(smallest) == smallest.need_mb * ai::kFreeRamHeadroomFactor, "the free RAM needed is the model need times the headroom factor");
+        // The page script shows the figures the status gives (the same texts), not its own arithmetic.
+        CHECK(has(page, "hw.need_text") && has(page, "hw.free_text") && has(page, "hw.total_text") && has(page, "hw.size_text") && !has(page, "/102.4") && !has(page, "size_mb/100"),
+              "the AI page shows the status texts, with no second calculation");
+    }
+
     return 0;
 }
