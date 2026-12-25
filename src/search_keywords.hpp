@@ -180,6 +180,124 @@ inline std::string field_unescape(const std::string& s) {
 
 }  // namespace search_keywords_detail
 
+namespace search_keywords_detail {
+
+// Parameter names that must never end up in a stored template.
+inline bool sensitive_name(const std::string& name) {
+    std::string n = lower_str(name);
+    for (const char* bad : {"password", "passwd", "pwd", "token", "csrf", "auth", "session", "key"})
+        if (n.find(bad) != std::string::npos) return true;
+    return false;
+}
+
+// For the search field itself only credential-like names count: "keyword" or "author" are normal search fields.
+inline bool credential_name(const std::string& name) {
+    std::string n = lower_str(name);
+    for (const char* bad : {"password", "passwd", "pwd", "token", "csrf"})
+        if (n.find(bad) != std::string::npos) return true;
+    return false;
+}
+
+// A literal "%s" in a kept part of the URL must not become a placeholder.
+inline std::string defuse_placeholder(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 1 < s.size() && s[i + 1] == 's') {
+            out += "%25";
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
+}
+
+inline std::string raw_param_name(const std::string& param) {
+    size_t eq = param.find('=');
+    return eq == std::string::npos ? param : param.substr(0, eq);
+}
+
+}  // namespace search_keywords_detail
+
+// Builds a keyword from a GET search form (the "add as search engine" action of a page's search field).
+//   action_url   the form's absolute action URL (http or https, no credentials in it)
+//   method       the form's method; "" means GET; anything but GET gives nullopt
+//   field_name   name of the search text field; its value becomes %s
+//   other_fields the other fields of the form (hidden inputs, selects ...), kept with percent-encoded name and value
+// The action's own query is kept, minus parameters named like the search field or like credentials. Other fields whose
+// names look like credentials (password, passwd, pwd, token, csrf, auth, session, key) are dropped.
+// The result has an empty key (the caller asks the user) and the host as its name.
+inline std::optional<SearchKeyword> keyword_from_form(const std::string& action_url, const std::string& method,
+                                                      const std::string& field_name,
+                                                      const std::vector<std::pair<std::string, std::string>>& other_fields) {
+    using namespace search_keywords_detail;
+    std::string m = lower_str(trim(method));
+    if (!m.empty() && m != "get") return std::nullopt;
+    if (field_name.empty() || credential_name(field_name)) return std::nullopt;
+    for (char c : field_name)
+        if (static_cast<unsigned char>(c) < 0x20) return std::nullopt;
+
+    std::string url = trim(action_url);
+    if (!is_http_url(url)) return std::nullopt;
+    size_t hash = url.find('#');
+    if (hash != std::string::npos) url.resize(hash);
+    size_t scheme_end = url.find("://") + 3;
+    size_t auth_end = url.find_first_of("/?", scheme_end);
+    std::string authority = url.substr(scheme_end, auth_end == std::string::npos ? std::string::npos : auth_end - scheme_end);
+    if (authority.empty() || authority.find('@') != std::string::npos) return std::nullopt;  // no credentials in a stored URL
+    for (char c : authority)
+        if (is_space(c) || static_cast<unsigned char>(c) < 0x20 || c == '%') return std::nullopt;
+
+    std::string path_part, query;
+    if (auth_end == std::string::npos) {
+        path_part = "/";
+    } else {
+        size_t q = url.find('?', auth_end);
+        path_part = url.substr(auth_end, q == std::string::npos ? std::string::npos : q - auth_end);
+        if (q != std::string::npos) query = url.substr(q + 1);
+        if (path_part.empty()) path_part = "/";
+    }
+
+    // Keep the action's own parameters, except the search field and anything credential-like.
+    std::string kept;
+    size_t pos = 0;
+    while (pos <= query.size()) {
+        size_t amp = query.find('&', pos);
+        std::string param = query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
+        pos = amp == std::string::npos ? query.size() + 1 : amp + 1;
+        if (param.empty()) continue;
+        std::string pname = raw_param_name(param);
+        if (pname == field_name || encode_query(field_name) == pname || sensitive_name(pname)) continue;
+        if (!kept.empty()) kept += '&';
+        kept += defuse_placeholder(param);
+    }
+    for (const auto& f : other_fields) {
+        if (f.first.empty() || f.first == field_name || sensitive_name(f.first)) continue;
+        bool ctl = false;
+        for (char c : f.first) if (static_cast<unsigned char>(c) < 0x20) ctl = true;
+        if (ctl) continue;
+        if (!kept.empty()) kept += '&';
+        kept += encode_query(f.first) + "=" + encode_query(f.second);
+    }
+    if (!kept.empty()) kept += '&';
+    kept += encode_query(field_name) + "=%s";
+
+    SearchKeyword kw;
+    kw.url_template = url.substr(0, scheme_end) + authority + defuse_placeholder(path_part) + "?" + kept;
+    // Name: the host, lowercase, without port and a leading "www.".
+    std::string host = lower_str(authority);
+    if (!host.empty() && host[0] == '[') {
+        size_t close = host.find(']');
+        if (close != std::string::npos) host = host.substr(0, close + 1);
+    } else {
+        size_t colon = host.find(':');
+        if (colon != std::string::npos) host = host.substr(0, colon);
+    }
+    if (host.compare(0, 4, "www.") == 0 && host.size() > 4) host = host.substr(4);
+    kw.name = host;
+    if (!is_http_url(kw.url_template) || !has_s(kw.url_template)) return std::nullopt;
+    return kw;
+}
+
 // "w rust lang" -> the Wikipedia search URL. nullopt for a lone keyword, an unknown keyword, or text that starts
 // with a URL scheme. Keys match case-insensitively; when a key appears twice in the list the last entry wins.
 inline std::optional<std::string> expand_keyword(const std::vector<SearchKeyword>& list, const std::string& typed) {

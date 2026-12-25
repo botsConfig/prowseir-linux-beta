@@ -253,6 +253,64 @@ static int run_logic_b_keyword_tests() {
     return 0;
 }
 
+static int run_logic_b_form_keyword_tests() {
+    using namespace horeyeus;
+    using Fields = std::vector<std::pair<std::string, std::string>>;
+
+    // plain GET form
+    auto k = keyword_from_form("https://www.Example.com/search", "GET", "q", {});
+    CHECK(k && k->key.empty() && k->name == "example.com" && k->url_template == "https://www.Example.com/search?q=%s",
+          "plain GET form");
+    // the result must be usable as a keyword
+    {
+        SearchKeyword use = *k;
+        use.key = "ex";
+        auto r = expand_keyword({use}, "ex hello world");
+        CHECK(r && *r == "https://www.Example.com/search?q=hello%20world", "built template expands");
+        CHECK(!parse_keywords(serialize_keywords({use})).empty() && parse_keywords(serialize_keywords({use}))[0].key == "ex",
+              "built template survives serialize/parse");
+    }
+    // method: empty and any case of get are GET
+    CHECK(keyword_from_form("http://a.com/s", "", "q", {}), "empty method is GET");
+    CHECK(keyword_from_form("http://a.com/s", " get ", "q", {}), "lowercase get with space");
+    CHECK(!keyword_from_form("http://a.com/s", "POST", "q", {}), "POST rejected");
+    CHECK(!keyword_from_form("http://a.com/s", "post", "q", {}), "post rejected");
+    CHECK(!keyword_from_form("http://a.com/s", "dialog", "q", {}), "other method rejected");
+    // only absolute http(s) actions
+    CHECK(!keyword_from_form("/search", "get", "q", {}), "relative action rejected");
+    CHECK(!keyword_from_form("javascript:void(0)", "get", "q", {}), "javascript rejected");
+    CHECK(!keyword_from_form("ftp://a.com/s", "get", "q", {}), "ftp rejected");
+    CHECK(!keyword_from_form("", "get", "q", {}), "empty action rejected");
+    CHECK(!keyword_from_form("https://user:pw@a.com/s", "get", "q", {}), "credentials in action rejected");
+    CHECK(!keyword_from_form("https://a.com/s", "get", "", {}), "empty field name rejected");
+    CHECK(!keyword_from_form("https://a.com/s", "get", "password", {}), "password search field rejected");
+    CHECK(keyword_from_form("https://a.com/s", "get", "keyword", {}), "'keyword' is a fine search field name");
+    // existing query kept, other fields kept and encoded, search field last
+    k = keyword_from_form("https://search.example.org:8080/find?lang=en&safe=1#frag", "get", "query",
+                          Fields{{"cat", "a b&c"}, {"t\xc3\xa9", "\xe2\x82\xac"}});
+    CHECK(k && k->name == "search.example.org" &&
+              k->url_template == "https://search.example.org:8080/find?lang=en&safe=1&cat=a%20b%26c&t%C3%A9=%E2%82%AC&query=%s",
+          "existing query and other fields kept");
+    k = keyword_from_form("https://a.com", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/?q=%s", "empty path becomes /");
+    k = keyword_from_form("https://a.com/s?q=old&x=1", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/s?x=1&q=%s", "old value of the search field replaced");
+    k = keyword_from_form("https://a.com/s?", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/s?q=%s", "empty query");
+    // sensitive fields dropped, in other fields and in the action's own query
+    k = keyword_from_form("https://a.com/s?sessionid=1&token=abc&ok=1", "get", "q",
+                          Fields{{"password", "x"}, {"Passwd", "x"}, {"pwd", "x"}, {"csrf_token", "x"}, {"_csrf", "x"},
+                                 {"auth", "x"}, {"X-Auth-Key", "x"}, {"session", "x"}, {"api_key", "x"}, {"apikey", "x"},
+                                 {"lang", "en"}});
+    CHECK(k && k->url_template == "https://a.com/s?ok=1&lang=en&q=%s", "sensitive fields dropped");
+    // a literal %s in the action cannot create a second placeholder
+    k = keyword_from_form("https://a.com/%s/s?a=%s", "get", "q", Fields{{"v", "%s"}});
+    CHECK(k && k->url_template == "https://a.com/%25s/s?a=%25s&v=%25s&q=%s", "literal %s defused");
+    auto r = expand_keyword({{"a", "A", k->url_template}}, "a hi");
+    CHECK(r && *r == "https://a.com/%25s/s?a=%25s&v=%25s&q=hi", "only the search field is replaced");
+    return 0;
+}
+
 static int run_logic_b_sessions_tests() {
     using namespace horeyeus;
     namespace fs = std::filesystem;
@@ -389,10 +447,219 @@ static int run_logic_b_sessions_tests() {
     return 0;
 }
 
+static int run_logic_b_reader_hidden_tests() {
+    using horeyeus::Perm;
+    using horeyeus::SitePrefs;
+
+    // A69 reader default
+    SitePrefs sp;
+    CHECK(!sp.reader_default("r.com"), "reader off by default");
+    sp.set_reader_default("R.com", true);
+    CHECK(sp.reader_default("r.com") && sp.reader_default("R.COM"), "reader on, host normalized");
+    CHECK(sp.hosts().size() == 1, "reader alone makes a host");
+    sp.set_reader_default("nope", false);
+    CHECK(sp.hosts().size() == 1, "turning off an unknown host adds nothing");
+    sp.set_reader_default("bad host", true);
+    CHECK(sp.hosts().size() == 1, "invalid host ignored");
+    SitePrefs back = SitePrefs::parse(sp.serialize());
+    CHECK(back == sp && back.reader_default("r.com"), "reader round trip");
+    CHECK(sp.serialize().find("reader=1") != std::string::npos, "reader line written");
+    sp.set_reader_default("r.com", false);
+    CHECK(sp.hosts().empty() && !sp.reader_default("r.com"), "reader off removes the host");
+
+    // old format (first version of this header) loads with reader false and no hidden selectors
+    SitePrefs old = SitePrefs::parse("[old.com]\nzoom=1.5\ncamera=allow\nuser_agent=X%2F1\n");
+    CHECK(!old.reader_default("old.com") && old.hidden_selectors("old.com").empty(), "old file: reader false, none hidden");
+    CHECK(*old.zoom("old.com") == 1.5 && old.permission("old.com", "camera") == Perm::Allow && old.user_agent("old.com") == "X/1",
+          "old file keeps its settings");
+    CHECK(SitePrefs::parse("[x.com]\nreader=0\n").hosts().empty(), "reader=0 makes no host");
+    CHECK(SitePrefs::parse("[x.com]\nreader=true\n").reader_default("x.com"), "reader=true accepted");
+    CHECK(!SitePrefs::parse("[x.com]\nreader=maybe\nzoom=1\n").reader_default("x.com"), "unknown reader value is off");
+
+    // A78 hidden selectors
+    SitePrefs h;
+    CHECK(h.hidden_selectors("h.com").empty(), "none hidden by default");
+    CHECK(h.add_hidden_selector("h.com", "div.cookie-banner"), "add");
+    CHECK(h.add_hidden_selector("h.com", "  #ad > .x:not(.y)  "), "add trims");
+    CHECK(h.add_hidden_selector("h.com", "a[href^=\"https://x.com/?a{\"]") == false, "brace inside quotes still rejected");
+    CHECK(h.add_hidden_selector("h.com", "a[href^=\"https://x.com/\"], a[title='q']"), "quotes and brackets ok");
+    CHECK(h.add_hidden_selector("h.com", "div.cookie-banner"), "duplicate counts as stored");
+    CHECK(h.hidden_selectors("h.com").size() == 3, "deduped");
+    CHECK(h.hidden_selectors("h.com")[1] == "#ad > .x:not(.y)", "stored trimmed, in order");
+    CHECK(h.hidden_selectors("other.com").empty(), "per host");
+
+    // rejection
+    const char* bad[] = {"", "   ", "a{b", "a}b", "a<b", "a */ b", "a/* b", "@import x", "a\nb", "a\tb", "a\x01" "b",
+                         "a\x7f" "b", "a[href", "a)", "a(b", "a]", "a[b=\"x]", "a\\", "a[b='x'", "p\\{x"};
+    for (const char* b : bad) {
+        CHECK(!h.add_hidden_selector("h.com", b), std::string("rejected selector: ") + b);
+    }
+    CHECK(h.add_hidden_selector("h.com", "a\\:b"), "escaped colon is fine");
+    CHECK(h.add_hidden_selector("h.com", "\xc3\xa9l\xc3\xa9ment"), "non-ASCII selector is fine");
+    CHECK(!h.add_hidden_selector("bad host", "div"), "invalid host rejected");
+    CHECK(!h.add_hidden_selector("", "div"), "empty host rejected");
+    std::string s300(300, 'a'), s301(301, 'a');
+    CHECK(h.add_hidden_selector("len.com", s300), "300 bytes accepted");
+    CHECK(!h.add_hidden_selector("len.com", s301), "301 bytes rejected");
+
+    // cap of 100
+    SitePrefs cap;
+    for (int i = 0; i < 100; ++i) CHECK(cap.add_hidden_selector("cap.com", ".c" + std::to_string(i)), "add up to cap");
+    CHECK(!cap.add_hidden_selector("cap.com", ".one-too-many"), "101st rejected");
+    CHECK(cap.add_hidden_selector("cap.com", ".c5"), "duplicate at the cap is still stored");
+    CHECK(cap.hidden_selectors("cap.com").size() == 100, "cap holds");
+    CHECK(cap.add_hidden_selector("cap2.com", ".c0"), "cap is per host");
+
+    // round trip with odd bytes
+    SitePrefs rt;
+    rt.add_hidden_selector("rt.com", "a[title=\"100%\"] \xff\xfe");
+    rt.add_hidden_selector("rt.com", "a[title='%41']");
+    rt.add_hidden_selector("rt.com", ".tail ");
+    rt.set_reader_default("rt.com", true);
+    rt.set_zoom("rt.com", 1.2);
+    SitePrefs rt2 = SitePrefs::parse(rt.serialize());
+    CHECK(rt == rt2, "hidden + reader round trip");
+    CHECK(rt2.hidden_selectors("rt.com") == rt.hidden_selectors("rt.com") && rt2.hidden_selectors("rt.com").size() == 3,
+          "selectors identical after round trip");
+    CHECK(h == SitePrefs::parse(h.serialize()), "hidden round trip, second set");
+    CHECK(rt.serialize().find('\r') == std::string::npos, "no raw CR in output");
+    // a hand-edited file with a bad selector line: the bad one is dropped, the rest stays
+    SitePrefs tol = SitePrefs::parse("[t.com]\nhidden=ok\nhidden=a{b\nhidden=ok\nhidden=\nhidden=.two\n");
+    CHECK((tol.hidden_selectors("t.com") == std::vector<std::string>{"ok", ".two"}), "bad hidden lines dropped on parse");
+
+    // clear
+    rt.clear_hidden_selectors("rt.com");
+    CHECK(rt.hidden_selectors("rt.com").empty() && rt.reader_default("rt.com") && rt.zoom("rt.com"), "clear only hidden");
+    rt.set_reader_default("rt.com", false);
+    rt.clear_zoom("rt.com");
+    CHECK(rt.hosts().empty(), "host disappears when last setting is gone");
+    cap.clear_hidden_selectors("cap.com");
+    CHECK(cap.hidden_selectors("cap.com").empty() && cap.hosts() == std::vector<std::string>{"cap2.com"}, "clear removes empty host");
+
+    // json
+    SitePrefs j;
+    j.set_reader_default("j.com", true);
+    j.add_hidden_selector("j.com", ".a");
+    j.add_hidden_selector("j.com", ".b\"quote");  // quote unbalanced: rejected
+    j.add_hidden_selector("j.com", ".b");
+    std::string js = j.to_json();
+    CHECK(js.find("\"reader\":true") != std::string::npos, "json reader true");
+    CHECK(js.find("\"hidden\":2") != std::string::npos, "json hidden count");
+    CHECK(js.find(".a") == std::string::npos, "json does not list the selectors");
+    j.set_reader_default("j.com", false);
+    CHECK(j.to_json().find("\"reader\":false") != std::string::npos, "json reader false");
+    return 0;
+}
+
+static int run_logic_b_autosave_tests() {
+    using namespace horeyeus;
+    namespace fs = std::filesystem;
+    fs::path root = platform::temp_root_dir() / ("prowseir-autosave-test-" + std::to_string(platform::current_pid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::string dir = (root / "sess").string();
+    auto mk = [](int n) {
+        std::vector<SessionTab> v;
+        for (int i = 0; i < n; ++i) v.push_back({"https://site" + std::to_string(n) + ".example/" + std::to_string(i), "T\t" + std::to_string(n), i == 0});
+        return v;
+    };
+    auto first_url = [&](int idx) {  // does autosave-<idx> exist?
+        std::error_code e;
+        return fs::exists(fs::path(dir) / (".autosave-" + std::to_string(idx) + ".session"), e);
+    };
+
+    CHECK(!last_autosave(dir), "no autosave in a missing dir");
+    CHECK(clear_autosaves(dir), "clear in a missing dir is fine");
+    CHECK(autosave_session(dir, {}), "empty tab list writes nothing");
+    CHECK(!fs::exists(dir), "empty autosave did not create the dir");
+
+    // rotation with keep = 3
+    for (int n = 1; n <= 5; ++n) CHECK(autosave_session(dir, mk(n), 3), "autosave " + std::to_string(n));
+    CHECK(first_url(1) && first_url(2) && first_url(3) && !first_url(4), "exactly 3 files kept");
+    {
+        auto last = last_autosave(dir);
+        CHECK(last && last->size() == 5 && (*last)[0].url == "https://site5.example/0" && (*last)[0].pinned, "newest is autosave-1");
+        CHECK((*last)[2].title == "T\t5" && !(*last)[2].pinned, "tab fields round trip");
+        std::vector<SessionTab> t2, t3;
+        CHECK(sessions_store_detail::read_session_file(fs::path(dir) / ".autosave-2.session", true, t2) && t2.size() == 4, "autosave-2 holds the previous one");
+        CHECK(sessions_store_detail::read_session_file(fs::path(dir) / ".autosave-3.session", true, t3) && t3.size() == 3, "autosave-3 holds the one before");
+    }
+    // identical tabs do not rotate
+    CHECK(autosave_session(dir, mk(5), 3), "same tabs again");
+    {
+        std::vector<SessionTab> t2;
+        CHECK(sessions_store_detail::read_session_file(fs::path(dir) / ".autosave-2.session", true, t2) && t2.size() == 4, "no copy was rotated");
+    }
+    // never visible in list_sessions, never collides with a user session
+    CHECK(list_sessions(dir).empty(), "autosaves are not listed");
+    CHECK(save_named_session(dir, "autosave-1", mk(2)) && save_named_session(dir, ".autosave-1", mk(1)), "user sessions named like autosaves (both map to one file)");
+    CHECK((list_sessions(dir) == std::vector<std::string>{"autosave-1"}), "user session listed once");
+    CHECK(sanitize_session_name(".autosave-1") == "autosave-1", "leading dot stripped, so no collision");
+    CHECK(last_autosave(dir)->size() == 5, "autosave untouched by user sessions");
+    CHECK(load_named_session(dir, "autosave-1").size() == 1, "user session content is its own");
+    CHECK(delete_session(dir, "autosave-1"), "delete user session");
+    CHECK(last_autosave(dir)->size() == 5, "delete did not touch autosaves");
+
+    // owner only, no temp left
+    {
+        auto perms = fs::status(fs::path(dir) / ".autosave-1.session").permissions();
+        CHECK((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "autosave is owner-only");
+        CHECK(!fs::exists(fs::path(dir) / ".autosave.tmp"), "no temp file left");
+    }
+
+    // damaged newest falls back to the next
+    {
+        std::ofstream(fs::path(dir) / ".autosave-1.session", std::ios::trunc) << "PROWSEIR-SESSION 1\n0\thttps://half.exam";  // cut off
+    }
+    {
+        auto last = last_autosave(dir);
+        CHECK(last && last->size() == 4, "cut-off newest falls back to autosave-2");
+    }
+    {
+        std::ofstream(fs::path(dir) / ".autosave-2.session", std::ios::trunc) << "not a session\n";
+        auto last = last_autosave(dir);
+        CHECK(last && last->size() == 3, "foreign file falls back to autosave-3");
+    }
+    {
+        std::ofstream(fs::path(dir) / ".autosave-3.session", std::ios::trunc) << "PROWSEIR-SESSION 1\nbad line\n";
+        CHECK(!last_autosave(dir), "all damaged gives nullopt");
+        std::ofstream(fs::path(dir) / ".autosave-1.session", std::ios::trunc) << "PROWSEIR-SESSION 1\n";  // empty session
+        CHECK(!last_autosave(dir), "an empty autosave does not count");
+        std::ofstream(fs::path(dir) / ".autosave-1.session", std::ios::trunc) << "";
+        CHECK(!last_autosave(dir), "a zero-byte file does not count");
+    }
+    // a new autosave after damage works and wins
+    CHECK(autosave_session(dir, mk(2), 3), "autosave after damage");
+    {
+        auto last = last_autosave(dir);
+        CHECK(last && last->size() == 2, "fresh autosave is returned");
+    }
+
+    // lowering keep removes the extra files
+    CHECK(autosave_session(dir, mk(6), 1), "keep = 1");
+    CHECK(first_url(1) && !first_url(2) && !first_url(3), "keep = 1 leaves one file");
+    CHECK(last_autosave(dir)->size() == 6, "newest after keep = 1");
+    CHECK(autosave_session(dir, mk(7), 0) && last_autosave(dir)->size() == 7, "keep below 1 is treated as 1");
+    CHECK(autosave_session(dir, mk(8), 999) && last_autosave(dir)->size() == 8, "keep above the limit is clamped");
+
+    // clear
+    CHECK(save_named_session(dir, "keepme", mk(1)), "a user session to keep");
+    CHECK(clear_autosaves(dir), "clear");
+    CHECK(!last_autosave(dir), "nothing left after clear");
+    CHECK(!first_url(1) && !first_url(2), "files gone");
+    CHECK(load_named_session(dir, "keepme").size() == 1, "clear keeps user sessions");
+    CHECK(clear_autosaves(dir), "clear twice is fine");
+    fs::remove_all(root, ec);
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
+    if (run_logic_b_reader_hidden_tests() != 0) return 1;
     if (run_logic_b_keyword_tests() != 0) return 1;
+    if (run_logic_b_form_keyword_tests() != 0) return 1;
     if (run_logic_b_sessions_tests() != 0) return 1;
+    if (run_logic_b_autosave_tests() != 0) return 1;
     return 0;
 }
