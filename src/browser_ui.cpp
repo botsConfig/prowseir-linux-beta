@@ -1617,6 +1617,9 @@ void BrowserApp::fit_tabs_to_window() {
         const int strip_w = avail;
         if (gtk_widget_get_parent(new_tab_btn_) == tab_row_)  // the + button, its padding and the box spacing
             avail -= std::max(px(36), static_cast<int>(gtk_widget_get_allocated_width(new_tab_btn_))) + 6;
+        if (auto* sb = static_cast<GtkWidget*>(g_object_get_data(tab_row_, "tab-search-btn")))  // [fix] item 8: the tab search button
+            if (gtk_widget_get_parent(sb) == tab_row_ && gtk_widget_get_visible(sb))
+                avail -= std::max(px(36), static_cast<int>(gtk_widget_get_allocated_width(sb))) + 6;
         const chrome::Metrics m = chrome::metrics(config_.beta.get(beta::kDensity), place);
         const int smallest = px(chrome::tab_min_width(config_.tab_min_size, m));
         const int active_min = active_pinned ? 0 : px(120);  // a pinned active tab needs no extra room from the others
@@ -4089,6 +4092,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     }
 
     const bool first_run = !config_.beta.prompted;
+    if (!config_.restore_tabs) {  // [fix] item 9: with "reopen my tabs" off, no saved tab groups are left behind
+        std::error_code gec;
+        fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
+    }
     const std::vector<port::SavedTab> session = port::load_open_session(config_, UserConfig::data_root_dir());
     std::vector<std::string> reopen;
     for (const auto& st : session) reopen.push_back(st.url);
@@ -4284,6 +4291,24 @@ void BrowserApp::build_window() {
         return 1;
     }), this, nullptr, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), new_tab_btn_, 0, 0, 2);
+    // [fix] item 8: the "v" button next to "+" opens the tab search popover (same as Ctrl+Shift+E). Built like the + button.
+    {
+        GtkWidget* sbtn = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(sbtn), "icon-btn");
+        GtkWidget* sbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(sbox), gtk_label_new("\xE2\x96\xBE"), 0, 0, 0);
+        gtk_widget_set_halign(sbox, GTK_ALIGN_CENTER);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(sbtn), sbox);
+        gtk_widget_set_name(sbtn, "tab-search-btn");
+        gtk_widget_set_halign(sbtn, GTK_ALIGN_START);
+        gtk_widget_set_tooltip_text(sbtn, "Search tabs (Ctrl+Shift+E)");
+        horeyeus_signal_connect(sbtn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            static_cast<BrowserApp*>(d)->toggle_tab_search();
+        }), this);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), sbtn, 0, 0, 2);
+        g_object_set_data(tab_row_, "tab-search-btn", sbtn);
+    }
 
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll_), tab_row_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_bar_), tab_scroll_, 1, 1, 0);
@@ -6076,6 +6101,7 @@ bool BrowserApp::tab_strip_press(GdkEvent* ev) {
     };
     for (const auto& t : tabs_) if (inside(t->tab_box)) return false;
     if (inside(new_tab_btn_)) return false;
+    if (tab_row_ && inside(static_cast<GtkWidget*>(g_object_get_data(tab_row_, "tab-search-btn")))) return false;  // [fix] item 8
     if (button == 3) show_recent_closed_menu(ev);
     else open_tab(config_.new_tab_url(), true);
     return true;
@@ -10302,6 +10328,10 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         const int64_t now_s = static_cast<int64_t>(std::time(nullptr));
         const int64_t since = span_s > 0 ? now_s - span_s : 0;
         if (what.count("history")) app->privacy_.clear_history_since(since);
+        if (what.count("history") && span_s == 0) {  // [fix] item 9: the saved tab groups go with the history of everything
+            std::error_code gec;
+            fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
+        }
         if (what.count("closed_tabs")) {
             if (span_s > 0) g_closed_tabs.clear_since(since); else g_closed_tabs.clear();
             closed_tabs_save();

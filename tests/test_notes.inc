@@ -283,6 +283,44 @@ static int run_notes_tests() {
               "min font: web pages only, clamped to 0-24");
     }
 
+    // [fix] item 7: start page tips and hidden cards (cfg_home_show: names tips, card-<id>, cards)
+    {
+        namespace port = horeyeus::port;
+        horeyeus::keybinds::Keymap km;
+        horeyeus::site_modes::Rules sr;
+        const std::string root = (horeyeus::platform::temp_root_dir() / "horeyeus-fix-home-show").string();
+        fs::remove_all(root, ec);
+        fs::create_directories(root, ec);
+        horeyeus::UserConfig c;
+        auto run = [&](const std::string& m) { return port::apply_setting(m, c, km, sr, root); };
+        CHECK(c.show_tips, "home: tips are on by default");
+        auto r = run("cfg_home_show:tips:0");
+        CHECK(r.handled && r.pages_changed && !c.show_tips, "home: tips off");
+        r = run("cfg_home_show:tips:1");
+        CHECK(r.pages_changed && c.show_tips, "home: tips on again");
+        r = run("cfg_home_show:card-tools:0");
+        CHECK(r.pages_changed && c.is_home_card_hidden("tools"), "home: a card is hidden");
+        r = run("cfg_home_show:card-driftline:0");
+        CHECK(c.is_home_card_hidden("tools") && c.is_home_card_hidden("driftline"), "home: a second card is hidden too");
+        const std::string before = c.hidden_home_cards;
+        r = run("cfg_home_show:card-nonsense:0");
+        CHECK(!r.pages_changed && c.hidden_home_cards == before, "home: an unknown card id is ignored");
+        r = run("cfg_home_show:card-../x:0");
+        CHECK(!r.pages_changed && c.hidden_home_cards == before, "home: a card id with odd characters is ignored");
+        r = run("cfg_home_show:card-tools:1");
+        CHECK(!c.is_home_card_hidden("tools") && c.is_home_card_hidden("driftline"), "home: one card is shown again");
+        r = run("cfg_home_show:cards:1");
+        CHECK(r.pages_changed && c.hidden_home_cards.empty(), "home: show all hidden cards");
+        r = run("cfg_home_show:greeting:0");
+        CHECK(!c.home_show_greeting, "home: the old names still work");
+        r = run("cfg_home_show:bogus:1");
+        CHECK(!r.pages_changed, "home: an unknown name changes nothing");
+        horeyeus::UserConfig back;
+        back.load();
+        CHECK(back.show_tips && back.hidden_home_cards.empty(), "home: the changes were saved");
+        fs::remove_all(root, ec);
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

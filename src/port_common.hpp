@@ -140,9 +140,17 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         const bool on = kv.size() > 2 && kv.back() == '1';
         const std::string what = kv.substr(0, kv.find_first_of("=:"));
         bool* f = what == "greeting" ? &cfg.home_show_greeting : what == "sites" ? &cfg.home_show_sites
-                : what == "tools" ? &cfg.home_show_tools : what == "driftline" ? &cfg.home_show_driftline : nullptr;
-        if (!f) return r;
-        *f = on;
+                : what == "tools" ? &cfg.home_show_tools : what == "driftline" ? &cfg.home_show_driftline
+                : what == "tips" ? &cfg.show_tips : nullptr;  // [fix] item 7: tips, hidden cards
+        if (f) {
+            *f = on;
+        } else if (what.rfind("card-", 0) == 0) {
+            if (!(on ? cfg.show_home_card(what.substr(5)) : cfg.hide_home_card(what.substr(5)))) return r;  // unknown id: ignored
+        } else if (what == "cards") {
+            if (on) cfg.show_all_home_cards();
+        } else {
+            return r;
+        }
         cfg.save();
         r.pages_changed = true;
     } else if (is("cfg_home_bg:")) {
