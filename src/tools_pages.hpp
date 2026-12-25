@@ -143,4 +143,58 @@ inline std::string source_view_html(const std::string& url, const std::string& s
     return d::page(title, std::to_string(n) + (n == 1 ? " line" : " lines"), actions, body.str(), script, "View source", cfg);
 }
 
+// ==================== A8: RECENTLY CLOSED TABS ====================
+// items_json: array of {title, url, closed_at (unix seconds)}. "Reopen" posts reopen_closed:{index} where index is the
+// position in this array (as rendered; the button then turns into "Reopened", so indexes stay valid until the page is
+// drawn again). `now` (unix seconds, 0 = current time) only decides the "5 min ago" text.
+inline std::string recently_closed_html(const std::string& items_json, long long now = 0,
+                                        const UserConfig* cfg = nullptr) {
+    namespace d = tools_pages_detail;
+    if (now <= 0) now = static_cast<long long>(std::time(nullptr));
+    passkeys::Json root;
+    const passkeys::Json* list = nullptr;
+    if (d::parse(items_json, root)) {
+        if (root.is_array()) list = &root;
+        else if (root.is_object()) {
+            const passkeys::Json* it = root.find("items");
+            if (it && it->is_array()) list = it;
+        }
+    }
+    size_t shown = 0;
+    std::ostringstream rows;
+    if (list) {
+        for (size_t i = 0; i < list->items.size(); ++i) {
+            const passkeys::Json& it = list->items[i];
+            if (!it.is_object()) continue;
+            const std::string url = it.get_string("url");
+            std::string title = it.get_string("title");
+            if (title.empty()) title = url;
+            if (title.empty() && url.empty()) continue;
+            const std::string age = d::age_text(now, static_cast<long long>(it.get_number("closed_at")));
+            rows << "<div class=\"row\" data-closed><div><strong>" << d::esc(title) << "</strong>"
+                 << "<div class=\"muted\" style=\"word-break:break-all;margin-top:4px;\">" << d::esc(url);
+            if (!age.empty()) rows << " &middot; " << d::esc(age);
+            rows << "</div></div><div class=\"actions\"><button type=\"button\" class=\"btn btn-sm\" data-index=\"" << i
+                 << "\" onclick=\"reopenClosed(this)\">Reopen</button></div></div>";
+            ++shown;
+        }
+    }
+    std::ostringstream body;
+    body << "<section class=\"card\">";
+    if (shown == 0) {
+        body << "<div class=\"empty\"><p class=\"empty-title\">No recently closed tabs</p>"
+                "<p class=\"muted\">Tabs you close show up here so you can bring them back.</p></div>";
+    } else {
+        body << "<h2>Closed tabs (" << shown << ")</h2>" << rows.str();
+    }
+    body << "</section>";
+    const std::string actions = "<a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
+                                "<a class=\"btn\" href=\"horeyeus://history/\">History</a>";
+    const std::string script =
+        "function reopenClosed(b){post('reopen_closed:'+JSON.stringify({index:Number(b.dataset.index)}));"
+        "b.disabled=true;b.textContent='Reopened';}";
+    return d::page("Recently closed tabs", "Tabs you closed recently", actions, body.str(), script,
+                   "Recently closed", cfg);
+}
+
 } // namespace horeyeus

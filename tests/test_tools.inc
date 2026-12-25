@@ -23,7 +23,29 @@ static int tools_test_source_view() {
     return 0;
 }
 
+static int tools_test_recently_closed() {
+    using namespace horeyeus;
+    const std::string empty = recently_closed_html("[]", 1000);
+    CHECK(empty.find("No recently closed tabs") != std::string::npos, "recently closed: empty state");
+    CHECK(empty.find("reopenClosed(this)\">Reopen") == std::string::npos, "recently closed: no Reopen button when empty");
+    CHECK(recently_closed_html("not json", 1000).find("No recently closed tabs") != std::string::npos, "recently closed: bad json is empty");
+    const std::string json = "[{\"title\":\"<img src=x onerror=alert(1)>\",\"url\":\"https://a.example/?q=\\\"&x\",\"closed_at\":700},"
+                             "42,{\"title\":\"Second\",\"url\":\"https://b.example/\",\"closed_at\":990}]";
+    const std::string html = recently_closed_html(json, 1000);
+    CHECK(html.find("<img src=x") == std::string::npos, "recently closed: title is escaped");
+    CHECK(html.find("&lt;img src=x onerror=alert(1)&gt;") != std::string::npos, "recently closed: escaped title shown");
+    CHECK(html.find("q=&quot;&amp;x") != std::string::npos, "recently closed: url is escaped");
+    CHECK(html.find("5 min ago") != std::string::npos, "recently closed: 300 s is 5 min ago");
+    CHECK(html.find("just now") != std::string::npos, "recently closed: 10 s is just now");
+    CHECK(html.find("data-index=\"0\"") != std::string::npos && html.find("data-index=\"2\"") != std::string::npos &&
+          html.find("data-index=\"1\"") == std::string::npos, "recently closed: index is the position in the array");
+    CHECK(html.find("post('reopen_closed:'+JSON.stringify({index:") != std::string::npos, "recently closed: posts reopen_closed with the index");
+    CHECK(html.find("Closed tabs (2)") != std::string::npos, "recently closed: count skips invalid items");
+    return 0;
+}
+
 static int run_tools_tests() {
     if (int r = tools_test_source_view()) return r;
+    if (int r = tools_test_recently_closed()) return r;
     return 0;
 }
