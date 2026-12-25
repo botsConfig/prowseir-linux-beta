@@ -154,5 +154,40 @@ static int run_pkg4_tests() {
         pfs::remove_all(dir, ec);
     }
 
+    // B24 edit a bookmark.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_bm_update";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            bm.add_or_update_page("https://one.test/", "One");
+            bm.add_or_update_page("https://two.test/", "Two");
+            bm.add_or_update_page("https://three.test/", "Three");  // order now: three, two, one
+            bm.move_to_folder("https://two.test/", "F");
+            const std::string added = bm.page_bookmarks()[1].added_at;
+            CHECK(bm.update("https://two.test/", "Second", "https://two.test/"), "B24: rename");
+            CHECK(bm.page_bookmarks()[1].title == "Second" && bm.page_bookmarks()[1].url == "https://two.test/", "B24: title changed in place");
+            CHECK(bm.update("https://two.test/", "", "  https://2.test/x  "), "B24: url change, empty title keeps title");
+            const auto& p = bm.page_bookmarks()[1];
+            CHECK(p.url == "https://2.test/x" && p.title == "Second" && p.folder == "F" && p.added_at == added,
+                  "B24: position, folder and date kept; url trimmed");
+            CHECK(bm.is_bookmarked("https://2.test/x") && !bm.is_bookmarked("https://two.test/"), "B24: lookup follows url");
+            CHECK(!bm.update("https://2.test/x", "X", "https://one.test/"), "B24: duplicate url rejected");
+            CHECK(!bm.update("https://2.test/x", "X", "   "), "B24: empty url rejected");
+            CHECK(!bm.update("https://unknown.test/", "X", "https://new.test/"), "B24: unknown old url rejected");
+            CHECK(!bm.update("https://2.test/x", "X", "https://a.test/\nb"), "B24: control character in url rejected");
+            CHECK(bm.page_bookmarks()[1].title == "Second", "B24: rejected edits change nothing");
+        }
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(bm.page_bookmarks().size() == 3 && bm.page_bookmarks()[1].url == "https://2.test/x" &&
+                  bm.page_bookmarks()[1].title == "Second" && bm.page_bookmarks()[1].folder == "F", "B24: persisted");
+        }
+        pfs::remove_all(dir, ec);
+    }
+
     return 0;
 }

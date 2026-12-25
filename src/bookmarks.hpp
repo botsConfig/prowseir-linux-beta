@@ -32,6 +32,11 @@ public:
     // Puts the bookmark with this exact url into `folder` ("" = top level). False for an unknown url or invalid name.
     bool move_to_folder(const std::string& url, const std::string& folder);
 
+    // Edits the bookmark whose url is exactly old_url: sets the title (an empty title keeps the old one) and the url,
+    // keeping its position, folder and added date. False (nothing changed) for an unknown old_url, an empty new_url
+    // (after trimming), a new_url with control characters, or a new_url that another bookmark already uses.
+    bool update(const std::string& old_url, const std::string& title, const std::string& new_url);
+
     std::string export_all_text() const;
     const std::string& storage_dir() const { return storage_dir_; }
 

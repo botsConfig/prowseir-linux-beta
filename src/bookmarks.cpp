@@ -192,6 +192,31 @@ bool BookmarkManager::move_to_folder(const std::string& url, const std::string& 
     return false;
 }
 
+bool BookmarkManager::update(const std::string& old_url, const std::string& title, const std::string& new_url) {
+    size_t a = 0, b = new_url.size();
+    auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    while (a < b && is_ws(new_url[a])) ++a;
+    while (b > a && is_ws(new_url[b - 1])) --b;
+    const std::string url = new_url.substr(a, b - a);
+    if (url.empty()) return false;
+    for (char c : url) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x20 || u == 0x7f) return false;
+    }
+    PageBookmark* target = nullptr;
+    for (auto& p : pages_) {
+        if (p.url == old_url) target = &p;
+        else if (p.url == url) return false;
+    }
+    if (!target) return false;
+    // A title with tabs or newlines would be flattened on save; store it the way it will be read back.
+    const std::string clean_title = sanitize_field(title);
+    if (!clean_title.empty()) target->title = clean_title;
+    target->url = url;
+    save_pages();
+    return true;
+}
+
 std::string BookmarkManager::export_all_text() const {
     std::ostringstream out;
     out << "================================================================\n";
