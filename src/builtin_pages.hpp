@@ -2276,6 +2276,10 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                             std::string(cfg.allow_popups ? "" : " checked") +
                             " onchange=\"post('cfg_popups:'+(this.checked?'0':'1'));flashSaved()\"><span class=\"track\"></span></label>"
                             "<a class=\"btn btn-sm\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")
+        << settings_row("Free memory from tabs you haven't used", "A background tab you have not looked at for this long is unloaded to free memory. It reloads when you open it.",
+                        "memory saver unload sleep discard idle tabs ram",
+                        settings_choice("cfg_unload_minutes", std::to_string(UserConfig::valid_unload_idle_minutes(cfg.unload_idle_tabs_minutes) ? cfg.unload_idle_tabs_minutes : 0),
+                                        {{"0", "Off"}, {"15", "After 15 minutes"}, {"30", "After 30 minutes"}, {"60", "After 1 hour"}}, "Free memory from tabs you haven't used"))
         << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs.",
                         "confirm close window tabs ask warn several many",
                         settings_switch("cfg_confirm_close", cfg.confirm_close_tabs, "Ask before closing a window with several tabs"))

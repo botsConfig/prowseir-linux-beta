@@ -248,6 +248,7 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    int unload_idle_tabs_minutes = 0; // memory saver: 0 = off, else 15, 30 or 60 minutes of not being used before a background tab is unloaded
     std::string bookmarks_bar_mode = "never";   // always | new_tab_only | never. Source of truth with bookmarks_bar_enabled (see bookmarks_bar_mode_effective)
     int min_font_size = 0;            // smallest text size on websites in px: 0 = off, otherwise 9..24 (Settings -> Appearance -> Text and motion)
     bool smooth_scrolling = true;     // animated scrolling in web pages (Settings -> Tabs and browsing -> Media); applies webkit enable-smooth-scrolling
@@ -370,6 +371,8 @@ struct UserConfig {
         bookmarks_bar_enabled = (m == "always");
         return true;
     }
+
+    static bool valid_unload_idle_minutes(long long n) { return n == 0 || n == 15 || n == 30 || n == 60; }
 
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
     // Kept: the per-run bridge token, the first-run flag, the installed reskins and the reskin vote bookkeeping (these are
@@ -1153,6 +1156,11 @@ struct UserConfig {
                 try { min_font_size = clamp_min_font_size(std::stoll(v)); } catch (...) { min_font_size = 0; }
             } else if (k == "bookmarks_bar_mode") {
                 if (valid_bookmarks_bar_mode(v)) { bookmarks_bar_mode = v; bm_mode_seen = true; }
+            } else if (k == "unload_idle_tabs_minutes") {
+                try {
+                    const long long n = std::stoll(v);
+                    unload_idle_tabs_minutes = valid_unload_idle_minutes(n) ? static_cast<int>(n) : 0;
+                } catch (...) { unload_idle_tabs_minutes = 0; }
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1244,6 +1252,7 @@ struct UserConfig {
             << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
             << "min_font_size=" << min_font_size << "\n"
             << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
+            << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1343,6 +1352,7 @@ struct UserConfig {
             << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
             << "min_font_size=" << min_font_size << "\n"
             << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
+            << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
             << beta.export_text();
     }
 };

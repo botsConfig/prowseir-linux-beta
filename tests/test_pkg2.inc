@@ -721,6 +721,28 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "<option value=\"new_tab_only\" selected>Only on the new tab page</option>") && pkg2_has(html, "data-post=\"cfg_bmbar_mode\""), "A74: the select shows the mode");
     }
 
+    // ---- B78: memory saver ----
+    {
+        using horeyeus::UserConfig;
+        CHECK(UserConfig().unload_idle_tabs_minutes == 0, "B78: off by default");
+        for (int ok : {0, 15, 30, 60}) {
+            UserConfig a;
+            a.unload_idle_tabs_minutes = ok;
+            UserConfig b;
+            b.import_config_text(a.export_config_text());
+            CHECK(b.unload_idle_tabs_minutes == ok, "B78: round trip " + std::to_string(ok));
+        }
+        UserConfig bad;
+        bad.import_config_text("unload_idle_tabs_minutes=20\n");
+        UserConfig bad2;
+        bad2.import_config_text("unload_idle_tabs_minutes=abc\n");
+        CHECK(bad.unload_idle_tabs_minutes == 0 && bad2.unload_idle_tabs_minutes == 0 && !UserConfig::valid_unload_idle_minutes(-5) && UserConfig::valid_unload_idle_minutes(30), "B78: only 0, 15, 30 or 60 are accepted");
+        UserConfig a;
+        a.unload_idle_tabs_minutes = 30;
+        const std::string html = horeyeus::build_settings_page_html(a, em, "browsing", &pm);
+        CHECK(pkg2_has(html, "Free memory from tabs you haven't used") && pkg2_has(html, "<option value=\"30\" selected>After 30 minutes</option>"), "B78: the select shows the saved time");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
