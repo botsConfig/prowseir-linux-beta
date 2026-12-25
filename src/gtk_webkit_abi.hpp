@@ -930,6 +930,8 @@ GtkWidget* gtk_separator_menu_item_new(void);
 void gtk_menu_item_set_submenu(GtkMenuItem* menu_item, GtkWidget* submenu);
 void gtk_menu_shell_append(GtkMenuShell* menu_shell, GtkWidget* child);
 void gtk_menu_popup_at_pointer(GtkMenu* menu, const GdkEvent* trigger_event);
+// [fix3] 1: GdkGravity values are plain ints here (NORTH_WEST=1, SOUTH_WEST=7). Pops a menu up without a trigger event.
+void gtk_menu_popup_at_widget(GtkMenu* menu, GtkWidget* widget, gint widget_anchor, gint menu_anchor, const GdkEvent* trigger_event);
 void gtk_menu_attach_to_widget(GtkMenu* menu, GtkWidget* attach_widget, void* detacher);
 GtkWidget* gtk_grid_new(void);
 void gtk_grid_attach(GtkGrid* grid, GtkWidget* child, gint left, gint top, gint width, gint height);

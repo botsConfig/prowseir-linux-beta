@@ -60,6 +60,10 @@ inline const std::vector<Message>& all() {
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
         {"reopen-closed:", kLinux}, {"reading-open-offline:", kLinux},
+        // [fix3] 7: reading page buttons (verb:url). Linux handles the names as written here; macOS and Windows handle the same
+        // verbs but compare them without the colon, so they stay kLinux until those two files test for the literal with it.
+        {"reading_toggle:", kLinux}, {"reading_remove:", kLinux}, {"reading_open:", kLinux},
+        {"theme_install:", kAll},  // [fix3] 7: bridge installTheme from an https page; all three ports test the literal
         {"site-pref-set:", kLinux}, {"site-pref-clear:", kLinux},
         {"clear-data:", kLinux}, {"clear-site-data:", kLinux},
         {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},

@@ -47,6 +47,7 @@
 #include "port_common.hpp"
 #include "ui_save.hpp"
 #include "ui_fix.hpp"  // [fix]
+#include "ui_fix3.hpp"  // [fix3]
 #include "tab_drag.hpp"
 #include "ui_tabs.hpp"
 #include "community_api.hpp"
@@ -897,6 +898,8 @@ void memory_saver_put_to_sleep(BrowserTab* tab) {
     ex.sleeping = true;
     webkit_web_view_load_uri(tab->web_view, "about:blank");  // frees the page; tab->uri and the title stay for the strip and sessions
 }
+// [fix3] 4: true while a session is restored with a selected tab other than the first: no tab counts as the shown one yet.
+bool g_restore_defer_shown = false;
 // [life] A76: the address a session file holds for a tab. A tab that was never loaded keeps its pending address (its view
 // shows nothing, or about:blank after an unload), never about:blank.
 std::string life_session_address(BrowserTab* t) {
@@ -1246,6 +1249,10 @@ struct PermPending {
     bool can_remember = false;
 };
 std::deque<PermPending> g_perm_queue;
+// [fix3] 3: a click on Allow WITHOUT "remember" (and every Allow in an isolated tab) is not stored in the site settings, but the page
+// was told "granted". Its notifications must still show for this page: (view, host) pairs allowed for the current document.
+// Dropped when the view commits another page or goes away (perm_drop_view).
+std::set<std::pair<WebKitWebView*, std::string>> g_notif_session_allow;
 GtkWidget* g_perm_bar = nullptr;
 GtkWidget* g_perm_lbl = nullptr;
 GtkWidget* g_perm_remember = nullptr;
@@ -1273,6 +1280,8 @@ void perm_answer_front(bool allow) {
     if (g_perm_queue.empty()) return;
     PermPending p = std::move(g_perm_queue.front());
     g_perm_queue.pop_front();
+    if (allow && std::find(p.kinds.begin(), p.kinds.end(), "notifications") != p.kinds.end())
+        g_notif_session_allow.insert({p.view, p.host});  // [fix3] 3
     if (allow && p.can_remember && g_perm_remember && gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(g_perm_remember))) {
         for (const auto& k : p.kinds) g_site_prefs.set_permission(p.host, k, Perm::Allow);
         site_prefs_save();
@@ -1287,6 +1296,8 @@ void perm_answer_front(bool allow) {
 
 // Denies everything still waiting for this view (page navigated away, tab closed or rebuilt).
 void perm_drop_view(WebKitWebView* view) {
+    for (auto it = g_notif_session_allow.begin(); it != g_notif_session_allow.end();)  // [fix3] 3
+        it = it->first == view ? g_notif_session_allow.erase(it) : std::next(it);
     if (g_perm_queue.empty()) return;
     const bool front_was = g_perm_queue.front().view == view;
     for (auto it = g_perm_queue.begin(); it != g_perm_queue.end();) {
@@ -2703,7 +2714,9 @@ void BrowserApp::share_current_url() {
         }
         gtk_widget_show_all(menu);
         gtk_menu_attach_to_widget(reinterpret_cast<GtkMenu*>(menu), app->url_entry_, nullptr);
-        gtk_menu_popup_at_pointer(reinterpret_cast<GtkMenu*>(menu), nullptr);
+        // [fix3] 1: this runs from an idle callback (no trigger event): gtk_menu_popup_at_pointer needs one and asserted.
+        // Pop it up under the address bar instead (south-west of the widget, menu hangs from its north-west corner).
+        gtk_menu_popup_at_widget(reinterpret_cast<GtkMenu*>(menu), app->url_entry_, 7, 1, nullptr);
         return 0;
     }, this);
 }
@@ -4453,11 +4466,19 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     } else if (!reopen.empty()) {  // Settings -> Reopen last tabs
         life_lazy_open_ = true;  // [life] A76: the first tab loads, the others start unloaded and load when first selected
         std::vector<uint64_t> restored_ids;  // [tabs] A55: tab groups come back by position
+        // [fix3] 4: the tab that was selected at exit comes back selected (default: the first). Only that tab loads; while the
+        // others are opened, none of them counts as "the shown one" (g_restore_defer_shown), so the first does not load either.
+        const size_t want_sel = fix3::read_selected(port::open_tabs_path(UserConfig::data_root_dir()), reopen.size()).value_or(0);
+        g_restore_defer_shown = want_sel != 0;
+        BrowserTab* sel_tab = nullptr;
         for (size_t i = 0; i < reopen.size(); ++i) {
-            BrowserTab* t = open_tab(reopen[i], i == 0);
+            BrowserTab* t = open_tab(reopen[i], i == want_sel);
+            if (i == want_sel) sel_tab = t;
             if (t && session[i].pinned) set_tab_pinned(t, true, false);
             restored_ids.push_back(t ? t->tab_id : 0);
         }
+        g_restore_defer_shown = false;
+        if (sel_tab && sel_tab != current_tab_ && tab_alive(sel_tab)) select_tab(sel_tab);
         life_lazy_open_ = false;
         tab_groups_load(restored_ids);
     } else if (!privacy_.restored_tabs().empty()) {
@@ -5559,7 +5580,9 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         const auto body_fn = reinterpret_cast<const gchar* (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_notification_get_body"));
         const gchar* uri = webkit_web_view_get_uri(view);
         const std::string host = uri ? SitePrefs::host_of(uri) : std::string();
-        if (host.empty() || g_site_prefs.permission(host, "notifications") != Perm::Allow) return 1;
+        // [fix3] 3: allowed = the stored site choice OR an Allow click for this page (not remembered, or an isolated tab).
+        if (host.empty() || (g_site_prefs.permission(host, "notifications") != Perm::Allow &&
+                             !g_notif_session_allow.count({view, host}))) return 1;
         // [save] A66: a desktop notification for a site set to Allow (title cut at 80, body at 200 characters, plain text, only the
         // host, no links). A click presents the window and selects the tab. Isolated and Tor tabs get the toast only; so does
         // everything when the notification service is not there.
@@ -5634,7 +5657,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
 
     // [life] A76: a tab restored from a session starts unloaded (title only) and loads when first selected (select_tab).
     // tab->uri keeps its pending address, so a session written before it ever loaded still holds the real address.
-    if (life_lazy_open_ && !was_split && ui_life::starts_unloaded(tab == current_tab_, tab->tor_enabled, true) && target_url != "horeyeus://tor-blocked/") {
+    if (life_lazy_open_ && !was_split && ui_life::starts_unloaded(tab == current_tab_ && !g_restore_defer_shown, tab->tor_enabled, true) && target_url != "horeyeus://tor-blocked/") {
         TabExtra& lx = tab_extra(tab->web_view);
         lx.lazy = true;
         lx.sleeping = true;
@@ -5880,7 +5903,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     if (switch_to || !current_tab_) current_tab_ = raw;
     rebuild_tab_webview(raw, want_iso, want_tor);
     update_tab_label(raw);
-    if (switch_to || current_tab_ == raw) select_tab(raw);
+    if (switch_to || (current_tab_ == raw && !g_restore_defer_shown)) select_tab(raw);  // [fix3] 4
     else update_tab_styles();
     return raw;
 }
@@ -6930,19 +6953,33 @@ void BrowserApp::tab_groups_refresh() {
                 gtk_container_add(reinterpret_cast<GtkContainer*>(t->group_chip), lbl);
                 g_object_set_data(t->group_chip, "chip-label", lbl);
                 gtk_widget_set_tooltip_text(t->group_chip, "Collapse or expand this group");
-                g_signal_connect_data(t->group_chip, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
-                    auto* c = static_cast<Chip*>(d);
+                // [fix3] 2: one toggle function; the mouse press toggles at once (a GtkButton only reports "clicked" after a full
+                // press and release on it, which a tester's quick click did not produce), "clicked" stays for the keyboard.
+                // A press is used up here, so one mouse click never toggles twice.
+                auto toggle = +[](Chip* c) {
                     if (!app_alive_flag() || !app_alive_flag()->load() || !c->app->tab_alive(c->tab)) return;
                     if (const auto grp = c->app->tab_groups_.group_of(c->tab->tab_id)) {
                         c->app->tab_groups_.set_collapsed(*grp, !c->app->tab_groups_.collapsed(*grp));
                         c->app->tab_groups_refresh();
                     }
+                };
+                static auto toggle_fn = toggle;
+                g_signal_connect_data(t->group_chip, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+                    toggle_fn(static_cast<Chip*>(d));
+                }), new Chip{this, t.get()}, +[](gpointer d, void*) { delete static_cast<Chip*>(d); }, 0);
+                gtk_widget_add_events(t->group_chip, GDK_BUTTON_PRESS_MASK);
+                g_signal_connect_data(t->group_chip, "button-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+                    guint button = 0;
+                    gdk_event_get_button(ev, &button);
+                    if (button != 1) return 0;
+                    if (gdk_event_get_event_type(ev) == GDK_BUTTON_PRESS) toggle_fn(static_cast<Chip*>(d));
+                    return 1;  // also the second press of a double click
                 }), new Chip{this, t.get()}, +[](gpointer d, void*) { delete static_cast<Chip*>(d); }, 0);
                 gtk_box_pack_start(reinterpret_cast<GtkBox*>(t->tab_row), t->group_chip, 0, 0, 0);
                 gtk_box_reorder_child(reinterpret_cast<GtkBox*>(t->tab_row), t->group_chip, 0);
             }
             gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_object_get_data(t->group_chip, "chip-label")),
-                               uitabs::group_chip_label(tab_groups_.name(*g)).c_str());
+                               fix3::chip_text(uitabs::group_chip_label(tab_groups_.name(*g)), tab_groups_.collapsed(*g)).c_str());  // [fix3] 2
             gtk_widget_show(t->group_chip);
         } else if (t->group_chip) {
             gtk_widget_hide(t->group_chip);
@@ -7540,7 +7577,8 @@ void BrowserApp::open_password_menu() {
     item("Lock", vault_->unlocked(), [](BrowserApp* app) { app->handle_vault_message("vault_lock:"); });
     gtk_widget_show_all(menu);
     gtk_menu_attach_to_widget(reinterpret_cast<GtkMenu*>(menu), passwords_btn_, nullptr);
-    gtk_menu_popup_at_pointer(reinterpret_cast<GtkMenu*>(menu), nullptr);
+    // [fix3] 1: no trigger event is passed (the button's "clicked" may come from the keyboard): pop up under the button.
+    gtk_menu_popup_at_widget(reinterpret_cast<GtkMenu*>(menu), passwords_btn_, 7, 1, nullptr);
 }
 
 void BrowserApp::toggle_password_manager() {
@@ -9036,6 +9074,11 @@ void BrowserApp::run_action(const std::string& id) {
         show_status_toast("Offline copies work for normal web pages (not private or Tor tabs).", 4000);
         return;
     }
+    // [fix3] 5a: the browser's own "Page did not load" page is shown under the failed address; it is not the page to keep.
+    if (reinterpret_cast<intptr_t>(g_object_get_data(current_tab_->web_view, "pw-error-page")) != 0) {
+        show_status_toast("This page did not load, so there is nothing to save for offline reading.", 4500);
+        return;
+    }
     if (webkit_web_view_is_loading(current_tab_->web_view)) { show_status_toast("Wait until the page has finished loading.", 3500); return; }
     const std::string url = current_tab_->uri;
     if (url.size() > ReadingList::kMaxUrl) return;
@@ -9451,6 +9494,14 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
         std::vector<port::SavedTab> saved;  // never Tor or isolated tabs
         for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({life_session_address(t.get()), t->pinned});  // [life] A76: pending address of an unloaded tab
         port::save_open_session(app->config_, saved, UserConfig::data_root_dir());
+        {   // [fix3] 4: the selected tab, as its position in the saved order (one extra line at the end of the file; no file, no line)
+            std::vector<uitabs::SessionTabInfo> strip;
+            for (const auto& t : app->tabs_)
+                strip.push_back({t->tab_id, t->pinned, !t->isolated && !t->tor_enabled && !t->udp && port::reopenable_url(life_session_address(t.get()))});
+            if (app->current_tab_)
+                if (const auto at = fix3::selected_position(uitabs::session_order(strip), app->current_tab_->tab_id))
+                    fix3::append_selected(port::open_tabs_path(UserConfig::data_root_dir()), *at);
+        }
         app->tab_groups_save();  // [tabs] A55: groups only through the same path and under the same rules
     }
     app->life_recovery_end();  // [life] B92: a clean exit leaves no lock and no addresses
@@ -12182,17 +12233,17 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (trusted && msg.rfind("reading_", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
         // Reading-list buttons: only the internal page, through the privileged bridge, may change the list.
         const size_t colon = msg.find(':');
-        const std::string verb = colon == std::string::npos ? msg : msg.substr(0, colon);
+        const std::string verb = colon == std::string::npos ? msg : msg.substr(0, colon + 1);  // [fix3] 7: with the colon, as on the page_messages whitelist
         const std::string url = colon == std::string::npos ? std::string() : msg.substr(colon + 1);
         bool changed = false;
         if (url.size() > ReadingList::kMaxUrl) return;
-        if (verb == "reading_toggle") changed = app->reading_.toggle_read(url);
-        else if (verb == "reading_remove") {
+        if (verb == "reading_toggle:") changed = app->reading_.toggle_read(url);
+        else if (verb == "reading_remove:") {
             std::string offline;
             changed = app->reading_.remove(url, offline);
             delete_offline_copy((fs::path(app->bookmarks_.storage_dir()) / "reading_offline").string(), offline);
         }
-        else if (verb == "reading_open") app->reading_.set_read(url, true);  // the link itself navigates; no reload
+        else if (verb == "reading_open:") app->reading_.set_read(url, true);  // the link itself navigates; no reload
         if (changed && sender->uri.rfind("horeyeus://reading", 0) == 0) app->load_uri_in_tab(sender, "horeyeus://reading/");
     } else if (trusted && msg.rfind("reading-open-offline:", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
         // [save] reading-open-offline: open the offline copy of a reading-list item. The path comes only from the list
@@ -12284,7 +12335,15 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
             // WebKit still reports the previous page's icon here: drop it when the site changed.
             if (PrivacyManager::extract_site_host(tab->uri) != tab->icon_host) app->update_tab_icon(tab, true);
             if (!app->config_.tor_whole_browser && !tab->isolated && !tab->tor_enabled) {
-                if (should_record_history(tab->uri, false)) app->privacy_.record_history(tab->uri);
+                // [fix3] 5b: an offline reading copy opened from the reading list (file:// inside reading_offline) is no visit.
+                bool offline_copy = false;
+                if (tab->uri.rfind("file://", 0) == 0) {
+                    const fs::path off = fs::path(app->bookmarks_.storage_dir()) / "reading_offline";
+                    std::error_code oec;
+                    offline_copy = fix3::is_offline_copy_uri(tab->uri, off.string()) ||
+                                   fix3::is_offline_copy_uri(tab->uri, fs::weakly_canonical(off, oec).string());
+                }
+                if (should_record_history(tab->uri, false) && !offline_copy) app->privacy_.record_history(tab->uri);
                 engagement_note_page(app->config_, tab->uri);
             }
             if (app->privacy_.is_site_saved(tab->uri)) {
