@@ -248,6 +248,15 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool clear_cookies_on_exit = false;   // delete cookies when Prowseir closes, except for cookie_keep_sites (off by default)
+    std::string cookie_keep_sites;        // hosts whose cookies stay (and their subdomains): lower-case, comma separated, "" = none
+    bool mouse_gestures = false;      // hold the right button and drag: left back, right forward, up then down reload, down then right close tab (off by default)
+    int unload_idle_tabs_minutes = 0; // memory saver: 0 = off, else 15, 30 or 60 minutes of not being used before a background tab is unloaded
+    std::string bookmarks_bar_mode = "never";   // always | new_tab_only | never. Source of truth with bookmarks_bar_enabled (see bookmarks_bar_mode_effective)
+    int min_font_size = 0;            // smallest text size on websites in px: 0 = off, otherwise 9..24 (Settings -> Appearance -> Text and motion)
+    bool smooth_scrolling = true;     // animated scrolling in web pages (Settings -> Tabs and browsing -> Media); applies webkit enable-smooth-scrolling
+    bool autofill_enabled = false;    // offer "Fill address" on forms (Settings -> Writing); off by default
+    std::string autofill_profile;     // the saved address as one JSON object (the passwords page, Addresses); "" = none
     bool adblock_enabled = false;     // block ads and trackers with the filter list below (never downloads a list itself)
     std::string filter_list_path;     // "" or the absolute path of an EasyList-format file the user downloaded
     bool spell_check = true;                  // check spelling in text fields with dictionaries installed on this computer
@@ -336,6 +345,68 @@ struct UserConfig {
         return valid_filter_list_path(filter_list_path) && std::filesystem::is_regular_file(path_from_utf8(filter_list_path), ec);
     }
 
+    static constexpr size_t kMaxAutofillProfile = 8192;
+    // "" (no address) or a one-line JSON object text. Only the shape is checked here; the page and the filler read the fields.
+    static bool valid_autofill_profile(const std::string& s) {
+        if (s.empty()) return true;
+        if (s.size() > kMaxAutofillProfile || s.front() != '{' || s.back() != '}') return false;
+        for (unsigned char c : s) if (c < 0x20 || c == 0x7F) return false;
+        return true;
+    }
+
+    // 0 (off) or 9..24: anything under 1 is off, 1..8 becomes 9, above 24 becomes 24.
+    static int clamp_min_font_size(long long n) {
+        if (n < 1) return 0;
+        return static_cast<int>(std::clamp<long long>(n, 9, 24));
+    }
+
+    static bool valid_bookmarks_bar_mode(const std::string& m) { return m == "always" || m == "new_tab_only" || m == "never"; }
+    // What the bar does now. The older boolean bookmarks_bar_enabled (Ctrl+Shift+B, cfg_bmbar) still means "always on": when it is set the
+    // bar is always shown; when it is clear the saved mode only counts if it is new_tab_only.
+    std::string bookmarks_bar_mode_effective() const {
+        if (bookmarks_bar_enabled) return "always";
+        return bookmarks_bar_mode == "new_tab_only" ? "new_tab_only" : "never";
+    }
+    // False (nothing changes) for an unknown mode. Keeps the boolean in step: it is true only for "always".
+    bool set_bookmarks_bar_mode(const std::string& m) {
+        if (!valid_bookmarks_bar_mode(m)) return false;
+        bookmarks_bar_mode = m;
+        bookmarks_bar_enabled = (m == "always");
+        return true;
+    }
+
+    static bool valid_unload_idle_minutes(long long n) { return n == 0 || n == 15 || n == 30 || n == 60; }
+
+    static constexpr size_t kMaxCookieKeepSites = 100;
+    // "A.com, www.b.org;c.net d.io" -> "a.com,b.org,c.net,d.io": hosts only, repeats and bad entries dropped, at most kMaxCookieKeepSites.
+    static std::string sanitize_cookie_keep_sites(const std::string& raw) {
+        std::vector<std::string> hosts;
+        std::string cur;
+        auto flush = [&]() {
+            if (cur.empty()) return;
+            const std::string h = normalize_top_site_host(cur);
+            cur.clear();
+            if (!h.empty() && h.find('.') != std::string::npos && hosts.size() < kMaxCookieKeepSites && std::find(hosts.begin(), hosts.end(), h) == hosts.end()) hosts.push_back(h);
+        };
+        for (char c : raw) {
+            if (c == ',' || c == ';' || c == '\n' || c == '\r' || c == ' ' || c == '\t') flush();
+            else cur.push_back(c);
+        }
+        flush();
+        std::string out;
+        for (const auto& h : hosts) out += (out.empty() ? "" : ",") + h;
+        return out;
+    }
+    // True when the cookies of this host (or its parent domain) should survive the clean-up at exit.
+    bool keeps_cookies_for(const std::string& host) const {
+        const std::string h = normalize_top_site_host(host);
+        if (h.empty()) return false;
+        std::istringstream in(sanitize_cookie_keep_sites(cookie_keep_sites));
+        std::string k;
+        while (std::getline(in, k, ',')) if (h == k || (h.size() > k.size() && h.compare(h.size() - k.size() - 1, std::string::npos, "." + k) == 0)) return true;
+        return false;
+    }
+
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
     // Kept: the per-run bridge token, the first-run flag, the installed reskins and the reskin vote bookkeeping (these are
     // not settings). Bookmarks, history, passwords and extensions live in other files and are not touched. The caller
@@ -348,6 +419,7 @@ struct UserConfig {
         fresh.beta.vote_consent = beta.vote_consent;
         fresh.beta.vote_id = beta.vote_id;
         fresh.beta.voted = beta.voted;
+        fresh.autofill_profile = autofill_profile;  // the saved address is data, not a setting
         *this = fresh;
     }
 
@@ -860,6 +932,26 @@ struct UserConfig {
         for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
         return true;
     }
+    // Why a custom search address is not accepted; "" when it is fine or empty. The settings page shows this text and its script
+    // makes the same decisions (csProblem in builtin_pages.hpp), so keep the two in step.
+    static std::string custom_search_problem(const std::string& u) {
+        if (u.empty() || valid_custom_search_url(u)) return "";
+        if (u.rfind("https://", 0) != 0) return "Must start with https://";
+        const size_t at = u.find("%s");
+        if (at == std::string::npos) return "Must contain %s";
+        if (u.find("%s", at + 2) != std::string::npos) return "Use %s only once";
+        const size_t host_end = u.find_first_of("/?#", 8);
+        if (host_end == 8 || (host_end != std::string::npos && host_end > at) || at < 8 + 1) return "%s cannot be in the website name";
+        if (u.size() > 300) return "Address is too long";
+        return "Remove spaces and special characters";
+    }
+    // The address a search for "test" would open; "" when the template is not valid.
+    static std::string custom_search_preview(const std::string& u, const std::string& query = "test") {
+        if (!valid_custom_search_url(u)) return "";
+        std::string out = u;
+        out.replace(out.find("%s"), 2, query);
+        return out;
+    }
     // Paths as UTF-8 text. On Windows a path built from a plain std::string is read in the system code page, which
     // damages names such as "Stažené"; settings pages, config.ini and WebView2 all use UTF-8.
     static std::filesystem::path path_from_utf8(const std::string& s) {
@@ -950,6 +1042,7 @@ struct UserConfig {
         std::istringstream in(text);
         std::string line;
         beta.begin_import();
+        bool bm_mode_seen = false;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty() || line[0] == '#' || line[0] == ';') continue;
@@ -1085,6 +1178,28 @@ struct UserConfig {
                 adblock_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "filter_list_path") {
                 filter_list_path = valid_filter_list_path(v) ? v : "";
+            } else if (k == "autofill_enabled") {
+                autofill_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "autofill_profile") {
+                const std::string text = unescape_config_line(v);
+                autofill_profile = valid_autofill_profile(text) ? text : "";
+            } else if (k == "smooth_scrolling") {
+                smooth_scrolling = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "min_font_size") {
+                try { min_font_size = clamp_min_font_size(std::stoll(v)); } catch (...) { min_font_size = 0; }
+            } else if (k == "bookmarks_bar_mode") {
+                if (valid_bookmarks_bar_mode(v)) { bookmarks_bar_mode = v; bm_mode_seen = true; }
+            } else if (k == "unload_idle_tabs_minutes") {
+                try {
+                    const long long n = std::stoll(v);
+                    unload_idle_tabs_minutes = valid_unload_idle_minutes(n) ? static_cast<int>(n) : 0;
+                } catch (...) { unload_idle_tabs_minutes = 0; }
+            } else if (k == "mouse_gestures") {
+                mouse_gestures = (v == "1" || v == "true" || v == "on");
+            } else if (k == "clear_cookies_on_exit") {
+                clear_cookies_on_exit = (v == "1" || v == "true" || v == "on");
+            } else if (k == "cookie_keep_sites") {
+                cookie_keep_sites = sanitize_cookie_keep_sites(v);
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1094,6 +1209,9 @@ struct UserConfig {
                 } catch (...) {}
             }
         }
+        // Bookmarks bar: a file with a mode decides (the boolean follows it); an older file with only the boolean maps to always or never.
+        if (bm_mode_seen) bookmarks_bar_enabled = (bookmarks_bar_mode == "always");
+        else bookmarks_bar_mode = bookmarks_bar_enabled ? "always" : "never";
         // A replaced reskin still showing its own old colours moves to the new reskin's colours. Colours the
         // user picked separately stay.
         if (!beta.replaced_theme.empty() && theme_follows_reskin && theme == ThemeMode::CustomShared &&
@@ -1168,6 +1286,15 @@ struct UserConfig {
             << "spell_check_languages=" << spell_check_languages << "\n"
             << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
             << "filter_list_path=" << filter_list_path << "\n"
+            << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
+            << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
+            << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
+            << "min_font_size=" << min_font_size << "\n"
+            << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
+            << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
+            << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
+            << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
+            << "cookie_keep_sites=" << cookie_keep_sites << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1262,6 +1389,15 @@ struct UserConfig {
             << "spell_check_languages=" << spell_check_languages << "\n"
             << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
             << "filter_list_path=" << filter_list_path << "\n"
+            << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
+            << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
+            << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
+            << "min_font_size=" << min_font_size << "\n"
+            << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
+            << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
+            << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
+            << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
+            << "cookie_keep_sites=" << cookie_keep_sites << "\n"
             << beta.export_text();
     }
 };
