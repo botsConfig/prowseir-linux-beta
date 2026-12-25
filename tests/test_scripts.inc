@@ -99,7 +99,7 @@ static int run_scripts_tests() {
             CHECK(r.find(skip) != std::string::npos, std::string("reader skips ") + skip);
         for (const char* el : {"createElement('p')", "createElement('figure')", "createElement('blockquote')", "createElement('pre')",
                                "createElement('figcaption')", "createElement(tag)", "createElement('h'+", "createElement('hr')", "createElement('img')",
-                               "createElement('a')", "'Back to page'"})
+                               "createElement('a')", "\"Back to page\""})
             CHECK(r.find(el) != std::string::npos, std::string("reader builds ") + el);
         CHECK(r.find("byline") != std::string::npos && r.find("[rel=\"author\"]") != std::string::npos, "reader finds a byline");
         CHECK(r.find("prefers-color-scheme:dark") != std::string::npos, "reader respects prefers-color-scheme");
@@ -116,6 +116,126 @@ static int run_scripts_tests() {
         CHECK(r.find("e.key==='Escape'") != std::string::npos && r.find("btn.addEventListener('click'") != std::string::npos,
               "reader has a Back to page control and Escape");
         for (unsigned char c : r) CHECK(c < 0x80, "reader script is ASCII only");
+    }
+    // ---- B85 reader controls and translated label ----
+    {
+        const std::string r = reader_extract_js();
+        const std::string t = reader_extract_js("Zp\xC4\x9Bt na str\xC3\xA1nku \"</script>");
+        CHECK(t.find("Zp\\u011bt na str\\u00e1nku \\\"\\u003c/script\\u003e") != std::string::npos, "reader label is escaped into the script");
+        CHECK(t.find("</script>") == std::string::npos, "reader label cannot close a script element");
+        for (const char* x : {"Smaller text", "Larger text", "Narrower lines", "Wider lines", "sessionStorage", "SIZES=[16,18,19,21,24]",
+                              "WIDTHS=[48,58,68,80,96]", "--fs", "--mw"})
+            CHECK(r.find(x) != std::string::npos, std::string("reader controls: ") + x);
+        CHECK(r.find("aria-label") != std::string::npos, "reader controls have aria-labels");
+        CHECK(r.find("try{ var v=parseInt") == std::string::npos && r.find("catch(_){}\n    return 2;") != std::string::npos,
+              "reader storage access is guarded");
+        CHECK(r.find("e.key==='Escape'") != std::string::npos, "Escape still closes the reader");
+        for (unsigned char c : t) CHECK(c < 0x80, "translated reader script is ASCII only");
+    }
+    // ---- A62 video speed keys ----
+    {
+        const std::string v = video_speed_js();
+        CHECK(v.rfind("(function(){", 0) == 0 && v.find("__horeyeusVideoSpeed") != std::string::npos, "video speed: IIFE with double-injection guard");
+        for (const char* x : {"k!=='['&&k!==']'&&k!=='\\\\'", "0.25", "Math.min(4,", "rate=1", "attachShadow({mode:'closed'})", "aria-live", "setTimeout(function(){",
+                              "},1000)", "\\u00d7", "typing(e)", "e.ctrlKey||e.altKey||e.metaKey", "AltGraph", "if(!v) return;", "e.defaultPrevented"})
+            CHECK(v.find(x) != std::string::npos, std::string("video speed has ") + x);
+        CHECK(v.find("e.stopPropagation") == std::string::npos, "video speed never stops propagation");
+        CHECK(v.find("e.preventDefault()") > v.find("if(!v) return;"), "video speed prevents the key only after finding a video");
+        for (unsigned char c : v) CHECK(c < 0x80, "video speed script is ASCII only");
+    }
+    // ---- A72 hide-element picker ----
+    {
+        CHECK(element_hide_css({}) == "", "no selectors, no css");
+        CHECK(element_hide_css({"#ad", ".banner > div:nth-of-type(2)"}) == "#ad,.banner > div:nth-of-type(2){display:none!important}", "hide css format");
+        CHECK(element_hide_css({"a[href=\"x\"]"}) == "a[href=\"x\"]{display:none!important}", "balanced quotes are fine");
+        const std::vector<std::string> hostile = {"a{color:red}", "a}b", "x</style><script>", "a/*b", "a */ b", std::string("a\nb"), std::string("a\x01" "b"),
+                                                  std::string("a\x7f" "b"), "", "   ", "@import url(x)", "a[href=\"x", "a(b", "a]b", "a\tb\r"};
+        for (const std::string& h : hostile)
+            CHECK(element_hide_css({h}) == "", std::string("hostile selector dropped: ") + h);
+        CHECK(element_hide_css({"a{x}", "#keep", "b<c", ".ok"}) == "#keep,.ok{display:none!important}", "only the hostile ones are dropped");
+        CHECK(element_hide_css({std::string(1001, 'a')}) == "", "overlong selector dropped");
+        const std::string p = element_picker_js();
+        CHECK(p.rfind("(function(){", 0) == 0 && p.find("__horeyeusPicker") != std::string::npos, "picker: IIFE with guard");
+        for (const char* x : {"hide-element:", "JSON.stringify({host:", "selector:sel", "stopImmediatePropagation", "e.key==='Escape'", "attachShadow({mode:'closed'})",
+                              "setProperty('display','none','important')", ":nth-of-type(", "stableId", "sel.length<=300", "/[{}<]|\\*\\//"})
+            CHECK(p.find(x) != std::string::npos, std::string("picker has ") + x);
+        CHECK(p.find("'click'") != std::string::npos && p.find("'mousedown'") != std::string::npos && p.find("'pointerdown'") != std::string::npos,
+              "picker keeps mouse events from the page");
+        CHECK(p.find("outerHTML") == std::string::npos && p.find("innerHTML") == std::string::npos && p.find("fetch(") == std::string::npos, "picker sends and copies nothing");
+        for (unsigned char c : p) CHECK(c < 0x80, "picker script is ASCII only");
+    }
+    // ---- A81 mouse gestures ----
+    {
+        const std::string g = gestures_js();
+        CHECK(g.rfind("(function(){", 0) == 0 && g.find("__horeyeusGestures") != std::string::npos, "gestures: IIFE with guard");
+        for (const char* x : {"gesture:'+name", "p==='L'", "return 'back'", "p==='R'", "return 'forward'", "p==='UD'", "return 'reload'", "p==='DR'", "return 'close'",
+                              "MIN_DRAG=30", "e.button!==2", "'contextmenu'", "suppressUntil", "function classify(path)", "__horeyeusGesturesExpose", "gesture:menu:"})
+            CHECK(g.find(x) != std::string::npos, std::string("gestures have ") + x);
+        CHECK(g.find("if(W.top!==W) return;") != std::string::npos, "gestures run in the top frame only");
+        for (unsigned char c : g) CHECK(c < 0x80, "gestures script is ASCII only");
+    }
+    // ---- A82 search form info ----
+    {
+        const std::string s = search_form_info_js();
+        CHECK(s.rfind("(function(){", 0) == 0, "search form info is an IIFE");
+        for (const char* x : {"JSON.stringify({action:action,method:method,field:el.name,others:others})", "activeElement", "el.form", "D.baseURI", "/^https?:/i.test(action)",
+                              "csrf", "token", "auth", "session", "key", "password|file", "type!=='text'&&type!=='search'", "return null"})
+            CHECK(s.find(x) != std::string::npos, std::string("search form info has ") + x);
+        CHECK(s.find("fetch(") == std::string::npos && s.find("postMessage") == std::string::npos, "search form info sends nothing");
+        for (unsigned char c : s) CHECK(c < 0x80, "search form info is ASCII only");
+    }
+    // ---- A83 link to highlighted text ----
+    {
+        const std::string u = text_fragment_url_js();
+        for (const char* x : {"#:~:text=", "text.length<=300", "words.slice(0,5)", "words.slice(-5)", "split('#')[0]", "encodeURIComponent", "%2D", "return null"})
+            CHECK(u.find(x) != std::string::npos, std::string("text fragment url has ") + x);
+        const std::string s = text_fragment_scroll_js();
+        for (const char* x : {":~:text=", "createTreeWalker", "scrollIntoView", "createElement('mark')", "data-horeyeus-tf", "addEventListener('click',clear,true)", "__horeyeusTextFragment",
+                              "tries", "toLowerCase"})
+            CHECK(s.find(x) != std::string::npos, std::string("text fragment scroll has ") + x);
+        CHECK(s.find("innerHTML") == std::string::npos && u.find("innerHTML") == std::string::npos, "text fragment scripts use no innerHTML");
+        for (unsigned char c : u + s) CHECK(c < 0x80, "text fragment scripts are ASCII only");
+    }
+    // ---- A92 print only the selection ----
+    {
+        const std::string p = print_selection_js();
+        for (const char* x : {"sel.isCollapsed", "return false", "cloneContents", "sandbox", "allow-same-origin allow-modals", "script:1", "iframe:1", "name.indexOf('on')===0", "srcdoc",
+                              "javascript|vbscript", "afterprint", "removeChild(ifr)", "iw.print()", "__horeyeusPrintSel"})
+            CHECK(p.find(x) != std::string::npos, std::string("print selection has ") + x);
+        CHECK(p.find("allow-scripts") == std::string::npos, "print selection frame cannot run scripts");
+        CHECK(p.find("innerHTML") == std::string::npos && p.find("document.write") == std::string::npos, "print selection uses no innerHTML or document.write");
+        for (unsigned char c : p) CHECK(c < 0x80, "print selection script is ASCII only");
+    }
+    // ---- A93 copy page as Markdown ----
+    {
+        const std::string m = page_to_markdown_js();
+        CHECK(m.rfind("(function(){", 0) == 0, "markdown is an IIFE");
+        CHECK(m.find("function extractArticle()") != std::string::npos, "markdown shares the reader's article finder");
+        const std::string r = reader_extract_js();
+        const size_t at = r.find("function extractArticle()");
+        const size_t end_at = r.find("\ntry{\n  if(W.top!==W) return false;", at);
+        CHECK(at != std::string::npos && end_at != std::string::npos && m.find(r.substr(at, end_at - at)) != std::string::npos,
+              "markdown and reader embed the identical article finder text");
+        for (const char* x : {"'# '+mdEsc(", "mdBlocks", "'!['+", "\\\\$&", "'- '", "'> '", "mdUrl", "return null"})
+            CHECK(m.find(x) != std::string::npos, std::string("markdown has ") + x);
+        CHECK(m.find("innerHTML") == std::string::npos && m.find("fetch(") == std::string::npos && m.find("postMessage") == std::string::npos, "markdown sends and shows nothing");
+        for (unsigned char c : m) CHECK(c < 0x80, "markdown script is ASCII only");
+    }
+    // ---- A100 strong password offer ----
+    {
+        const std::string o = new_password_offer_js();
+        CHECK(o.rfind("(function(){", 0) == 0 && o.find("__horeyeusPwOffer") != std::string::npos, "password offer: IIFE with guard");
+        for (const char* x : {"new-password", "current-password", "pws.length===2&&pws[1]===el", "Use a strong password", "attachShadow({mode:'closed'})",
+                              "password-generate:'+JSON.stringify({length:20,symbols:true})", "__horeyeusPasswordReceiver", "'focusin'", "'focusout'", "getOwnPropertyDescriptor",
+                              "new Event('change'", "e.preventDefault()", "setTimeout(function(){", "60000"})
+            CHECK(o.find(x) != std::string::npos, std::string("password offer has ") + x);
+        {
+            size_t n = 0;
+            for (size_t at = o.find(".value"); at != std::string::npos; at = o.find(".value", at + 1)) ++n;
+            CHECK(n == 1 && o.find("el.value=pw") != std::string::npos, "password offer only ever writes .value");
+        }
+        CHECK(o.find(".submit(") == std::string::npos && o.find("requestSubmit") == std::string::npos && o.find(".focus(") == std::string::npos, "password offer never submits or focuses");
+        for (unsigned char c : o) CHECK(c < 0x80, "password offer script is ASCII only");
     }
     return 0;
 }
