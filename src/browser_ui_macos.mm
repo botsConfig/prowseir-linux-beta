@@ -106,6 +106,20 @@ namespace {
 
 std::string normalize_input_url(const std::string& raw, const UserConfig& cfg) { return normalize_browser_input(raw, cfg); }
 
+// The query of an internal page URL ("?from=setup"), cut at '#', keeping only [A-Za-z0-9=&_.-]. "" when none. Used to
+// send a page back to its own address (with ?from=setup) after an action, without trusting the rest of the URL.
+std::string safe_page_query(const std::string& url) {
+    const size_t q = url.find('?');
+    if (q == std::string::npos) return {};
+    const size_t end = std::min(url.find('#', q), url.size());
+    std::string out = "?";
+    for (size_t i = q + 1; i < end && out.size() < 129; ++i) {
+        const char c = url[i];
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '=' || c == '&' || c == '_' || c == '.' || c == '-') out.push_back(c);
+    }
+    return out.size() > 1 ? out : std::string();
+}
+
 std::string load_logo_svg() {
     fs::path exe = platform::executable_dir();
     for (const fs::path& p : {
@@ -5285,7 +5299,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
                 self.impl->pending_import_status = result;  // the import page shows it once after the reload below
             }
         }
-        reply("horeyeus://import/");
+        reply(("horeyeus://import/" + horeyeus::safe_page_query(srcStr)).c_str());  // keeps ?from=setup: "Continue setup" stays
     } else if (trusted && msg == "import-bookmarks-html" && srcStr.rfind("horeyeus://import", 0) == 0) {
         // Bookmarks exported as an HTML file by any browser: pick the file, import it, tell the page what happened.
         NSOpenPanel* panel = [NSOpenPanel openPanel];

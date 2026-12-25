@@ -688,7 +688,9 @@ document.addEventListener('keydown',e=>{
   if(tag==='BUTTON'||tag==='A'||tag==='TEXTAREA'||tag==='SELECT')return;// those use Enter themselves
   e.preventDefault();next();}});
 // ?step=<name> opens that step (the import page links back to ?step=look).
-(function(){let n='welcome';try{n=new URLSearchParams(location.search).get('step')||'welcome';}catch(_){}
+// location.search is empty where the page is loaded from a string (Windows): the browser then sets window.__pageQuery.
+function pageQuery(){return location.search||window.__pageQuery||'';}
+(function(){let n='welcome';try{n=new URLSearchParams(pageQuery()).get('step')||'welcome';}catch(_){}
  const i=NAMES.indexOf(n);show(i<0?1:i+1);})();
 )JS"
       << "</script></body></html>";

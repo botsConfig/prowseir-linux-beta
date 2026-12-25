@@ -97,7 +97,7 @@ static int run_r2_pages_tests() {
         CHECK(r2_has(html, "data-import-from=\"Firefox\"") && r2_has(html, "data-import-from=\"Brave\"") && r2_has(html, "Prowseir found Firefox and Brave"),
               "r2 B4: the import step lists the browsers found");
         CHECK(!r2_has(html, "horeyeus://import/?from=setup\" target"), "r2 B4: the import link opens in the same tab");
-        CHECK(r2_has(html, "id=\"step-count\"") && r2_has(html, "'Step '+cur+' of '+LAST") && r2_has(html, "URLSearchParams(location.search).get('step')"),
+        CHECK(r2_has(html, "id=\"step-count\"") && r2_has(html, "'Step '+cur+' of '+LAST") && r2_has(html, "URLSearchParams(pageQuery()).get('step')"),
               "r2 B4: Step n of N and the ?step= deep link");
         CHECK(r2_has(html, "e.key==='Enter'") && r2_has(html, "data-back") && r2_has(html, "data-skip") && r2_has(html, "data-next"), "r2 B4: Enter, Back, Skip and Next");
         CHECK(r2_has(html, "Make Prowseir my default browser") && r2_has(html, "DEFAULT_BROWSER_MSG='set-default-browser'") && r2_has(html, "href=\"horeyeus://settings/?tab=shortcuts\""),
@@ -169,6 +169,15 @@ static int run_r2_pages_tests() {
         CHECK(horeyeus::shortcut_text("Ctrl+Shift+T", true) == "\xE2\x87\xA7\xE2\x8C\x98T" && horeyeus::shortcut_text("Ctrl+Alt+I", true) == "\xE2\x8C\xA5\xE2\x8C\x98I" &&
                   horeyeus::shortcut_kbd("Ctrl+K", true) == "<kbd>\xE2\x8C\x98</kbd><kbd>K</kbd>" && horeyeus::shortcut_text("F12", true) == "F12",
               "r2 B7: macOS shows the Command, Option and Shift symbols");
+    }
+
+    // ---- the setup walkthrough reads ?step= through a fallback for ports that load pages from a string ----
+    {
+        horeyeus::UserConfig qcfg;
+        const std::string ob = horeyeus::build_onboarding_page_html(qcfg, nullptr);
+        CHECK(r2_has(ob, "location.search||window.__pageQuery||''") && r2_has(ob, "new URLSearchParams(pageQuery())") &&
+                  !r2_has(ob, "URLSearchParams(location.search)"),
+              "r2 setup: the onboarding page reads ?step= from location.search or window.__pageQuery");
     }
 
     pfs::remove_all(dir, ec);

@@ -376,6 +376,8 @@ static int r2_import_tests() {
         const std::string imp = horeyeus::build_import_page_html({}, cfg, true, true);
         CHECK(imp.find("new URLSearchParams") == std::string::npos && imp.find("location.search") != std::string::npos,
               "import page reads ?from=setup from location.search");
+        CHECK(imp.find("location.search||window.__pageQuery||''") != std::string::npos && imp.find("test(pageQuery())") != std::string::npos,
+              "import page: falls back to window.__pageQuery where location.search is empty (Windows loads pages from a string)");
     }
     return 0;
 }

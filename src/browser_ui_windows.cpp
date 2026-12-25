@@ -601,6 +601,20 @@ std::string origin_of_win(const std::string& raw) {
     return host.empty() ? std::string{} : (sch + "://" + host);
 }
 
+// The query of an internal page URL ("?from=setup"), cut at '#', keeping only [A-Za-z0-9=&_.-]: it is put into a
+// script and into a URL, so a crafted address can neither leave the string nor the <script> element. "" when none.
+std::string safe_page_query(const std::string& url) {
+    const size_t q = url.find('?');
+    if (q == std::string::npos) return {};
+    const size_t end = std::min(url.find('#', q), url.size());
+    std::string out = "?";
+    for (size_t i = q + 1; i < end && out.size() < 129; ++i) {
+        const char c = url[i];
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '=' || c == '&' || c == '_' || c == '.' || c == '-') out.push_back(c);
+    }
+    return out.size() > 1 ? out : std::string();
+}
+
 std::string extract_json_str_win(const std::string& json, const std::string& key) {
     std::string pat = "\"" + key + "\"";
     size_t k = json.find(pat);
@@ -2100,6 +2114,9 @@ struct BrowserApp::Impl {
             html = finish_builtin_page(html, config, lang_page);
             inline_bookmark_icons(html);  // horeyeus://favicon/?host= has no scheme handler here: inline the cached PNGs
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
+            // NavigateToString pages have no location.search: hand the (sanitized) query over for the pages that read it.
+            if (const std::string pq = safe_page_query(u); !pq.empty())
+                html.insert(0, "<script>window.__pageQuery=\"" + pq + "\";</script>");
             t->string_nav = true;
             t->webview->NavigateToString(to_wide(html).c_str());
         } else {
@@ -2925,7 +2942,7 @@ struct BrowserApp::Impl {
                     import_status=res.error.empty() ? (res.note.empty() ? summary : summary+". "+res.note) : res.error;
                 }
             }
-            navigate_tab(tab,"horeyeus://import/");return;
+            navigate_tab(tab,"horeyeus://import/"+safe_page_query(tab->url));return;  // keeps ?from=setup, so "Continue setup" stays
         }
         if(trusted && msg=="import-bookmarks-html" && tab->url.rfind("horeyeus://import",0)==0) {
             // A bookmarks file of another browser (Netscape HTML). The shared helper reads the links and returns the text the page shows.

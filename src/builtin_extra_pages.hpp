@@ -1272,7 +1272,8 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
     out << "window.__importDone=function(t){var e=document.getElementById('import-done');if(!e)return;e.textContent=String(t==null?'':t);e.hidden=!e.textContent;"
         << "if(e.parentNode)e.parentNode.hidden=e.hidden;busy(false);};"
         << "document.addEventListener('DOMContentLoaded',function(){var e=document.getElementById('import-done');if(e&&e.parentNode)e.parentNode.hidden=e.hidden;"
-        << "var n=document.getElementById('setup-next');if(n&&/[?&]from=setup(&|$)/.test(location.search))n.hidden=false;});"
+        << "function pageQuery(){return location.search||window.__pageQuery||'';}"  // Windows loads pages from a string: no location.search
+        << "var n=document.getElementById('setup-next');if(n&&/[?&]from=setup(&|$)/.test(pageQuery()))n.hidden=false;});"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/private", pal.is_light, 112, 91)
         << "<div><h1>Import your data</h1>"
