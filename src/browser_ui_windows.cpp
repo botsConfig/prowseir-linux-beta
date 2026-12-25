@@ -63,6 +63,7 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
+#include "ui_data.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1968,7 +1969,17 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
             else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
             else if (u.find("horeyeus://ai") == 0) html = build_ai_page_html(config, ai_panel::wants_panel_layout(u));
-            else if (u.find("horeyeus://reskins") == 0) html = build_reskins_page_html(config, !config.beta.prompted);
+            else if (u.find("horeyeus://onboarding") == 0) {
+                // The setup tour, always available (Settings, the menu and the start page link here); offers the
+                // "bring your bookmarks" step when another browser's profile was found.
+                const std::vector<std::string> names = ui_data::import_browser_names(data_import::detect_profiles());
+                html = build_onboarding_page_html(config, names.empty() ? nullptr : &names);
+            }
+            else if (u.find("horeyeus://reskins") == 0) {
+                const bool first_run_page = !config.beta.prompted;  // the first-run page offers the import step too
+                const std::vector<std::string> names = first_run_page ? ui_data::import_browser_names(data_import::detect_profiles()) : std::vector<std::string>();
+                html = build_reskins_page_html(config, first_run_page, names.empty() ? nullptr : &names);
+            }
             else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
                 std::string tab = "general";
                 if (u.find("horeyeus://extensions") == 0) tab = "extensions";
