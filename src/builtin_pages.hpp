@@ -1907,7 +1907,9 @@ document.addEventListener('DOMContentLoaded',()=>{
             << settings_row("Reopen last tabs", "Open the tabs of your last session at startup. Tor and isolated tabs never reopen.",
                             "restore reopen session tabs startup continue", settings_switch("cfg_restore_tabs", cfg.restore_tabs, "Reopen last tabs"))
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
-                            "<div data-lang-picker></div>");
+                            "<div data-lang-picker></div>")
+            << settings_row("Run setup again", "Go through the welcome steps once more: look, search engine and privacy.", "setup welcome onboarding first run again wizard tour",
+                            "<a class=\"btn\" href=\"horeyeus://onboarding/\">Run setup again</a>");
     }
     out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\">" << card_title("history", "Downloads and history") << ""
         << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")

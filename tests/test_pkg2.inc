@@ -300,6 +300,13 @@ static int run_pkg2_round2_tests() {
         CHECK(horeyeus::home_search_placeholder("Brave") == "Search with Brave or type an address" && horeyeus::home_search_placeholder("", true) == "Search or type an address", "B30: the helper builds both texts");
     }
 
+    // ---- B32: Run setup again ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        CHECK(pkg2_has(html, "href=\"horeyeus://onboarding/\">Run setup again</a>"), "B32: General has a Run setup again link to horeyeus://onboarding/");
+        CHECK(pkg2_has(horeyeus::build_onboarding_page_html(cfg), "Welcome to Prowseir"), "B32: the page behind it is the onboarding page");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
