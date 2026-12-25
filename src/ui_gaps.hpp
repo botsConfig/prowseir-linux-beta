@@ -7,6 +7,7 @@
 #include "ui_tabs.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -88,6 +89,26 @@ inline std::string autoplay_without_ask(std::string html) {
         }
     }
     return html;
+}
+
+// ---- B91: "Open" on a finished download (notification action and toast action) -------------------------------------------
+// The same rule as the Downloads page: programs and scripts are never opened from here (use Show in folder).
+inline bool download_openable(const std::string& file_name) {
+    const size_t dot = file_name.rfind('.');
+    if (dot == std::string::npos) return true;
+    std::string ext = file_name.substr(dot);
+    for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    static const char* const kRisky[] = {".desktop", ".sh", ".run", ".bin", ".appimage", ".jar", ".exe", ".bat", ".cmd", ".com", ".scr", ".ps1", ".command"};
+    for (const char* r : kRisky) if (ext == r) return false;
+    return true;
+}
+
+// Which action of a desktop notification was invoked: the keys we offer ("open", "folder") are known, anything else is ignored.
+// Returns 0 = unknown / not ours, 1 = open, 2 = show in folder. "default" (a click on the body) is handled elsewhere.
+inline int notice_action_kind(const std::string& key) {
+    if (key == "open") return 1;
+    if (key == "folder") return 2;
+    return 0;
 }
 
 }  // namespace ui_gaps

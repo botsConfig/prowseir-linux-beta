@@ -2913,13 +2913,37 @@ static std::map<guint, std::function<void()>>& notice_click_map() {
     return m;
 }
 
-static void desktop_notify(const NoticeText& text, std::function<void()> on_click, std::function<void()> on_unavailable) {
+// [gaps] B91: labelled buttons of a notice (the D-Bus `actions` array): key (what ActionInvoked reports), label, what to run.
+struct NoticeAction { std::string key, label; std::function<void()> run; };
+static std::map<guint, std::vector<NoticeAction>>& notice_action_map() {
+    static std::map<guint, std::vector<NoticeAction>> m;
+    return m;
+}
+
+// [gaps] B91: "Open" / "Show in folder" of a finished download, from its own saved path (never from page input). Programs and
+// scripts are not opened (the Downloads page rule); a file that is gone says so.
+static void gaps_open_download(BrowserApp* app, const std::string& dest_path, bool show_folder) {
+    if (!app || dest_path.empty()) return;
+    std::error_code ec;
+    const fs::path dest(dest_path);
+    if (!fs::exists(dest, ec)) { app->show_status_toast("The file is gone: " + dest.filename().string(), 5000); return; }
+    if (show_folder) { open_path_detached(dest.parent_path().string()); return; }
+    if (!ui_gaps::download_openable(dest.filename().string())) {
+        app->show_status_toast("Programs are not opened from here; use Show in folder.", 6000);
+        return;
+    }
+    open_path_detached(dest.string());
+}
+
+static void desktop_notify(const NoticeText& text, std::function<void()> on_click, std::function<void()> on_unavailable,
+                           std::vector<NoticeAction> actions = {}) {
     struct Ctx {
         std::shared_ptr<std::atomic<bool>> alive;
         NoticeText text;
         std::function<void()> click, unavailable;
+        std::vector<NoticeAction> actions;  // [gaps] B91
     };
-    auto* ctx = new Ctx{app_alive_flag(), text, std::move(on_click), std::move(on_unavailable)};
+    auto* ctx = new Ctx{app_alive_flag(), text, std::move(on_click), std::move(on_unavailable), std::move(actions)};
     g_bus_get(2 /* G_BUS_TYPE_SESSION */, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
         std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
         GError* err = nullptr;
@@ -2937,6 +2961,16 @@ static void desktop_notify(const NoticeText& text, std::function<void()> on_clic
                     guint id = 0;
                     const gchar* key = nullptr;
                     g_variant_get(params, "(u&s)", &id, &key);
+                    // [gaps] B91: "Open" / "Show in folder" buttons: only ids and keys we handed out are acted on, once
+                    auto ait = notice_action_map().find(id);
+                    if (ait != notice_action_map().end() && key && ui_gaps::notice_action_kind(key) != 0) {
+                        std::function<void()> run;
+                        for (const auto& a : ait->second) if (a.key == key) run = a.run;
+                        notice_action_map().erase(ait);
+                        notice_click_map().erase(id);
+                        if (run && app_alive_flag() && app_alive_flag()->load()) run();
+                        return;
+                    }
                     auto it = notice_click_map().find(id);
                     if (it == notice_click_map().end()) return;
                     auto fn = std::move(it->second);
@@ -2949,15 +2983,20 @@ static void desktop_notify(const NoticeText& text, std::function<void()> on_clic
                     guint id = 0, reason = 0;
                     g_variant_get(params, "(uu)", &id, &reason);
                     notice_click_map().erase(id);
+                    notice_action_map().erase(id);  // [gaps] B91
                 }, nullptr, nullptr);
         }
-        const gchar* const default_action[] = {"default", ""};
+        // [gaps] B91: "default" (a click on the notice) first, then key/label pairs of the buttons
+        std::vector<const gchar*> action_strv;
+        if (c->click) { action_strv.push_back("default"); action_strv.push_back(""); }
+        for (const auto& a : c->actions) { action_strv.push_back(a.key.c_str()); action_strv.push_back(a.label.c_str()); }
+        action_strv.push_back(nullptr);
         GVariantBuilder* hints = g_variant_builder_new(reinterpret_cast<const GVariantType*>("a{sv}"));
         g_variant_builder_add(hints, "{sv}", "desktop-entry", g_variant_new_string("horeyeus-base"));
         GVariant* hints_v = g_variant_builder_end(hints);
         g_variant_builder_unref(hints);
         GVariant* args = g_variant_new("(susss@as@a{sv}i)", "Prowseir", 0u, "horeyeus-base", c->text.summary.c_str(), c->text.body.c_str(),
-                                       g_variant_new_strv(c->click ? default_action : nullptr, c->click ? 2 : 0), hints_v, -1);
+                                       g_variant_new_strv(action_strv.data(), static_cast<gssize>(action_strv.size() - 1)), hints_v, -1);
         auto* keep = c.release();
         g_dbus_connection_call(conn, "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
             "Notify", args, reinterpret_cast<const GVariantType*>("(u)"), 0, 5000, nullptr,
@@ -2975,6 +3014,11 @@ static void desktop_notify(const NoticeText& text, std::function<void()> on_clic
                     auto& m = notice_click_map();
                     if (m.size() >= 32) m.erase(m.begin());  // the oldest notice ids are the smallest
                     m[id] = std::move(k->click);
+                }
+                if (alive2 && !k->actions.empty() && id) {  // [gaps] B91
+                    auto& am = notice_action_map();
+                    if (am.size() >= 32) am.erase(am.begin());
+                    am[id] = std::move(k->actions);
                 }
             }, keep);
     }, ctx);
@@ -9788,7 +9832,12 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
             if (g_downloads_push) g_downloads_push(true);
-            if (completed) c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
+            // [gaps] B91: the toast gets an "Open" button; the same safe open as the notification button (see gaps_open_download)
+            if (completed && !dest.empty()) {
+                BrowserApp* tapp = c->app;
+                const std::string tdest = dest;
+                tapp->show_status_toast_action("DOWNLOADED: " + tdest, "Open", [tapp, tdest]() { gaps_open_download(tapp, tdest, false); }, 7000);
+            } else if (completed) c->app->show_status_toast("DOWNLOADED: " + name, 7000);
             if (completed && c->app->window_ && !gtk_window_is_active(reinterpret_cast<GtkWindow*>(c->app->window_))) {
                 // [save] B91: a desktop notification (file name only) while the window is not focused. A download of an isolated or
                 // Tor tab only flags the window; so does a missing notification service. A click presents the window.
@@ -9796,7 +9845,10 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 auto flag = [app]() { notice_window_if_unfocused(app->window_); };
                 if (g_download_private.count(c->id)) flag();
                 else desktop_notify(download_notice_text(name),
-                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag);
+                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag,
+                                    dest.empty() ? std::vector<NoticeAction>() : std::vector<NoticeAction>{
+                                        {"open", "Open", [app, dest]() { gaps_open_download(app, dest, false); }},  // [gaps] B91
+                                        {"folder", "Show in folder", [app, dest]() { gaps_open_download(app, dest, true); }}});
             }
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);

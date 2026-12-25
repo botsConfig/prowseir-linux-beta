@@ -816,6 +816,13 @@ static int run_logic_b_gaps_tests() {
         CHECK(asks == 1, "A86: exactly the camera Ask is left");
         CHECK(gp::autoplay_without_ask("<p>none</p>") == "<p>none</p>", "A86: unrelated html unchanged");
     }
+    // B91: which downloads "Open" will start, and which notification keys are ours
+    CHECK(gp::download_openable("report.pdf") && gp::download_openable("archive") && gp::download_openable("photo.JPG"), "B91: ordinary files open");
+    CHECK(!gp::download_openable("run.sh") && !gp::download_openable("SETUP.EXE") && !gp::download_openable("app.AppImage") && !gp::download_openable("x.desktop"),
+          "B91: programs and scripts do not open");
+    CHECK(gp::notice_action_kind("open") == 1 && gp::notice_action_kind("folder") == 2, "B91: our two action keys");
+    CHECK(gp::notice_action_kind("default") == 0 && gp::notice_action_kind("") == 0 && gp::notice_action_kind("OPEN") == 0 && gp::notice_action_kind("rm -rf") == 0,
+          "B91: any other key is ignored");
     // A59: the autosave the menu entry reads. Newest first, and clearing removes every file.
     {
         const fs::path dir = test_tmp_path("gaps-autosave");
