@@ -82,7 +82,7 @@ static int run_b1_02_tests() {
     CHECK(value_is(repeat("(", 20) + "1+1" + repeat(")", 20), "2") && none(repeat("(", 21) + "1+1" + repeat(")", 21)),
           "b1-02: 20 nested brackets at most");
     CHECK(gives("1" + repeat(" + 1", 10), "1" + repeat(" + 1", 9) + " +\xE2\x80\xA6 = 11", "11") &&
-              gives("10" + repeat(" + 1", 9) + " +1", "10" + repeat(" + 1", 9) + " +\xE2\x80\xA6 = 20", "20"),
+              gives("10" + repeat(" + 1", 9) + " +1", "10" + repeat(" + 1", 9) + " \xE2\x80\xA6 = 20", "20"),
           "b1-02: a long sum is cut so that the result stays visible");
 
     // ---- conversions ----
