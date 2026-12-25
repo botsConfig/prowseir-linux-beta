@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <map>
@@ -486,6 +487,89 @@ size_t PrivacyManager::clear_history_since(int64_t since_unix) {
     history_times_ = std::move(kept_times);
     persist_history();
     return removed;
+}
+
+namespace {
+
+std::string iso_utc(int64_t t) {
+    if (t <= 0) return "";
+    // civil-from-days (Howard Hinnant), valid for the whole proleptic Gregorian range used here.
+    int64_t days = t / 86400;
+    const int64_t rem = t % 86400;
+    days += 719468;
+    const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+    const int64_t doe = days - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = yoe + era * 400;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153;
+    const int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    const int64_t m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) ++y;
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ", static_cast<long long>(y),
+                  static_cast<long long>(m), static_cast<long long>(d), static_cast<long long>(rem / 3600),
+                  static_cast<long long>((rem % 3600) / 60), static_cast<long long>(rem % 60));
+    return buf;
+}
+
+std::string csv_field(const std::string& s) {
+    if (s.find_first_of(",\"\r\n") == std::string::npos) return s;
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"') out += "\"\"";
+        else out.push_back(c);
+    }
+    out += "\"";
+    return out;
+}
+
+std::string html_escape_text(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool linkable_scheme(const std::string& url) {
+    const std::string low = lower_str(url.substr(0, 8));
+    return low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0 || low.rfind("file://", 0) == 0;
+}
+
+} // namespace
+
+std::string PrivacyManager::export_history_csv() const {
+    std::string out = "url,visited_at\r\n";
+    for (size_t k = history_.size(); k-- > 0;) {
+        out += csv_field(history_[k]) + "," + iso_utc(history_time(k)) + "\r\n";
+    }
+    return out;
+}
+
+std::string PrivacyManager::export_history_html() const {
+    std::string out =
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>History</title></head><body>\n"
+        "<h1>History</h1>\n<ul>\n";
+    for (size_t k = history_.size(); k-- > 0;) {
+        const std::string& u = history_[k];
+        const std::string esc = html_escape_text(u);
+        out += "<li>";
+        if (linkable_scheme(u)) out += "<a href=\"" + esc + "\" rel=\"noreferrer\">" + esc + "</a>";
+        else out += esc;
+        const std::string when = iso_utc(history_time(k));
+        if (!when.empty()) out += " <small>" + when + "</small>";
+        out += "</li>\n";
+    }
+    out += "</ul>\n</body></html>\n";
+    return out;
 }
 
 size_t PrivacyManager::remove_history_for_host(const std::string& host) {

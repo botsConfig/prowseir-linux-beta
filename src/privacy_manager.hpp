@@ -86,6 +86,11 @@ public:
     // a leading "www." on either side is ignored; notexample.com is not a subdomain of example.com), persists, and
     // returns how many entries were removed. Entries without an http(s) host (file:, about:) are never touched.
     size_t remove_history_for_host(const std::string& host);
+    // Export, newest first. CSV: header "url,visited_at", CRLF line ends, RFC 4180 quoting, visited_at as ISO 8601 UTC
+    // ("2023-11-14T22:13:20Z") or empty when unknown. HTML: a minimal standalone page (no script, no external
+    // resources); every value is escaped and only http, https and file URLs become links.
+    std::string export_history_csv() const;
+    std::string export_history_html() const;
     // Visit time (unix seconds) of history()[i], parallel to history(); 0 = unknown (old entry).
     int64_t history_time(size_t index) const { return index < history_times_.size() ? history_times_[index] : 0; }
     const std::vector<int64_t>& history_times() const { return history_times_; }

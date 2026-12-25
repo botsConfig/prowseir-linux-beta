@@ -254,5 +254,31 @@ static int run_pkg4_tests() {
         pfs::remove_all(dir, ec);
     }
 
+    // A57 export history.
+    {
+        horeyeus::PrivacyManager pm;
+        pm.record_history_at("https://a.test/?q=1,2", 1700000000);
+        pm.record_history_at("https://b.test/say \"hi\"", 0);
+        pm.record_history_at("https://x.test/\"><script>alert(1)</script>&'", 1700000100);
+        pm.record_history_at("javascript:alert(1)", 0);
+        const std::string csv = pm.export_history_csv();
+        CHECK(csv.rfind("url,visited_at\r\n", 0) == 0, "A57: CSV header");
+        const size_t p_js = csv.find("javascript:alert(1),\r\n");
+        const size_t p_x = csv.find("\"https://x.test/\"\"><script>alert(1)</script>&'\",2023-11-14T22:15:00Z\r\n");
+        const size_t p_b = csv.find("\"https://b.test/say \"\"hi\"\"\",\r\n");
+        const size_t p_a = csv.find("\"https://a.test/?q=1,2\",2023-11-14T22:13:20Z\r\n");
+        CHECK(p_js != std::string::npos && p_x != std::string::npos && p_b != std::string::npos && p_a != std::string::npos,
+              "A57: CSV quoting and ISO timestamps");
+        CHECK(p_js < p_x && p_x < p_b && p_b < p_a, "A57: CSV newest first");
+        const std::string html = pm.export_history_html();
+        CHECK(html.find("<script>") == std::string::npos && html.find("alert(1)") != std::string::npos, "A57: hostile URL escaped in HTML");
+        CHECK(html.find("&lt;script&gt;") != std::string::npos && html.find("&quot;&gt;") != std::string::npos && html.find("&#39;") != std::string::npos,
+              "A57: entities used");
+        CHECK(html.find("href=\"https://a.test/?q=1,2\"") != std::string::npos, "A57: http(s) URLs are links");
+        CHECK(html.find("href=\"javascript") == std::string::npos && html.find("<li>javascript:alert(1)</li>") != std::string::npos,
+              "A57: javascript: URL is plain text, not a link");
+        CHECK(horeyeus::PrivacyManager().export_history_csv() == "url,visited_at\r\n", "A57: empty history CSV");
+    }
+
     return 0;
 }
