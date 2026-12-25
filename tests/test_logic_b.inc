@@ -5,6 +5,7 @@
 #include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
 #include "../src/ui_keys.hpp"
+#include "../src/keybinds.hpp"
 
 static int run_logic_b_site_prefs_tests() {
     using horeyeus::Perm;
@@ -676,6 +677,37 @@ static int run_logic_b_find_counter_tests() {
     return 0;
 }
 
+// [keys] B40 Ctrl+Enter completion and the new keybind defaults (B82, B42, A85)
+static int run_logic_b_keys_tests() {
+    using horeyeus::complete_dotcom;
+    CHECK(complete_dotcom("example") == "https://www.example.com", "dotcom: single word");
+    CHECK(complete_dotcom("  Example  ") == "https://www.example.com", "dotcom: trimmed and lower-cased");
+    CHECK(complete_dotcom("my-site2") == "https://www.my-site2.com", "dotcom: digits and hyphen");
+    CHECK(complete_dotcom("example.com").empty(), "dotcom: a dot is left alone");
+    CHECK(complete_dotcom("two words").empty(), "dotcom: a space is left alone");
+    CHECK(complete_dotcom("").empty() && complete_dotcom("   ").empty(), "dotcom: empty");
+    CHECK(complete_dotcom("-bad").empty() && complete_dotcom("bad-").empty(), "dotcom: edge hyphens");
+    CHECK(complete_dotcom("a/b").empty() && complete_dotcom("a:b").empty() && complete_dotcom("a?b").empty(), "dotcom: other characters");
+    CHECK(complete_dotcom("caf\xC3\xA9").empty(), "dotcom: non-ASCII is left alone");
+    CHECK(complete_dotcom(std::string(63, 'a')) == "https://www." + std::string(63, 'a') + ".com", "dotcom: 63 characters ok");
+    CHECK(complete_dotcom(std::string(64, 'a')).empty(), "dotcom: 64 characters too long");
+
+    const horeyeus::keybinds::Action* hr = horeyeus::keybinds::find_action("hard_reload");
+    CHECK(hr && hr->defaults.size() == 2 && hr->defaults[0] == "ctrl+shift+r" && hr->defaults[1] == "shift+f5", "keys: hard reload defaults");
+    const horeyeus::keybinds::Action* cw = horeyeus::keybinds::find_action("close_window");
+    CHECK(cw && cw->defaults.size() == 1 && cw->defaults[0] == "ctrl+shift+w", "keys: close window default");
+    const horeyeus::keybinds::Action* cb = horeyeus::keybinds::find_action("caret_browsing");
+    CHECK(cb && cb->defaults.size() == 1 && cb->defaults[0] == "f7", "keys: caret browsing default");
+    // No default combination is used by two actions.
+    std::map<std::string, std::string> seen;
+    for (const auto& a : horeyeus::keybinds::actions())
+        for (const auto& d : a.defaults) {
+            CHECK(!seen.count(d), std::string("keys: default clash ") + d + " (" + a.id + " vs " + seen[d] + ")");
+            seen[d] = a.id;
+        }
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
@@ -685,5 +717,6 @@ static int run_logic_b_tests() {
     if (run_logic_b_sessions_tests() != 0) return 1;
     if (run_logic_b_autosave_tests() != 0) return 1;
     if (run_logic_b_find_counter_tests() != 0) return 1;
+    if (run_logic_b_keys_tests() != 0) return 1;
     return 0;
 }

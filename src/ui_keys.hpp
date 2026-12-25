@@ -32,4 +32,22 @@ inline bool find_total_from_webkit(unsigned reported, unsigned* total) {
     return true;
 }
 
+// [keys] B40: Ctrl+Enter in the address bar. A single word of letters, digits and hyphens ("example") becomes
+// "https://www.example.com"; anything with a dot, a space or another character is left alone (returns ""). A word may
+// not start or end with a hyphen and is at most 63 characters (one DNS label). The host is lower-cased.
+inline std::string complete_dotcom(const std::string& typed) {
+    size_t b = 0, e = typed.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(typed[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(typed[e - 1]))) --e;
+    if (b == e || e - b > 63) return "";
+    std::string word;
+    for (size_t i = b; i < e; ++i) {
+        const unsigned char c = static_cast<unsigned char>(typed[i]);
+        if (!(std::isalnum(c) && c < 0x80) && c != '-') return "";
+        word += static_cast<char>(std::tolower(c));
+    }
+    if (word.front() == '-' || word.back() == '-') return "";
+    return "https://www." + word + ".com";
+}
+
 }  // namespace horeyeus

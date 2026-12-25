@@ -5922,6 +5922,8 @@ void BrowserApp::update_nav_buttons() {
     gtk_widget_set_sensitive(back_btn_, webkit_web_view_can_go_back(current_tab_->web_view));
     gtk_widget_set_sensitive(forward_btn_, webkit_web_view_can_go_forward(current_tab_->web_view));
     gtk_icons::set(static_cast<GtkWidget*>(g_object_get_data(reload_btn_, "icon")), page_is_loading_ ? "x" : "rotate-cw");
+    // [keys] B34 / B82: the tooltip follows the button's role (the icon switch above already exists)
+    gtk_widget_set_tooltip_text(reload_btn_, page_is_loading_ ? "Stop loading (Esc)" : "Reload (Ctrl+R), Shift+click to bypass cache");
 }
 
 // ==================== PASSWORDS AND PDF ====================
@@ -7801,6 +7803,7 @@ void BrowserApp::run_action(const std::string& id) {
         gtk_editable_select_region(reinterpret_cast<GtkEditable*>(url_entry_), 0, -1);
     }
     else if (id == "reload") { if (wv) { go_step_view_ = wv; webkit_web_view_reload(wv); } }
+    else if (id == "hard_reload") { if (wv) { go_step_view_ = wv; webkit_web_view_reload_bypass_cache(wv); } }  // [keys] B82
     else if (id == "back") { if (wv) { go_step_view_ = wv; webkit_web_view_go_back(wv); } }
     else if (id == "forward") { if (wv) { go_step_view_ = wv; webkit_web_view_go_forward(wv); } }
     else if (id == "find") open_find_bar();
@@ -8042,7 +8045,10 @@ void BrowserApp::on_reload_clicked(GtkButton*, gpointer data) {
     if (app->page_is_loading_) webkit_web_view_stop_loading(app->current_tab_->web_view);
     else {
         app->go_step_view_ = app->current_tab_->web_view;
-        webkit_web_view_reload(app->current_tab_->web_view);
+        // [keys] B82: Shift+click reloads without the cache
+        guint mods = 0;
+        if (gtk_get_current_event_state(&mods) && (mods & GDK_SHIFT_MASK)) webkit_web_view_reload_bypass_cache(app->current_tab_->web_view);
+        else webkit_web_view_reload(app->current_tab_->web_view);
     }
 }
 
@@ -8533,6 +8539,30 @@ void BrowserApp::url_suggest_pick(size_t index) {
 // Only while the popover is showing; everything else stays with the entry.
 gboolean BrowserApp::on_url_key_press(GtkWidget*, GdkEvent* event, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
+    {
+        // [keys] B40 / B41: Ctrl+Enter completes "word" to https://www.word.com; Alt+Enter opens the typed address or
+        // search in a new foreground tab. Plain Enter is the entry's own "activate".
+        guint kv = 0, st = 0;
+        gdk_event_get_keyval(event, &kv);
+        gdk_event_get_state(event, &st);
+        const bool ctrl_only = (st & GDK_CONTROL_MASK) && !(st & GDK_MOD1_MASK);
+        const bool alt_only = (st & GDK_MOD1_MASK) && !(st & GDK_CONTROL_MASK);
+        if ((kv == GDK_KEY_Return || kv == GDK_KEY_KP_Enter) && (ctrl_only || alt_only)) {
+            const gchar* t = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(app->url_entry_));
+            std::string text = t ? t : "";
+            if (ctrl_only) {
+                const std::string done = complete_dotcom(text);
+                if (!done.empty()) text = done;
+                app->url_suggest_hide();
+                app->navigate_typed(text);
+            } else if (!text.empty()) {
+                app->url_suggest_hide();
+                app->open_tab(app->config_.new_tab_url(), true);  // the new tab is the current one when it loads the text
+                app->navigate_typed(text);
+            }
+            return 1;
+        }
+    }
     if (!app->url_suggest_pop_ || !gtk_widget_is_visible(app->url_suggest_pop_) || app->url_suggest_values_.empty()) return 0;
     guint keyval = 0, state = 0;
     gdk_event_get_keyval(event, &keyval);

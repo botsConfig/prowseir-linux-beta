@@ -174,6 +174,7 @@ GdkScreen* gdk_screen_get_default(void);
 GdkAtom gdk_atom_intern(const gchar* atom_name, gboolean only_if_exists);
 gboolean gdk_event_get_keyval(const GdkEvent* event, guint* keyval);
 gboolean gdk_event_get_state(const GdkEvent* event, guint* state);
+gboolean gtk_get_current_event_state(guint* state);  // [keys] B82: Shift+click on the reload button
 
 // ==================== GTK 3 ====================
 struct GtkWidget;
@@ -753,6 +754,7 @@ void webkit_web_view_go_forward(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_back(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_forward(WebKitWebView* web_view);
 void webkit_web_view_reload(WebKitWebView* web_view);
+void webkit_web_view_reload_bypass_cache(WebKitWebView* web_view);  // [keys] B82
 void webkit_web_view_stop_loading(WebKitWebView* web_view);
 void webkit_web_view_set_zoom_level(WebKitWebView* web_view, double zoom_level);
 double webkit_web_view_get_zoom_level(WebKitWebView* web_view);
