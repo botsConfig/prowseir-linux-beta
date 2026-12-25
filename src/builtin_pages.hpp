@@ -1199,6 +1199,16 @@ function tsHide(x){const tile=x.closest('.tile'),host=x.dataset.host||'';if(!til
 function tsUndo(){if(!tsLast)return;clearTimeout(tsTimer);tsLast.tile.hidden=false;tsPost(tsLast.host,true);tsLast=null;const bar=document.getElementById('tile-undo');if(bar)bar.hidden=true;}
 document.addEventListener('click',e=>{const x=e.target&&e.target.closest?e.target.closest('.tile-x'):null;if(x){e.preventDefault();e.stopPropagation();tsHide(x);return;}
  const u=e.target&&e.target.closest?e.target.closest('#tile-undo-btn'):null;if(u){e.preventDefault();tsUndo();}},true);
+// Keyboard use of the start page: Tab reaches every top site and tool row, the arrow keys, Home and End move between them, Enter opens one.
+function navItems(t){return Array.from(document.querySelectorAll(t.classList.contains('tile')?'.tiles .tile':'.home-cards a.home-link')).filter(x=>!x.hidden&&x.offsetParent!==null);}
+function navNext(items,i,key){if(key==='Home')return 0;if(key==='End')return items.length-1;
+ if(key==='ArrowRight')return Math.min(items.length-1,i+1);if(key==='ArrowLeft')return Math.max(0,i-1);
+ const r=items[i].getBoundingClientRect(),cx=r.left+r.width/2,dn=key==='ArrowDown';let best=-1,bt=1e9,bx=1e9;
+ items.forEach((x,j)=>{if(j===i)return;const q=x.getBoundingClientRect();if(dn?q.top<r.bottom-4:q.bottom>r.top+4)return;const dt=Math.abs(q.top-r.top),dx=Math.abs(q.left+q.width/2-cx);if(dt<bt-4||(Math.abs(dt-bt)<=4&&dx<bx)){best=j;bt=dt;bx=dx;}});
+ return best<0?i:best;}
+document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||!/^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(e.key))return;
+ const t=e.target&&e.target.closest?e.target.closest('.tiles .tile,.home-cards a.home-link'):null;if(!t||(e.target.classList&&e.target.classList.contains('tile-x')))return;
+ const items=navItems(t),i=items.indexOf(t);if(i<0)return;e.preventDefault();items[navNext(items,i,e.key)].focus();});
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;const x=e.target&&e.target.classList&&e.target.classList.contains('tile-x')?e.target:null;if(x){e.preventDefault();e.stopPropagation();tsHide(x);}},true);
 </script></head>)HOME"
         << (layout.empty() ? std::string("<body>") : "<body class=\"hl layout-" + layout + "\">")
@@ -1259,7 +1269,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
             // Bookmarks and history are user data: never turn executable schemes into links.
             const std::string target = normalize_browser_input(url, cfg);
             const std::string host = UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(url));
-            tiles << "<a class=\"tile\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"><span class=\"tile-icon" << (ico ? " has-ico" : "") << "\" aria-hidden=\"true\">"
+            tiles << "<a class=\"tile\" tabindex=\"0\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"><span class=\"tile-icon" << (ico ? " has-ico" : "") << "\" aria-hidden=\"true\">"
                   << html_escape(favicon_letter(label)) << (ico ? bookmark_icon_img(url) : std::string()) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span>"
                   << (host.empty() ? std::string() : "<span class=\"tile-x\" role=\"button\" tabindex=\"0\" data-host=\"" + html_escape(host) + "\" aria-label=\"Remove from top sites\" title=\"Remove from top sites\">&times;</span>")
                   << "</a>";

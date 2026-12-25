@@ -792,6 +792,18 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "is sent to your custom search engine to get suggestions.") && pkg2_has(html, "data-post=\"cfg_websug\" checked"), "B87: a custom engine is named, and suggestions stay on by default");
     }
 
+    // ---- B88 + B100: the start page works from the keyboard ----
+    {
+        horeyeus::BookmarkManager kb;
+        kb.init((dir / "b88.txt").string());
+        kb.add_or_update_page("https://example.org/", "Example");
+        const std::string html = horeyeus::build_home_page_html(kb, cfg, &pm);
+        CHECK(pkg2_has(html, "<a class=\"tile\" tabindex=\"0\" href=") && pkg2_has(html, "function navNext(") && pkg2_has(html, "Arrow(Left|Right|Up|Down)|Home|End") && pkg2_has(html, ".tiles .tile,.home-cards a.home-link"),
+              "B88: top sites and tool rows are focusable and move with the arrow keys");
+        CHECK(pkg2_has(html, "if(e.key==='/'){const q=document.getElementById('q');if(q){e.preventDefault();q.focus();}}") && pkg2_has(html, "el.closest('input,textarea,select,[contenteditable=\"true\"],button,a')"),
+              "B100: / focuses the search pill, but not while typing elsewhere (already so)");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
