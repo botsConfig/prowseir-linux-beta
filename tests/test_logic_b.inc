@@ -551,6 +551,108 @@ static int run_logic_b_reader_hidden_tests() {
     return 0;
 }
 
+static int run_logic_b_autosave_tests() {
+    using namespace horeyeus;
+    namespace fs = std::filesystem;
+    fs::path root = platform::temp_root_dir() / ("prowseir-autosave-test-" + std::to_string(platform::current_pid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::string dir = (root / "sess").string();
+    auto mk = [](int n) {
+        std::vector<SessionTab> v;
+        for (int i = 0; i < n; ++i) v.push_back({"https://site" + std::to_string(n) + ".example/" + std::to_string(i), "T\t" + std::to_string(n), i == 0});
+        return v;
+    };
+    auto first_url = [&](int idx) {  // does autosave-<idx> exist?
+        std::error_code e;
+        return fs::exists(fs::path(dir) / (".autosave-" + std::to_string(idx) + ".session"), e);
+    };
+
+    CHECK(!last_autosave(dir), "no autosave in a missing dir");
+    CHECK(clear_autosaves(dir), "clear in a missing dir is fine");
+    CHECK(autosave_session(dir, {}), "empty tab list writes nothing");
+    CHECK(!fs::exists(dir), "empty autosave did not create the dir");
+
+    // rotation with keep = 3
+    for (int n = 1; n <= 5; ++n) CHECK(autosave_session(dir, mk(n), 3), "autosave " + std::to_string(n));
+    CHECK(first_url(1) && first_url(2) && first_url(3) && !first_url(4), "exactly 3 files kept");
+    {
+        auto last = last_autosave(dir);
+        CHECK(last && last->size() == 5 && (*last)[0].url == "https://site5.example/0" && (*last)[0].pinned, "newest is autosave-1");
+        CHECK((*last)[2].title == "T\t5" && !(*last)[2].pinned, "tab fields round trip");
+        std::vector<SessionTab> t2, t3;
+        CHECK(sessions_store_detail::read_session_file(fs::path(dir) / ".autosave-2.session", true, t2) && t2.size() == 4, "autosave-2 holds the previous one");
+        CHECK(sessions_store_detail::read_session_file(fs::path(dir) / ".autosave-3.session", true, t3) && t3.size() == 3, "autosave-3 holds the one before");
+    }
+    // identical tabs do not rotate
+    CHECK(autosave_session(dir, mk(5), 3), "same tabs again");
+    {
+        std::vector<SessionTab> t2;
+        CHECK(sessions_store_detail::read_session_file(fs::path(dir) / ".autosave-2.session", true, t2) && t2.size() == 4, "no copy was rotated");
+    }
+    // never visible in list_sessions, never collides with a user session
+    CHECK(list_sessions(dir).empty(), "autosaves are not listed");
+    CHECK(save_named_session(dir, "autosave-1", mk(2)) && save_named_session(dir, ".autosave-1", mk(1)), "user sessions named like autosaves (both map to one file)");
+    CHECK((list_sessions(dir) == std::vector<std::string>{"autosave-1"}), "user session listed once");
+    CHECK(sanitize_session_name(".autosave-1") == "autosave-1", "leading dot stripped, so no collision");
+    CHECK(last_autosave(dir)->size() == 5, "autosave untouched by user sessions");
+    CHECK(load_named_session(dir, "autosave-1").size() == 1, "user session content is its own");
+    CHECK(delete_session(dir, "autosave-1"), "delete user session");
+    CHECK(last_autosave(dir)->size() == 5, "delete did not touch autosaves");
+
+    // owner only, no temp left
+    {
+        auto perms = fs::status(fs::path(dir) / ".autosave-1.session").permissions();
+        CHECK((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "autosave is owner-only");
+        CHECK(!fs::exists(fs::path(dir) / ".autosave.tmp"), "no temp file left");
+    }
+
+    // damaged newest falls back to the next
+    {
+        std::ofstream(fs::path(dir) / ".autosave-1.session", std::ios::trunc) << "PROWSEIR-SESSION 1\n0\thttps://half.exam";  // cut off
+    }
+    {
+        auto last = last_autosave(dir);
+        CHECK(last && last->size() == 4, "cut-off newest falls back to autosave-2");
+    }
+    {
+        std::ofstream(fs::path(dir) / ".autosave-2.session", std::ios::trunc) << "not a session\n";
+        auto last = last_autosave(dir);
+        CHECK(last && last->size() == 3, "foreign file falls back to autosave-3");
+    }
+    {
+        std::ofstream(fs::path(dir) / ".autosave-3.session", std::ios::trunc) << "PROWSEIR-SESSION 1\nbad line\n";
+        CHECK(!last_autosave(dir), "all damaged gives nullopt");
+        std::ofstream(fs::path(dir) / ".autosave-1.session", std::ios::trunc) << "PROWSEIR-SESSION 1\n";  // empty session
+        CHECK(!last_autosave(dir), "an empty autosave does not count");
+        std::ofstream(fs::path(dir) / ".autosave-1.session", std::ios::trunc) << "";
+        CHECK(!last_autosave(dir), "a zero-byte file does not count");
+    }
+    // a new autosave after damage works and wins
+    CHECK(autosave_session(dir, mk(2), 3), "autosave after damage");
+    {
+        auto last = last_autosave(dir);
+        CHECK(last && last->size() == 2, "fresh autosave is returned");
+    }
+
+    // lowering keep removes the extra files
+    CHECK(autosave_session(dir, mk(6), 1), "keep = 1");
+    CHECK(first_url(1) && !first_url(2) && !first_url(3), "keep = 1 leaves one file");
+    CHECK(last_autosave(dir)->size() == 6, "newest after keep = 1");
+    CHECK(autosave_session(dir, mk(7), 0) && last_autosave(dir)->size() == 7, "keep below 1 is treated as 1");
+    CHECK(autosave_session(dir, mk(8), 999) && last_autosave(dir)->size() == 8, "keep above the limit is clamped");
+
+    // clear
+    CHECK(save_named_session(dir, "keepme", mk(1)), "a user session to keep");
+    CHECK(clear_autosaves(dir), "clear");
+    CHECK(!last_autosave(dir), "nothing left after clear");
+    CHECK(!first_url(1) && !first_url(2), "files gone");
+    CHECK(load_named_session(dir, "keepme").size() == 1, "clear keeps user sessions");
+    CHECK(clear_autosaves(dir), "clear twice is fine");
+    fs::remove_all(root, ec);
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
@@ -558,5 +660,6 @@ static int run_logic_b_tests() {
     if (run_logic_b_keyword_tests() != 0) return 1;
     if (run_logic_b_form_keyword_tests() != 0) return 1;
     if (run_logic_b_sessions_tests() != 0) return 1;
+    if (run_logic_b_autosave_tests() != 0) return 1;
     return 0;
 }
