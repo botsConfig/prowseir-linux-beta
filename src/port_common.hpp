@@ -15,6 +15,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -402,6 +405,148 @@ inline std::string screenshot_file_name(const std::string& page_url, const std::
 inline bool screenshot_blocked_for(const std::string& page_url) {
     return page_url.rfind("horeyeus://passwords", 0) == 0 || page_url.rfind("horeyeus://passkeys", 0) == 0 ||
            page_url.rfind("horeyeus://act", 0) == 0;
+}
+
+// ==================== DOWNLOAD TEXT ====================
+// Plain-words text for the downloads list. 1024-based, one decimal from KB up: "0 B", "512 B", "1.4 MB", "2.0 GB".
+inline std::string human_size(uint64_t bytes) {
+    if (bytes < 1024) return std::to_string(bytes) + " B";
+    static const char* units[] = {"KB", "MB", "GB", "TB"};
+    double value = static_cast<double>(bytes) / 1024.0;
+    size_t unit = 0;
+    while (unit + 1 < 4 && value >= 1023.95) { value /= 1024.0; ++unit; }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f %s", value, units[unit]);
+    return buf;
+}
+
+// "1.1 MB/s"; a speed that is not a positive number shows "0 B/s".
+inline std::string human_speed(double bytes_per_s) {
+    if (!(bytes_per_s > 0.0)) return "0 B/s";
+    if (bytes_per_s >= 1.8e19) return human_size(UINT64_MAX) + "/s";
+    return human_size(static_cast<uint64_t>(bytes_per_s)) + "/s";
+}
+
+// "about 12 s left", "about 3 min left", "about 2 h left"; "" when there is no speed to go by or nothing is left.
+inline std::string eta_text(uint64_t remaining_bytes, double bytes_per_s) {
+    if (!(bytes_per_s > 0.0) || remaining_bytes == 0) return "";
+    const double seconds_f = std::ceil(static_cast<double>(remaining_bytes) / bytes_per_s);
+    const uint64_t seconds = seconds_f >= 3.6e11 ? 360000000000ULL : static_cast<uint64_t>(std::max(1.0, seconds_f));
+    if (seconds < 60) return "about " + std::to_string(seconds) + " s left";
+    if (seconds < 3570) return "about " + std::to_string((seconds + 30) / 60) + " min left";
+    return "about " + std::to_string(std::max<uint64_t>(1, (seconds + 1800) / 3600)) + " h left";
+}
+
+// A failed download in words a person understands. `domain` is the GError domain name and `code` its code:
+// WebKitDownloadError ("webkit-download-error-quark": NETWORK 499, CANCELLED_BY_USER 400, DESTINATION 401) and
+// GIOErrorEnum ("g-io-error-quark": NOT_FOUND 1, NOT_DIRECTORY 4, NO_SPACE 12, PERMISSION_DENIED 14, CANCELLED 19,
+// READ_ONLY 21, TIMED_OUT 24, HOST_NOT_FOUND 28, HOST_UNREACHABLE 37, NETWORK_UNREACHABLE 38, CONNECTION_REFUSED 39).
+// Anything else is read from the message, and the last resort is "Download failed".
+inline std::string download_failure_reason(const std::string& domain, int code, const std::string& message) {
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string d = lower(domain), m = lower(message);
+    auto has = [&](const char* needle) { return m.find(needle) != std::string::npos; };
+    const char* const network = "Network problem";
+    const char* const cancelled = "Cancelled";
+    const char* const disk = "Disk full or no permission to write";
+    const char* const missing = "The download folder is missing";
+    const bool missing_text = has("no such file") || has("not a directory") || has("no such directory");
+    const bool disk_text = has("no space") || has("permission denied") || has("read-only") || has("read only") || has("disk full");
+    if (d.find("download") != std::string::npos) {
+        if (code == 499) return network;
+        if (code == 400) return cancelled;
+        if (code == 401) return missing_text ? missing : disk;
+    } else if (d.find("g-io") != std::string::npos || d.find("gio") != std::string::npos) {
+        switch (code) {
+            case 19: return cancelled;
+            case 12: case 14: case 21: return disk;
+            case 1: case 4: return missing;
+            case 24: case 28: case 37: case 38: case 39: return network;
+            default: break;
+        }
+    }
+    if (has("cancel")) return cancelled;
+    if (missing_text) return missing;
+    if (disk_text) return disk;
+    if (has("network") || has("connection") || has("timed out") || has("could not resolve") || has("unreachable")) return network;
+    return "Download failed";
+}
+
+// ==================== SAFE FILE NAMES ====================
+// A name a person or a web server suggested, made safe to create on Linux, macOS and Windows: only the last part
+// after any "/" or "\\" is kept; control characters are dropped; < > : " | ? * become "_"; leading dots and spaces and
+// trailing dots and spaces go; Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9) get a "_" in front; more
+// than 200 bytes are cut from the name part (never inside a UTF-8 character, the extension stays); nothing left
+// gives "download". Unlike platform::sanitize_filename this keeps letters of other alphabets and spaces.
+inline std::string sanitize_filename(const std::string& name) {
+    size_t from = name.find_last_of("/\\");
+    std::string base = from == std::string::npos ? name : name.substr(from + 1);
+    std::string out;
+    out.reserve(base.size());
+    for (unsigned char c : base) {
+        if (c < 0x20 || c == 0x7f) continue;
+        if (c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*') out.push_back('_');
+        else out.push_back(static_cast<char>(c));
+    }
+    auto trim = [&out]() {
+        const auto a = out.find_first_not_of(". ");
+        if (a == std::string::npos) { out.clear(); return; }
+        out.erase(0, a);
+        while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+    };
+    trim();
+    if (out.empty()) return "download";
+    {
+        std::string stem = out.substr(0, out.find('.'));
+        while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+        for (char& c : stem) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        const bool reserved = stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+                              ((stem.rfind("COM", 0) == 0 || stem.rfind("LPT", 0) == 0) && stem.size() == 4 && stem[3] >= '1' && stem[3] <= '9');
+        if (reserved) out.insert(out.begin(), '_');
+    }
+    constexpr size_t kMaxName = 200;
+    if (out.size() > kMaxName) {
+        const size_t dot = out.rfind('.');
+        const bool has_ext = dot != std::string::npos && dot > 0 && out.size() - dot <= 20;
+        const std::string ext = has_ext ? out.substr(dot) : std::string();
+        size_t keep = kMaxName - ext.size();
+        while (keep > 0 && (static_cast<unsigned char>(out[keep]) & 0xC0) == 0x80) --keep;
+        out = out.substr(0, keep);
+        while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+        out += ext;
+        if (out.empty()) return "download";
+    }
+    return out;
+}
+
+// ==================== MEMORY SAVER ====================
+// One open tab as the memory saver sees it. `last_active` is a unix time in seconds.
+struct TabActivity {
+    uint64_t id = 0;
+    int64_t last_active = 0;
+    bool pinned = false;
+    bool playing_audio = false;
+    bool loaded = true;
+    bool is_current = false;
+};
+
+// Ids of the tabs to unload now, longest idle first: loaded, not pinned, not playing sound, not the current tab,
+// and idle for at least `idle_minutes`. `idle_minutes <= 0` means the memory saver is off: none.
+inline std::vector<uint64_t> tabs_to_unload(const std::vector<TabActivity>& tabs, int64_t now, int idle_minutes) {
+    std::vector<uint64_t> out;
+    if (idle_minutes <= 0) return out;
+    const int64_t limit = static_cast<int64_t>(idle_minutes) * 60;
+    std::vector<const TabActivity*> due;
+    for (const TabActivity& t : tabs) {
+        if (t.pinned || t.playing_audio || t.is_current || !t.loaded) continue;
+        if (now - t.last_active >= limit) due.push_back(&t);
+    }
+    std::stable_sort(due.begin(), due.end(), [](const TabActivity* a, const TabActivity* b) { return a->last_active < b->last_active; });
+    for (const TabActivity* t : due) out.push_back(t->id);
+    return out;
 }
 
 // "Clear finished": running downloads stay in the list.
