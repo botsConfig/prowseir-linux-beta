@@ -59,7 +59,7 @@ inline const std::vector<Message>& all() {
         {"import_run:", kAll}, {"import_csv:", kLinux},
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
-        {"reopen-closed", kLinux}, {"reopen-closed:", kLinux},
+        {"reopen-closed", kPending}, {"reopen-closed:", kLinux},
         {"site-pref-set:", kPending}, {"site-pref-clear:", kPending},
         {"clear-data", kPending}, {"clear-data:", kPending}, {"clear-site-data", kPending}, {"clear-site-data:", kPending},
         {"scroll-pos:", kPending}, {"top-site-hide:", kLinux},
