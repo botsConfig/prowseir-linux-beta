@@ -8,6 +8,7 @@
 #include "../src/web_suggest.hpp"
 #include "../src/port_common.hpp"
 #include "../src/extensions_manager.hpp"
+#include "../src/tools_pages.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
     const auto* a = horeyeus::keybinds::find_action(action);
@@ -106,5 +107,19 @@ static int run_pkg1_tests() {
         horeyeus::HoreyeusExtension e;
         CHECK(!horeyeus::validate_pext(e).empty(), "an extension without a name gets a warning");
     }
+
+    // Wiring item 3: Delete browsing data
+    CHECK(pkg1_default_has("clear_data", "ctrl+shift+delete"), "clear_data defaults to Ctrl+Shift+Delete");
+    {
+        int uses = 0;
+        for (const auto& a : kb::actions()) for (const auto& c : a.defaults) if (c == "ctrl+shift+delete") ++uses;
+        CHECK(uses == 1, "Ctrl+Shift+Delete is bound to one action only");
+        kb::Keymap km;
+        CHECK(km.match(true, false, true, false, "delete") == "clear_data", "Ctrl+Shift+Delete resolves to clear_data");
+    }
+    CHECK(horeyeus::valid_clear_data_payload("{\"items\":[\"history\",\"cache\"],\"range\":\"day\"}"), "a good clear-data payload passes");
+    CHECK(!horeyeus::valid_clear_data_payload("{\"items\":[\"passwords\"],\"range\":\"day\"}"), "an unknown clear-data item is refused");
+    CHECK(!horeyeus::valid_clear_data_payload("{\"items\":[\"history\"],\"range\":\"year\"}"), "an unknown clear-data range is refused");
+    { const auto* m = horeyeus::page_messages::find("clear-data:"); CHECK(m && (m->ports & horeyeus::page_messages::kLinux), "clear-data: is handled on Linux"); }
     return 0;
 }

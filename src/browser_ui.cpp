@@ -2475,7 +2475,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     const bool panel_on = privacy_panel_ && gtk_widget_is_visible(privacy_panel_);
     add(menu_entry("Privacy panel", "", "shield", "s"), panel_on, [this]() { toggle_privacy_panel(); });
     add(menu_entry("Site modes (isolated, Tor, standard)\xE2\x80\xA6"), false, [this]() { open_settings("privacy"); });
-    add(menu_entry("Delete browsing data\xE2\x80\xA6", "", "trash"), false, [this]() { open_settings("privacy"); });
+    add(menu_entry("Delete browsing data\xE2\x80\xA6", key("clear_data"), "trash"), false, [this]() { run_action("clear_data"); });
 
     cat("Appearance");
     add(menu_entry("Themes and corners", "", "contrast"), false, [this]() { open_settings("appearance"); });
@@ -6751,6 +6751,10 @@ void BrowserApp::run_action(const std::string& id) {
         }
         show_status_toast("REOPENED WINDOW: " + std::to_string(sorted.size()) + " tab(s)");
     }
+    else if (id == "clear_data") {
+        for (const auto& t : tabs_) if (t->uri.rfind("horeyeus://clear-data", 0) == 0) { select_tab(t.get()); return; }
+        open_tab("horeyeus://clear-data/", true);
+    }
     else if (id == "close_tab") close_current_tab_guarded();
     else if (id == "next_tab") cycle_tab(1);
     else if (id == "prev_tab") cycle_tab(-1);
@@ -7507,7 +7511,7 @@ const char* palette_action_icon(const std::string& id) {
         {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
         {"reopen_tab", "rotate-cw"}, {"reopen_window", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
         {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
-        {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"history", "clock"},
+        {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"clear_data", "trash"}, {"history", "clock"},
         {"mute", "volume-x"}, {"print", "printer"}, {"settings", "sliders"}, {"menu", "ellipsis-vertical"},
         {"split", "layout-grid"}, {"ai_panel", "sparkles"}, {"zoom_in", "zoom-in"}, {"zoom_out", "zoom-in"}, {"zoom_reset", "zoom-in"},
         {"fullscreen", "layout-grid"}, {"devtools", "terminal"}};
@@ -8127,6 +8131,48 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->update_downloads_button();
         if (g_downloads_push) g_downloads_push(true);
         webkit_web_context_download_uri(app->web_ctx_, old.url.c_str());
+    } else if (trusted && msg.rfind("clear-data:", 0) == 0 && source_uri.rfind("horeyeus://clear-data", 0) == 0) {
+        // Delete browsing data page: the payload is checked against the page's own item and range names first.
+        const std::string payload = msg.substr(11);
+        if (payload.size() > 512 || !valid_clear_data_payload(payload)) return;
+        passkeys::Json j;
+        if (!passkeys::json_parse(payload, j, 8)) return;
+        const passkeys::Json* items = j.find("items");
+        const passkeys::Json* range = j.find("range");
+        if (!items || !range) return;
+        std::set<std::string> what;
+        for (const auto& it : items->items) what.insert(it.string);
+        int64_t span_s = 0;  // 0 = everything
+        if (range->string == "hour") span_s = 3600;
+        else if (range->string == "day") span_s = 86400;
+        else if (range->string == "week") span_s = 7 * 86400;
+        const int64_t now_s = static_cast<int64_t>(std::time(nullptr));
+        const int64_t since = span_s > 0 ? now_s - span_s : 0;
+        if (what.count("history")) app->privacy_.clear_history_since(since);
+        if (what.count("closed_tabs")) {
+            if (span_s > 0) g_closed_tabs.clear_since(since); else g_closed_tabs.clear();
+            closed_tabs_save();
+        }
+        if (what.count("downloads")) {
+            // The list keeps no times: finished, failed and cancelled rows go whatever the range; running ones stay.
+            port::drop_finished_downloads(app->downloads_);
+            app->update_downloads_button();
+            if (g_downloads_push) g_downloads_push(true);
+        }
+        if (app->wdm_) {
+            const GTimeSpan span_us = static_cast<GTimeSpan>(span_s) * 1000000;
+            if (what.count("cookies"))
+                webkit_website_data_manager_clear(
+                    app->wdm_,
+                    static_cast<WebKitWebsiteDataTypes>(WEBKIT_WEBSITE_DATA_COOKIES | WEBKIT_WEBSITE_DATA_LOCAL_STORAGE |
+                        WEBKIT_WEBSITE_DATA_SESSION_STORAGE | WEBKIT_WEBSITE_DATA_INDEXEDDB_DATABASES |
+                        WEBKIT_WEBSITE_DATA_WEBSQL_DATABASES | WEBKIT_WEBSITE_DATA_SERVICE_WORKER_REGISTRATIONS),
+                    span_us, nullptr, nullptr, nullptr);
+            if (what.count("cache"))
+                webkit_website_data_manager_clear(app->wdm_, WEBKIT_WEBSITE_DATA_ALL_CACHES, span_us, nullptr, nullptr, nullptr);
+        }
+        app->update_privacy_badge();
+        app->show_status_toast("Cleared", 4000);
     } else if (msg == "dl_open_dir:") {
         app->show_status_toast("Downloads folder: " + platform::downloads_dir().string(), 7500);
     } else if (msg.rfind("site_save:", 0) == 0) {
@@ -8969,6 +9015,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         }).detach();
         return;
     }
+    if (host == "clear-data") { send_html(clear_data_html(&app->config_)); return; }
     if (host == "recently-closed") { send_html(recently_closed_html(g_closed_tabs.to_json(), 0, &app->config_)); return; }
     if (host == "market") { send_html(build_market_page_html(app->config_)); return; }
     if (host == "forum") { send_html(build_forum_page_html(app->config_, app->account_)); return; }
