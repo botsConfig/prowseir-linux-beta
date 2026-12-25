@@ -753,6 +753,17 @@ static int run_pkg2_round2_tests() {
               "B79: a change in Privacy shows it, and it survives the page reload");
     }
 
+    // ---- B80: bookmarks page empty state ----
+    {
+        horeyeus::BookmarkManager none;
+        none.init((dir / "b80.txt").string());
+        const std::string html = horeyeus::build_bookmarks_page_html(none, cfg);
+        CHECK(pkg2_has(html, "No bookmarks yet</p><p class=\"muted\">Press Ctrl+D or click the star to save a page.</p>") && !pkg2_has(html, "id=\"library-empty\" hidden"),
+              "B80: an empty list says how to save a page, and the box is shown");
+        none.add_or_update_page("https://example.org/", "Example");
+        CHECK(pkg2_has(horeyeus::build_bookmarks_page_html(none, cfg), "id=\"library-empty\" hidden"), "B80: with a bookmark the empty box is hidden");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
