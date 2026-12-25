@@ -36,6 +36,7 @@
 #include <wrl.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <sddl.h>
 #include "WebView2.h"
 
 #include "ai_bridge.hpp"
@@ -65,6 +66,9 @@
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
 #include "ui_data.hpp"
+#include "content_scripts.hpp"
+#include "vault.hpp"
+#include "password_gen.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -134,6 +138,12 @@ constexpr int kIdMenuBm = 2004;
 constexpr int kIdMenuNotes = 2005;
 constexpr int kIdMenuImport = 2047;
 constexpr int kIdMenuSetup = 2048;       // Set up Prowseir (the setup tour, horeyeus://onboarding/)
+constexpr int kIdMenuPasswords = 2049;   // Passwords (the vault page)
+constexpr int kIdMenuLockVault = 2050;   // Lock passwords
+constexpr int kIdMenuFill = 2051;        // Fill password on this page (the one saved login, or the first)
+constexpr int kIdMenuFillAddress = 2052; // Fill address form (address autofill, http/https pages)
+constexpr int kIdMenuFillBase = 2500;    // + n: Fill password with the n-th saved login of this site (see Impl::fill_menu_ids)
+constexpr int kIdMenuFillMax = 2507;
 constexpr int kIdMenuAccount = 2006;
 constexpr int kIdMenuSaveSite = 2007;
 constexpr int kIdMenuPrint = 2008;
@@ -422,6 +432,7 @@ struct WinTab {
     HICON favicon = nullptr;     // website icon (ICoreWebView2_15); not drawn on built-in pages
     bool audible = false;        // the page is playing sound: the tab shows a speaker button
     bool pinned = false;         // pinned group at the start of the strip: icon only, no close button (chrome_layout.hpp)
+    ULONGLONG last_pw_tick = 0;  // password-generate: from the passwords page, rate limit
     double slide_from = 0;       // rearranging: offset along the strip that eases back to 0 (tab_drag.hpp)
     ULONGLONG slide_start = 0;
     WinTab() = default;
@@ -721,6 +732,99 @@ fs::path pick_bookmarks_html_file(HWND owner) {
     return out;
 }
 
+// ==================== PASSWORDS: EXPORT FILE AND SMALL HELPERS ====================
+// Native "save file" dialog for the passwords export (*.csv). Empty path when cancelled or unavailable. The file name the user
+// picks stays a UTF-16 path (fs::path) until it is written.
+fs::path pick_passwords_export_file(HWND owner) {
+    ComPtr<IFileSaveDialog> dlg;
+    if (FAILED(CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return {};
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+    const COMDLG_FILTERSPEC types[] = {{L"CSV files (*.csv)", L"*.csv"}, {L"All files", L"*.*"}};
+    dlg->SetFileTypes(2, types);
+    dlg->SetFileTypeIndex(1);
+    dlg->SetDefaultExtension(L"csv");
+    dlg->SetFileName(L"prowseir-passwords.csv");
+    dlg->SetTitle(L"Export passwords");
+    if (FAILED(dlg->Show(owner))) return {};  // cancelled
+    ComPtr<IShellItem> item;
+    if (FAILED(dlg->GetResult(&item)) || !item) return {};
+    PWSTR raw = nullptr;
+    fs::path out;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) && raw) out = fs::path(std::wstring(raw));
+    if (raw) CoTaskMemFree(raw);
+    return out;
+}
+
+// Writes `data` to `target` so that only the current user can open it: a sibling file is created with a protected ACL that
+// holds one entry (the owner) and moved over the target, so the file is owner-only from its first byte, also when `target`
+// was there before with a wider ACL. If Windows cannot build that ACL the file gets the default one of its folder.
+bool write_private_file_win(const fs::path& target, const std::string& data) {
+    const fs::path tmp = target.wstring() + L".tmp";
+    DeleteFileW(tmp.c_str());
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, FALSE};
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &sd, nullptr)) sa.lpSecurityDescriptor = sd;
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, sd ? &sa : nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (sd) LocalFree(sd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool ok = true;
+    size_t off = 0;
+    while (ok && off < data.size()) {
+        DWORD wrote = 0;
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(data.size() - off, 1u << 20));
+        if (!WriteFile(h, data.data() + off, chunk, &wrote, nullptr) || wrote == 0) ok = false;
+        else off += wrote;
+    }
+    if (ok && !FlushFileBuffers(h)) ok = false;
+    if (!CloseHandle(h)) ok = false;
+    if (ok) ok = MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
+}
+
+// "length":N from the small JSON the passwords page posts (same rules as the Linux port); `fallback` when absent.
+int extract_json_int_win(const std::string& json, const std::string& key, int fallback) {
+    const std::string pat = "\"" + key + "\"";
+    size_t k = json.find(pat);
+    if (k == std::string::npos) return fallback;
+    size_t col = json.find(':', k + pat.size());
+    if (col == std::string::npos) return fallback;
+    size_t i = col + 1;
+    while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
+    size_t j = i;
+    if (j < json.size() && (json[j] == '-' || json[j] == '+')) ++j;
+    while (j < json.size() && std::isdigit(static_cast<unsigned char>(json[j]))) ++j;
+    if (j == i) return fallback;
+    try { return std::stoi(json.substr(i, j - i)); } catch (...) { return fallback; }
+}
+
+// The string members of a JSON object text ("false" for anything else: not an object, other value types, too deep). Same rules as Linux.
+bool json_string_members_win(const std::string& payload, std::map<std::string, std::string>& out) {
+    passkeys::Json j;
+    if (payload.size() > 4096 || !passkeys::json_parse(payload, j, 4) || !j.is_object()) return false;
+    for (const auto& m : j.members) {
+        if (!m.second.is_string()) return false;
+        out[m.first] = m.second.string;
+    }
+    return true;
+}
+
+std::string trim_ws_win(const std::string& s) {
+    size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    size_t j = s.size();
+    while (j > i && std::isspace(static_cast<unsigned char>(s[j - 1]))) --j;
+    return s.substr(i, j - i);
+}
+
+// Wipes every string of a parsed message (a 2FA secret travels in one).
+void wipe_json_secrets_win(passkeys::Json& j) {
+    Vault::wipe(j.string);
+    for (auto& i : j.items) wipe_json_secrets_win(i);
+    for (auto& m : j.members) wipe_json_secrets_win(m.second);
+}
+
 // ==================== WINDOW PLACEMENT FILE ====================
 // window-placement.ini in the data root: where the main window was when it closed (normal rectangle in workspace
 // coordinates, maximized or not, and the DPI it was measured at). Written atomically, read once at start.
@@ -875,6 +979,11 @@ struct BrowserApp::Impl {
     std::string fallback_url = "horeyeus://home/";
     // AI companion (ai_bridge.hpp). Secrets: Windows crypto + DPAPI; declared early, destroyed explicitly in ~BrowserApp.
     passkeys::WinCryptoBackend ai_crypto;
+    // Password vault (vault.hpp): the same vault.bin in the data root as the other ports, so a profile is portable. Windows
+    // crypto (BCrypt). Locked on start (nothing is ever unlocked by itself) and locked again on quit. Declared before the
+    // vault so the vault goes first.
+    passkeys::WinCryptoBackend vault_crypto;
+    std::unique_ptr<Vault> vault;
     std::unique_ptr<passkeys::DpapiOsSecretStore> ai_os_secret;
     std::unique_ptr<ai::SecretStore> ai_secrets;
     std::unique_ptr<ai::AiService> ai_service;
@@ -927,6 +1036,8 @@ struct BrowserApp::Impl {
         keymap.load(UserConfig::data_root_dir());
         site_rules.load(UserConfig::data_root_dir());
         reading.init(bookmarks.storage_dir());
+        vault = std::make_unique<Vault>(vault_crypto);  // default path: <data root>/vault.bin, locked
+        vault->set_enabled(config.password_manager_enabled);
         init_ai();
     }
 
@@ -1433,6 +1544,7 @@ struct BrowserApp::Impl {
     int menu_hover = -1;
     bool menu_is_ext = false;               // the popup shows the Extensions list (one column, under the puzzle button)
     std::vector<std::string> ext_menu_ids;  // extension id per kIdExtToggleBase + n row
+    std::vector<std::string> fill_menu_ids;  // saved-login entry id per kIdMenuFillBase + n row (three-dots menu)
     int menu_cols() const { return menu_is_ext ? 1 : 2; }
 
     // ==================== EXTENSIONS POPUP ====================
@@ -1519,7 +1631,7 @@ struct BrowserApp::Impl {
             menu_rows.push_back(m);
         };
         // Same groups, order and sentence-case labels as the Linux menu. Left out because this port has no action for
-        // them: Duplicate tab, Passkeys, Passwords, Open PDF, Isolate every new tab, Privacy panel. The two columns
+        // them: Duplicate tab, Passkeys, Open PDF, Isolate every new tab, Privacy panel. The two columns
         // replace Linux's scrolling list so the popup fits a laptop screen. Shortcuts show the user's current keys.
         auto keys = [&](const char* action) -> std::wstring {
             const auto list = keymap.combos(action);
@@ -1561,6 +1673,21 @@ struct BrowserApp::Impl {
         add(L"Print or save as PDF", false, kIdMenuPrint, L"\xE749", keys("print"));
         add(L"Screenshot\x2026", false, kIdMenuScreenshot, L"\xE722", keys("screenshot_full"));
         add(L"Share page\x2026", false, kIdShare, L"\xE72D");
+        if (address_fill_available(cur)) add(L"Fill address form", false, kIdMenuFillAddress, L"\xE8A5");
+        fill_menu_ids.clear();
+        if (config.password_manager_enabled) {
+            // Fill is user-initiated only; several saved logins for this site get one row each (as on Linux).
+            const auto choices = fill_choices(cur);
+            if (choices.size() < 2) {
+                add(L"Fill password on this page", false, kIdMenuFill, L"\xE192");
+            } else {
+                for (const auto& c : choices) {
+                    if (fill_menu_ids.size() > static_cast<size_t>(kIdMenuFillMax - kIdMenuFillBase)) break;
+                    add(L"Fill password: " + to_wide(c.second), false, kIdMenuFillBase + static_cast<int>(fill_menu_ids.size()), L"\xE192");
+                    fill_menu_ids.push_back(c.first);
+                }
+            }
+        }
 
         group(L"Library", 0);
         add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
@@ -1568,6 +1695,10 @@ struct BrowserApp::Impl {
         add(L"History", false, kIdMenuHistory, L"\xE81C");
         add(L"Set up Prowseir", false, kIdMenuSetup, L"\xE713");
         add(L"Import data", false, kIdMenuImport, L"\xE896");
+        if (config.password_manager_enabled) {
+            add(L"Passwords", false, kIdMenuPasswords, L"\xE72E");
+            if (vault && vault->unlocked()) add(L"Lock passwords", false, kIdMenuLockVault, L"\xE72E");
+        }
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
         add(L"Prowseir AI", false, kIdMenuAi, L"\xE8BD", keys("ai_panel"));
@@ -2063,11 +2194,27 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
             else if (u.find("horeyeus://import") == 0) {
-                html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false, import_status);
+                html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/true,
+                                              /*vault_unlocked=*/vault && vault->unlocked(), import_status);
                 import_status.clear();  // shown once
             }
             else if (u.find("horeyeus://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
-            else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
+            else if (u.find("horeyeus://passwords") == 0) {
+                // Same page as on Linux. Saved passwords are never written into it (they only leave the vault through "Fill password").
+                std::vector<VaultEntry> entries;
+                std::string err;
+                const bool unlocked = vault && vault->unlocked();
+                if (unlocked && !vault->load(entries)) err = "Could not read the vault file.";
+                PasswordHealth health;  // reused / weak flags by entry id only, computed here, nothing leaves the process
+                if (unlocked && err.empty()) {
+                    const VaultHealth vh = vault_health(entries);
+                    health.reused = vh.reused_ids;
+                    health.weak = vh.weak_ids;
+                }
+                html = build_passwords_page_html(vault && vault->exists(), unlocked, entries, config, err,
+                                                 (unlocked && err.empty()) ? &health : nullptr, config.autofill_profile);
+                Vault::wipe(entries);
+            }
             else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
             else if (u.find("horeyeus://ai") == 0) html = build_ai_page_html(config, ai_panel::wants_panel_layout(u));
             else if (u.find("horeyeus://onboarding") == 0) {
@@ -2837,6 +2984,299 @@ struct BrowserApp::Impl {
         return true;
     }
 
+    // ==================== PASSWORDS ====================
+    // The address a website tab really shows (the engine's own value, not the tab's label); "" for built-in pages.
+    std::string tab_web_uri(WinTab* t) const {
+        if (!t || !t->webview) return {};
+        LPWSTR src = nullptr;
+        std::string u;
+        if (SUCCEEDED(t->webview->get_Source(&src)) && src) u = to_utf8(src);
+        if (src) CoTaskMemFree(src);
+        return u;
+    }
+
+    // The saved logins of the site this tab shows, as {entry id, label}: only with the manager on, the vault unlocked and an
+    // https website in a normal tab (never a horeyeus:// page or a goudp app). Usernames are shortened for the label; no password.
+    std::vector<std::pair<std::string, std::string>> fill_choices(WinTab* t) {
+        std::vector<std::pair<std::string, std::string>> out;
+        if (!config.password_manager_enabled || !vault || !vault->unlocked() || !t || !t->webview || t->internal_doc || t->goudp_view) return out;
+        const std::string uri = tab_web_uri(t);
+        if (uri.rfind("https://", 0) != 0) return out;
+        std::vector<VaultEntry> fills = vault->for_host(Vault::normalize_host(uri));
+        for (const auto& e : fills)
+            out.emplace_back(e.id, e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40));
+        Vault::wipe(fills);
+        return out;
+    }
+
+    // "Fill password": https only, vault unlocked, exact host, the entry the user picked (or the first one for this host). Runs
+    // only on a user action (menu or page context menu); the script checks the host again inside the page.
+    void fill_password(WinTab* t, const std::string& entry_id) {
+        if (!config.password_manager_enabled) { set_toast("Password Manager is turned off."); return; }
+        if (!t || !t->webview || t->internal_doc || t->pending_internal_doc || t->goudp_view || t->udp) return;  // never a built-in page or an app
+        const std::string uri = tab_web_uri(t);
+        if (uri.rfind("https://", 0) != 0) { set_toast("Passwords are only filled on https pages."); return; }
+        if (!vault || !vault->unlocked()) {
+            set_toast("Unlock your passwords first.");
+            open_tab("horeyeus://passwords/", true);
+            return;
+        }
+        const std::string host = Vault::normalize_host(uri);
+        std::vector<VaultEntry> matches = vault->for_host(host);
+        std::string script;
+        for (const auto& e : matches) {
+            if (entry_id.empty() || e.id == entry_id) {
+                script = build_vault_fill_script(host, e.username, e.password);
+                break;
+            }
+        }
+        Vault::wipe(matches);
+        if (script.empty()) { set_toast("No saved password for " + (host.empty() ? std::string("this site") : host)); return; }
+        std::wstring wide = to_wide(script);
+        Vault::wipe(script);
+        std::shared_ptr<bool> ta = t->alive;
+        t->webview->ExecuteScript(wide.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [this, ta](HRESULT, LPCWSTR result) -> HRESULT {
+                if (!*ta) return S_OK;
+                const std::string r = result ? to_utf8(result) : std::string();
+                set_toast(r == "\"ok\"" ? "PASSWORD FILLED"
+                          : r == "\"nofield\"" ? "No password field found on this page."
+                                               : "Password not filled.");
+                return S_OK;
+            }).Get());
+        SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
+    }
+
+    // True for an http(s) website in a normal tab, with address autofill on and an address saved (never a built-in page or a goudp app).
+    bool address_fill_available(WinTab* t) {
+        if (!config.autofill_enabled || config.autofill_profile.empty() || !t || !t->webview || t->internal_doc || t->goudp_view || t->udp) return false;
+        const std::string uri = tab_web_uri(t);
+        return uri.rfind("https://", 0) == 0 || uri.rfind("http://", 0) == 0;
+    }
+
+    // "Fill address form": only on request, only on a web page, only with address autofill on and a saved address.
+    void fill_address(WinTab* t) {
+        if (!address_fill_available(t)) return;
+        std::wstring wide = to_wide(autofill_fill_js(config.autofill_profile));
+        std::shared_ptr<bool> ta = t->alive;
+        t->webview->ExecuteScript(wide.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [this, ta](HRESULT, LPCWSTR result) -> HRESULT {
+                if (!*ta) return S_OK;
+                const std::string n = result ? to_utf8(result) : std::string();
+                const bool has = !n.empty() && n != "null" && n != "0";
+                set_toast(has ? "Filled " + n + (n == "1" ? " field" : " fields") + " from your address" : std::string("No address fields found on this page."));
+                return S_OK;
+            }).Get());
+        SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
+    }
+
+    // Adds "Fill password ..." to the page's own context menu (WebView2 ContextMenuRequested), after a separator. Only for
+    // https websites in a normal tab and with the manager on; a built-in page or a goudp app never gets it.
+    void add_fill_context_items(WinTab* t, ICoreWebView2ContextMenuRequestedEventArgs* args) {
+        if (!t || !args || !t->webview || t->internal_doc || t->goudp_view || t->udp) return;
+        const bool want_pw = config.password_manager_enabled && tab_web_uri(t).rfind("https://", 0) == 0;
+        const bool want_addr = address_fill_available(t);
+        if (!want_pw && !want_addr) return;
+        ComPtr<ICoreWebView2_2> w2;
+        ComPtr<ICoreWebView2Environment> wenv;
+        ComPtr<ICoreWebView2Environment9> env9;
+        if (FAILED(t->webview.As(&w2)) || !w2 || FAILED(w2->get_Environment(&wenv)) || !wenv || FAILED(wenv.As(&env9)) || !env9) return;
+        ComPtr<ICoreWebView2ContextMenuItemCollection> items;
+        if (FAILED(args->get_MenuItems(&items)) || !items) return;
+        UINT32 count = 0;
+        items->get_Count(&count);
+        std::vector<std::pair<std::string, std::string>> choices;
+        if (want_pw) {
+            choices = fill_choices(t);
+            if (choices.size() < 2) choices = {{std::string(), std::string()}};  // one entry: locked, no login yet, or a single login
+        }
+        {
+            ComPtr<ICoreWebView2ContextMenuItem> sep;
+            if (SUCCEEDED(env9->CreateContextMenuItem(L"", nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, &sep)) && sep)
+                items->InsertValueAtIndex(count++, sep.Get());
+        }
+        std::shared_ptr<bool> ta = t->alive;
+        for (const auto& c : choices) {
+            ComPtr<ICoreWebView2ContextMenuItem> item;
+            const std::wstring label = c.first.empty() ? std::wstring(L"Fill password on this page") : L"Fill password: " + to_wide(c.second);
+            if (FAILED(env9->CreateContextMenuItem(label.c_str(), nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, &item)) || !item) continue;
+            EventRegistrationToken tok{};
+            item->add_CustomItemSelected(Callback<ICoreWebView2CustomItemSelectedEventHandler>(
+                [this, t, ta, id = c.first](ICoreWebView2ContextMenuItem*, IUnknown*) -> HRESULT {
+                    if (*ta) fill_password(t, id);
+                    return S_OK;
+                }).Get(), &tok);
+            items->InsertValueAtIndex(count++, item.Get());
+        }
+        if (want_addr) {
+            ComPtr<ICoreWebView2ContextMenuItem> item;
+            if (SUCCEEDED(env9->CreateContextMenuItem(L"Fill address form", nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, &item)) && item) {
+                EventRegistrationToken tok{};
+                item->add_CustomItemSelected(Callback<ICoreWebView2CustomItemSelectedEventHandler>(
+                    [this, t, ta](ICoreWebView2ContextMenuItem*, IUnknown*) -> HRESULT {
+                        if (*ta) fill_address(t);
+                        return S_OK;
+                    }).Get(), &tok);
+                items->InsertValueAtIndex(count++, item.Get());
+            }
+        }
+    }
+
+    // After a change to the vault the open passwords pages show it.
+    void reload_password_tabs() {
+        for (const auto& t : tabs)
+            if (t->url.rfind("horeyeus://passwords", 0) == 0) navigate_tab(t.get(), "horeyeus://passwords/");
+    }
+
+    // The "Password Manager" extension switch (Settings / Extensions). Off also locks the vault; the vault file is not touched.
+    void toggle_password_manager() {
+        config.password_manager_enabled = !config.password_manager_enabled;
+        config.save();
+        if (vault) vault->set_enabled(config.password_manager_enabled);
+        set_toast(config.password_manager_enabled ? "PASSWORD MANAGER ON" : "PASSWORD MANAGER OFF");
+        for (const auto& t : tabs) {
+            if (t->url.rfind("horeyeus://passwords", 0) == 0) navigate_tab(t.get(), "horeyeus://passwords/");
+            else if (t->url.rfind("horeyeus://extensions", 0) == 0 || t->url.rfind("horeyeus://settings", 0) == 0)
+                navigate_tab(t.get(), "horeyeus://extensions/");
+        }
+    }
+
+    // Actions of horeyeus://passwords (vault_create/unlock/lock/add/update/delete). The caller has checked the bridge token and
+    // the source page. Master passwords and passwords are wiped after use; toasts carry no secret.
+    void handle_vault_message(const std::string& msg) {
+        if (!vault || msg.size() > 16 * 1024) return;
+        if (!config.password_manager_enabled) { set_toast("Password Manager is turned off."); return; }
+        const size_t colon = msg.find(':');
+        if (colon == std::string::npos) return;
+        const std::string action = msg.substr(0, colon);
+        std::vector<std::string> args;
+        for (size_t start = colon + 1; args.size() < 4;) {
+            const size_t amp = msg.find('&', start);
+            args.push_back(page_actions::url_decode(msg.substr(start, amp == std::string::npos ? amp : amp - start)));
+            if (amp == std::string::npos) break;
+            start = amp + 1;
+        }
+        args.resize(4);
+        std::string err, done;
+        if (action == "vault_create") { err = vault->create(args[0]); done = "PASSWORD VAULT CREATED"; }
+        else if (action == "vault_unlock") { err = vault->unlock(args[0]); done = "PASSWORDS UNLOCKED"; }
+        else if (action == "vault_lock") { vault->lock(); done = "PASSWORDS LOCKED"; }
+        else if (action == "vault_add") { err = vault->add(args[0], args[1], args[2]); done = "PASSWORD SAVED"; }
+        else if (action == "vault_update") { err = vault->update(args[0], args[1], args[2], args[3]); done = "PASSWORD UPDATED"; }
+        else if (action == "vault_delete") { err = vault->remove(args[0]); done = "PASSWORD DELETED"; }
+        else { for (auto& a : args) Vault::wipe(a); return; }
+        for (auto& a : args) Vault::wipe(a);
+        set_toast(err.empty() ? done : err);
+        reload_password_tabs();
+    }
+
+    // totp-refresh: / totp-set: / vault-export of horeyeus://passwords. Two-factor secrets stay out of logs, page HTML and toasts;
+    // every copy is wiped. `msg` is wiped here.
+    void handle_vault_secret_message(WinTab* tab, std::string& msg) {
+        if (!vault || !config.password_manager_enabled || !vault->unlocked()) {
+            if (msg != "vault-export" && msg.rfind("totp-refresh:", 0) == 0) return;  // a code request simply gets no answer
+            set_toast("Unlock the vault first.");
+            Vault::wipe(msg);
+            return;
+        }
+        if (msg == "vault-export") {
+            std::vector<VaultEntry> all;
+            if (!vault->load(all)) { set_toast("The vault could not be read."); return; }
+            std::string csv = export_vault_csv(all);
+            Vault::wipe(all);
+            const fs::path picked = pick_passwords_export_file(hwnd);
+            if (!picked.empty())
+                set_toast(write_private_file_win(picked, csv) ? "Passwords exported (plain text, keep the file safe)." : "The passwords could not be exported.");
+            Vault::wipe(csv);
+            return;
+        }
+        const bool setting = msg.rfind("totp-set:", 0) == 0;
+        if (msg.size() > 2048) { Vault::wipe(msg); return; }
+        passkeys::Json j;
+        std::string id, secret;
+        const bool parsed = passkeys::json_parse(msg.substr(setting ? 9 : 13), j, 4) && j.is_object();
+        if (parsed) {
+            const passkeys::Json* ji = j.find("id");
+            if (ji && ji->is_string()) id = ji->string;
+            if (setting) if (const passkeys::Json* js = j.find("secret")) if (js->is_string()) secret = js->string;
+        }
+        wipe_json_secrets_win(j);
+        Vault::wipe(msg);
+        if (id.empty() || id.size() > 128) { Vault::wipe(secret); return; }
+        if (!setting) {
+            std::string code = vault->totp_now(id, static_cast<int64_t>(std::time(nullptr)));
+            std::string js = code.empty() ? std::string() : build_totp_code_js(id, code, totp_seconds_left(std::time(nullptr)));
+            Vault::wipe(code);
+            if (!js.empty() && tab && tab->webview) tab->webview->ExecuteScript(to_wide(js).c_str(), nullptr);
+            Vault::wipe(js);
+            return;
+        }
+        if (secret.size() > 1024) { Vault::wipe(secret); return; }
+        const bool ok = vault->set_totp(id, secret);
+        const bool removing = secret.empty();
+        Vault::wipe(secret);
+        set_toast(ok ? (removing ? "2FA SECRET REMOVED" : "2FA SECRET SAVED")
+                     : "NOT A VALID 2FA SECRET (only 6-digit, 30 s codes are supported)");
+        reload_password_tabs();
+    }
+
+    // password-generate: of the passwords page: {"length":N,"symbols":bool}; the answer goes to window.__pwGenerated of the asking tab.
+    void handle_password_generate(WinTab* tab, const std::string& payload) {
+        if (!tab || !tab->webview || payload.size() > 200) return;
+        const int len = std::clamp(extract_json_int_win(payload, "length", 20), 8, 64);
+        const bool symbols = payload.find("\"symbols\":false") == std::string::npos;
+        const ULONGLONG now = GetTickCount64();
+        if (now - tab->last_pw_tick < 150) return;
+        tab->last_pw_tick = now;
+        std::string pw = generate_password(static_cast<size_t>(len), symbols);
+        if (pw.size() != static_cast<size_t>(len)) { Vault::wipe(pw); set_toast("Could not make a password: no secure random source."); return; }
+        std::string js = "window.__pwGenerated&&window.__pwGenerated(" + ExtensionsManager::js_string_literal(pw) + ")";
+        Vault::wipe(pw);
+        std::wstring wide = to_wide(js);
+        Vault::wipe(js);
+        tab->webview->ExecuteScript(wide.c_str(), nullptr);
+        SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
+    }
+
+    // autofill-save: of the Addresses card on the passwords page: one address profile in config.ini. Only the known keys, strings,
+    // control characters dropped, 200 characters each (same rules as the Linux port).
+    void handle_autofill_save(const std::string& msg) {
+        if (!config.autofill_enabled) { set_toast("Turn on address autofill in Settings first."); return; }
+        std::map<std::string, std::string> f;
+        if (msg.size() > 4200 || !json_string_members_win(msg.substr(14), f)) return;
+        std::string json = "{";
+        size_t kept = 0;
+        for (const char* key : {"name", "email", "phone", "street", "city", "postcode", "country"}) {
+            auto it = f.find(key);
+            if (it == f.end()) continue;
+            std::string clean;
+            for (unsigned char ch : it->second) if (ch >= 0x20 && ch != 0x7F) clean.push_back(static_cast<char>(ch));
+            clean = trim_ws_win(clean);
+            if (clean.size() > 200) { clean.resize(200); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
+            if (clean.empty()) continue;
+            json += std::string(kept ? "," : "") + "\"" + key + "\":" + content_scripts_detail::js_literal(clean);
+            ++kept;
+        }
+        json += "}";
+        if (!kept) json.clear();
+        if (!UserConfig::valid_autofill_profile(json)) return;
+        config.autofill_profile = json;
+        config.save();
+        set_toast(kept ? "ADDRESS SAVED" : "ADDRESS CLEARED");
+    }
+
+    // import_csv: of horeyeus://import: the page read the file itself and posts its text (url-encoded). Needs the vault unlocked.
+    void handle_import_csv(WinTab* tab, std::string& msg) {
+        std::string csv = page_actions::url_decode(msg.substr(11));
+        Vault::wipe(msg);
+        const data_import::ImportResult res = data_import::apply_passwords_csv(csv, vault.get());
+        Vault::wipe(csv);
+        const std::string summary = data_import::summarize(res);
+        set_toast(summary);
+        import_status = summary;  // shown once by the import page loaded next
+        navigate_tab(tab, "horeyeus://import/" + safe_page_query(tab->url));  // keeps ?from=setup
+    }
+
     // ==================== PAGE MESSAGE BRIDGE ====================
     // Split screen: `tab` is the half that sent the message, not always the active tab. Replies load there.
     void handle_message(WinTab* tab, std::string msg, const std::string& source) {
@@ -2925,6 +3365,46 @@ struct BrowserApp::Impl {
         if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
         if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
         if(msg=="history_clear:") {privacy.clear_history();navigate_tab(tab,"horeyeus://history/");return;}
+        // Password vault: the privileged bridge and the passwords page only (the same rules as the Linux port).
+        if(trusted && msg.rfind("vault_",0)==0 && tab->url.rfind("horeyeus://passwords",0)==0) {
+            handle_vault_message(msg);
+            Vault::wipe(msg);
+            return;
+        }
+        if(trusted && (msg.rfind("totp-refresh:",0)==0 || msg.rfind("totp-set:",0)==0 || msg=="vault-export") && tab->url.rfind("horeyeus://passwords",0)==0) {
+            handle_vault_secret_message(tab,msg);
+            return;
+        }
+        if(trusted && msg.rfind("password-generate:",0)==0 && tab->url.rfind("horeyeus://passwords",0)==0) {
+            handle_password_generate(tab,msg.substr(18));
+            return;
+        }
+        if(trusted && msg=="pwm_toggle" && (tab->url.rfind("horeyeus://extensions",0)==0 || tab->url.rfind("horeyeus://settings",0)==0)) {
+            toggle_password_manager();
+            return;
+        }
+        if(trusted && msg.rfind("cfg_autofill:",0)==0) {
+            const std::string v=msg.substr(13);
+            if(v!="1" && v!="0")return;
+            config.autofill_enabled=(v=="1");
+            config.save();
+            set_toast(std::string("ADDRESS AUTOFILL -> ")+(config.autofill_enabled?"ON (fill from the menu: Fill address form)":"OFF"));
+            return;
+        }
+        if(trusted && msg.rfind("autofill-save:",0)==0 && tab->url.rfind("horeyeus://passwords",0)==0) {
+            handle_autofill_save(msg);
+            return;
+        }
+        if(trusted && (msg=="autofill-delete" || msg=="autofill-delete:") && tab->url.rfind("horeyeus://passwords",0)==0) {
+            config.autofill_profile.clear();
+            config.save();
+            set_toast("ADDRESS DELETED");
+            return;
+        }
+        if(trusted && msg.rfind("import_csv:",0)==0 && tab->url.rfind("horeyeus://import",0)==0) {
+            handle_import_csv(tab,msg);
+            return;
+        }
         if(msg.rfind("import_run:",0)==0 && tab->url.rfind("horeyeus://import",0)==0) {
             const std::string payload=msg.substr(11);
             const size_t amp=payload.find('&');
@@ -2934,12 +3414,11 @@ struct BrowserApp::Impl {
                 auto profiles=data_import::detect_profiles();
                 if(index>=0 && index<(int)profiles.size()){
                     auto res=data_import::apply_import(profiles[index], flags.find('b')!=std::string::npos,
-                        flags.find('h')!=std::string::npos, false, bookmarks, privacy, nullptr);
+                        flags.find('h')!=std::string::npos, flags.find('p')!=std::string::npos, bookmarks, privacy, vault.get());
                     if(res.bookmarks>0)bookmarks_changed();
-                    const std::string summary="Imported "+std::to_string(res.bookmarks)+" bookmarks, "+std::to_string(res.history)+" history entries";
-                    set_toast(res.error.empty() ? summary : res.error);
                     // The page reloads below: keep what the import said (the note, e.g. what could not be read) for it.
-                    import_status=res.error.empty() ? (res.note.empty() ? summary : summary+". "+res.note) : res.error;
+                    import_status=data_import::summarize(res);
+                    set_toast(import_status);
                 }
             }
             navigate_tab(tab,"horeyeus://import/"+safe_page_query(tab->url));return;  // keeps ?from=setup, so "Continue setup" stays
@@ -4391,6 +4870,15 @@ struct BrowserApp::Impl {
                 }).Get(),&token);
             w8->add_IsMutedChanged(Callback<ICoreWebView2IsMutedChangedEventHandler>(
                 [this, ta](ICoreWebView2*, IUnknown*) -> HRESULT { if (*ta) invalidate_tabbar(); return S_OK; }).Get(),&token);
+        }
+        ComPtr<ICoreWebView2_11> w11;
+        if (!t->goudp_view && SUCCEEDED(t->webview.As(&w11)) && w11) {
+            // The page's own context menu gets "Fill password on this page" (https websites only; see add_fill_context_items).
+            w11->add_ContextMenuRequested(Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+                [this, t, ta](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                    if (*ta) add_fill_context_items(t, args);
+                    return S_OK;
+                }).Get(),&token);
         }
         ComPtr<ICoreWebView2_15> w15;
         if (SUCCEEDED(t->webview.As(&w15)) && w15) {
@@ -5911,6 +6399,14 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
             else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
             else if (id == kIdMenuImport) impl->open_page("horeyeus://import/");
+            else if (id == kIdMenuPasswords) impl->open_page("horeyeus://passwords/");
+            else if (id == kIdMenuLockVault) impl->handle_vault_message("vault_lock:");
+            else if (id == kIdMenuFill) impl->fill_password(impl->cur, "");
+            else if (id == kIdMenuFillAddress) impl->fill_address(impl->cur);
+            else if (id >= kIdMenuFillBase && id <= kIdMenuFillMax) {
+                const size_t n = static_cast<size_t>(id - kIdMenuFillBase);
+                if (n < impl->fill_menu_ids.size()) impl->fill_password(impl->cur, impl->fill_menu_ids[n]);
+            }
             else if (id == kIdMenuSetup) impl->open_page("horeyeus://onboarding/");
             else if (id == kIdMenuAi) impl->open_ai_panel();
             else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
@@ -6018,6 +6514,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 tb->webview.Reset(); tb->controller.Reset();
             }
             impl->tabs.clear(); impl->cur = nullptr;
+            if (impl->vault) impl->vault->lock();  // the key is wiped when the window closes
             impl->privacy.shutdown_and_delete_cache();
             PostQuitMessage(0);
             return 0;
@@ -6029,6 +6526,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
     : impl_((dpi::make_process_aware(), std::make_unique<Impl>(privacy, bookmarks, config))) {}
 BrowserApp::~BrowserApp() {
+    impl_->vault.reset();  // locks (wipes the key) before anything else goes
     impl_->hidden_env.Reset();
     impl_->ai_bridge.reset();  // then the AI service (joins its threads) and its secret store
     impl_->ai_service.reset();
