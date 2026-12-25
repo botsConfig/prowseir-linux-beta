@@ -810,6 +810,12 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "href=\"horeyeus://shortcuts\">Show all</a>") && pkg2_has(html, "href=\"#kb-edit\">Edit</a>") && pkg2_has(html, "id=\"kb-edit\""), "B89: Show all and Edit are in the Shortcuts section");
     }
 
+    // ---- B90: restore wording ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        CHECK(pkg2_has(html, "Reopen tabs from last time") && pkg2_has(html, "Isolated and Tor tabs are never reopened.") && !pkg2_has(html, "Reopen last tabs"), "B90: the restore setting uses the new wording");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

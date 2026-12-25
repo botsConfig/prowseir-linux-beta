@@ -2099,8 +2099,8 @@ document.addEventListener('DOMContentLoaded',()=>{
                                                 : UserConfig::custom_search_problem(cfg.custom_search_url)) + "</p>")
             << settings_row("New tabs open", "What a new tab shows", "new tab page blank start homepage",
                             settings_choice("cfg_newtab", cfg.new_tab_page, {{"home", "Start page"}, {"homepage", "Home page"}, {"blank", "Blank page"}}, "New tabs open"))
-            << settings_row("Reopen last tabs", "Open the tabs of your last session at startup. Tor and isolated tabs never reopen.",
-                            "restore reopen session tabs startup continue", settings_switch("cfg_restore_tabs", cfg.restore_tabs, "Reopen last tabs"))
+            << settings_row("Reopen tabs from last time", "Opens the tabs you had when you closed Prowseir. Isolated and Tor tabs are never reopened.",
+                            "restore reopen session tabs startup continue last time", settings_switch("cfg_restore_tabs", cfg.restore_tabs, "Reopen tabs from last time"))
             << settings_row("Open a specific page at start-up", "Leave empty for the usual start. Only http, https and horeyeus:// addresses work.",
                             "startup start up launch open page specific address url",
                             "<input id=\"cfg-startup\" class=\"ctl-wide\" type=\"url\" spellcheck=\"false\" placeholder=\"https://example.com/\" value=\"" +
