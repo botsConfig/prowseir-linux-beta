@@ -4599,6 +4599,14 @@ void BrowserApp::build_window() {
         if (p->second && p->second->load()) p->first->fetch_missing_bookmark_icons();
         return 0;
     }, new std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>(this, app_alive_flag()));
+    // [life] B92: offer the tabs of a crashed window, write this window's lock, and keep it in step with the open tabs.
+    life_recovery_start();
+    g_timeout_add(20000, +[](gpointer d) -> gboolean {
+        auto* p = static_cast<std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>*>(d);
+        if (!p->second || !p->second->load()) { delete p; return 0; }
+        p->first->life_recovery_write(false);
+        return 1;
+    }, new std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>(this, app_alive_flag()));
     // Memory saver (Settings -> Browsing): once a minute, background web tabs idle for the chosen time are unloaded.
     g_timeout_add(60000, +[](gpointer d) -> gboolean {
         auto* p = static_cast<std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>*>(d);
@@ -4675,6 +4683,111 @@ void BrowserApp::run() {
         return 1;
     },this);
     gtk_main();
+}
+
+// [life] A44: page context menu. Entries are added after WebKit's own: on a link "Open Link in New Tab" (keeps the privacy mode
+// of the tab) and "Open Link in Isolated Tab"; on selected text "Search <engine> for "..."" (at most 200 characters; the text
+// in the label is plain, short and without underscores); on the bare page "View Page Source" and "Page Info".
+namespace {
+struct LifeMenuAct {
+    BrowserApp* app;
+    WebKitWebView* view;
+    std::shared_ptr<std::atomic<bool>> alive;
+    int kind;  // 0 link in tab, 1 link isolated, 2 search, 3 source, 4 page info
+    std::string text;
+};
+std::vector<GSimpleAction*> g_life_menu_actions;  // one menu at a time; released when the next menu opens
+
+// The selected text of the page, asked of the page itself. The menu is built at once, so this waits (at most 250 ms) for the
+// answer while the main loop keeps running.
+std::string life_selected_text(WebKitWebView* view) {
+    struct Wait { bool done = false; std::string text; };
+    auto st = std::make_shared<Wait>();
+    eval_js_text(view, "(function(){try{var s=window.getSelection();return s?String(s).slice(0,2000):''}catch(_){return ''}})()",
+                 [st](WebKitWebView*, bool has, std::string text) { st->done = true; if (has) st->text = std::move(text); });
+    struct Tick { std::shared_ptr<Wait> st; bool* fired; };
+    bool fired = false;
+    auto* tick = new Tick{st, &fired};
+    const guint id = g_timeout_add(250, +[](gpointer p) -> gboolean {
+        auto* t = static_cast<Tick*>(p);
+        *t->fired = true;
+        t->st->done = true;
+        delete t;
+        return 0;
+    }, tick);
+    g_object_ref(view);
+    while (!st->done) g_main_context_iteration(nullptr, 1);
+    g_object_unref(view);
+    if (!fired) { g_source_remove(id); delete tick; }
+    return st->text;
+}
+
+}  // namespace
+
+void BrowserApp::life_extend_context_menu(WebKitWebView* view, WebKitContextMenu* menu, WebKitHitTestResult* hit) {
+    BrowserApp* app = this;
+    if (!menu || !hit || !view) return;
+    auto life_menu_add = [&](const std::string& label, int kind, const std::string& text) {
+        GSimpleAction* action = g_simple_action_new("prowseir-life", nullptr);
+        auto* act = new LifeMenuAct{app, view, app_alive_flag(), kind, text};
+        g_signal_connect_data(action, "activate", reinterpret_cast<GCallback>(+[](GSimpleAction*, GVariant*, gpointer d) {
+            auto* a = static_cast<LifeMenuAct*>(d);
+            if (!a->alive || !a->alive->load()) return;
+            BrowserApp* app = a->app;
+            BrowserTab* src = nullptr;
+            for (const auto& t : app->tabs_) if (t->web_view == a->view) { src = t.get(); break; }
+            if (!src) return;
+            if (a->kind == 3 || a->kind == 4) {
+                app->select_tab(src);
+                app->run_action(a->kind == 3 ? "view_source" : "page_info");
+                return;
+            }
+            const ui_life::TabMode m = ui_life::inherited_tab_mode(src->isolated, src->tor_enabled, app->config_.tor_whole_browser);
+            if (a->kind == 0 || a->kind == 1) {
+                if (!is_web_uri(a->text)) return;
+                app->open_tab(a->text, false, m.isolated || a->kind == 1, m.tor);
+                app->show_status_toast(a->kind == 1 ? "Link opened in an isolated tab." : "Link opened in a new tab.", 2500);
+            } else if (a->kind == 2) {
+                const std::string q = ui_life::clean_selection(a->text);
+                if (q.empty()) return;
+                app->open_tab(app->config_.search_url_for(url_encode(q)), true, m.isolated, m.tor);
+            }
+        }), act, +[](gpointer d, void*) { delete static_cast<LifeMenuAct*>(d); }, 0);
+        webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(reinterpret_cast<GAction*>(action), label.c_str(), nullptr));
+        g_life_menu_actions.push_back(action);
+    };
+    BrowserTab* src = nullptr;
+    for (const auto& t : app->tabs_) if (t->web_view == view) { src = t.get(); break; }
+    if (!src || src->udp) return;  // goudp:// apps keep the plain menu
+    for (GSimpleAction* a : g_life_menu_actions) g_object_unref(a);  // the previous menu is gone
+    g_life_menu_actions.clear();
+    const bool link = webkit_hit_test_result_context_is_link(hit) != 0;
+    const bool editable = webkit_hit_test_result_context_is_editable(hit) != 0;
+    const bool selection = webkit_hit_test_result_context_is_selection(hit) != 0;
+    std::string link_uri;
+    if (link) {
+        const gchar* lu = webkit_hit_test_result_get_link_uri(hit);
+        if (lu && std::strlen(lu) <= 4096 && is_web_uri(lu)) link_uri = lu;
+    }
+    std::string selected;
+    if (selection) selected = ui_life::clean_selection(life_selected_text(view));
+    // The wait above ran the main loop: the tab may be gone.
+    bool still = false;
+    for (const auto& t : app->tabs_) if (t->web_view == view) { still = true; break; }
+    if (!still) return;
+    const bool search = !selected.empty();
+    const bool bare = !link && !editable && !search && !selection;
+    if (link_uri.empty() && !search && !bare) return;
+    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
+    if (!link_uri.empty()) {
+        life_menu_add("Open Link in New Tab", 0, link_uri);
+        life_menu_add("Open Link in Isolated Tab", 1, link_uri);
+    }
+    if (search) life_menu_add(ui_life::search_selection_label(app->config_.search_engine, selected), 2, selected);
+    if (bare) {
+        life_menu_add("View Page Source", 3, "");
+        life_menu_add("Page Info", 4, "");
+    }
 }
 
 void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool want_tor) {
@@ -4874,6 +4987,13 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         if (clean.size() > 160) { clean.resize(160); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
         app->show_status_toast(clean, 7000);
         return 1;
+    }), this);
+    // [life] A44: our entries are added to the end of WebKit's own page menu (the defaults stay).
+    horeyeus_signal_connect(tab->web_view, "context-menu", reinterpret_cast<GCallback>(+[](WebKitWebView* view, WebKitContextMenu* menu, GdkEvent*, WebKitHitTestResult* hit, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+        app->life_extend_context_menu(view, menu, hit);
+        return 0;  // WebKit still shows the menu
     }), this);
     horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
     horeyeus_signal_connect(tab->web_view, "enter-fullscreen", reinterpret_cast<GCallback>(on_enter_fullscreen), this);
@@ -5217,6 +5337,90 @@ void BrowserApp::unload_tab(BrowserTab* tab) {
         memory_saver_put_to_sleep(t);
         update_tab_styles();
         show_status_toast("Tab unloaded. It loads again when you select it.", 3000);
+    });
+}
+
+// [life] B92: crash recovery. While a window process runs it keeps <data_root>/running-<pid>.lock (owner-only): the process id and
+// start time, and the addresses (http, https) of its ordinary tabs; nothing about isolated, Tor or goudp:// tabs, and nothing at all
+// with Tor for the whole browser. A clean exit removes it. A lock whose process is gone marks a crash: the next start reads it,
+// deletes it at once, and offers to reopen those tabs. The file is the only thing written, with restore_tabs on or off.
+namespace {
+long long life_proc_start(long long pid) {
+    std::ifstream in("/proc/" + std::to_string(pid) + "/stat", std::ios::binary);
+    if (!in) return -1;
+    std::string line;
+    std::getline(in, line);
+    return ui_life::parse_proc_start_time(line);
+}
+bool life_pid_exists(long long pid) {
+    std::error_code ec;
+    if (fs::exists("/proc/" + std::to_string(pid), ec)) return true;
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+}
+}  // namespace
+
+void BrowserApp::life_recovery_write(bool force) {
+    if (life_lock_path_.empty() || config_.tor_whole_browser) return;
+    std::vector<ui_life::RecoveryTab> tabs;
+    for (const auto& t : tabs_) {
+        if (t->isolated || t->tor_enabled || t->udp) continue;
+        tabs.push_back({life_session_address(t.get()), t->pinned});
+    }
+    const long long pid = static_cast<long long>(::getpid());
+    const std::string text = ui_life::serialize_recovery_lock(pid, life_proc_start(pid), tabs);
+    if (!force && text == life_lock_last_) return;
+    std::error_code ec;
+    fs::create_directories(fs::path(life_lock_path_).parent_path(), ec);
+    const std::string tmp = life_lock_path_ + ".tmp";
+    if (write_private_file(tmp, text)) {
+        fs::rename(tmp, life_lock_path_, ec);
+        if (!ec) life_lock_last_ = text;
+        else fs::remove(tmp, ec);
+    }
+}
+
+void BrowserApp::life_recovery_end() {
+    if (life_lock_path_.empty()) return;
+    std::error_code ec;
+    fs::remove(life_lock_path_, ec);
+    fs::remove(life_lock_path_ + ".tmp", ec);
+    life_lock_path_.clear();
+}
+
+void BrowserApp::life_recovery_start() {
+    const std::string root = UserConfig::data_root_dir();
+    const long long me = static_cast<long long>(::getpid());
+    std::vector<ui_life::RecoveryTab> found;
+    std::error_code ec;
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        const long long pid = ui_life::recovery_lock_pid(it->path().filename().string());
+        if (pid <= 0 || pid == me) continue;
+        std::error_code e2;
+        if (!fs::is_regular_file(fs::symlink_status(it->path(), e2)) || e2 || fs::file_size(it->path(), e2) > (1u << 20)) continue;
+        std::ifstream in(it->path(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        const ui_life::RecoveryLock lock = ui_life::parse_recovery_lock(text);
+        if (lock.valid && ui_life::lock_owner_alive(life_pid_exists(pid), lock.start, life_proc_start(pid))) continue;  // another window runs
+        found.insert(found.end(), lock.tabs.begin(), lock.tabs.end());
+        fs::remove(it->path(), e2);  // read once: whatever the answer, the addresses leave the disk now
+    }
+    if (!config_.tor_whole_browser) life_lock_path_ = (fs::path(root) / ui_life::recovery_lock_name(me)).string();
+    life_recovery_write(true);
+    std::vector<std::string> open_urls;
+    for (const auto& t : tabs_) open_urls.push_back(t->uri);
+    const std::vector<ui_life::RecoveryTab> offer = ui_life::recovery_to_offer(found, open_urls);
+    if (offer.empty()) return;
+    ask_bar_show(root_box_, site_bar_, ui_life::recovery_offer_text(offer.size()), "Restore", [this, offer]() {
+        life_lazy_open_ = true;  // the first tab loads, the others when first selected
+        bool first = true;
+        for (const auto& t : offer) {
+            BrowserTab* nt = open_tab(t.url, first);
+            if (nt && t.pinned) set_tab_pinned(nt, true, false);
+            first = false;
+        }
+        life_lazy_open_ = false;
+        show_status_toast("Restored " + std::to_string(offer.size()) + (offer.size() == 1 ? " tab" : " tabs"), 4000);
     });
 }
 
@@ -8099,6 +8303,7 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
         for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({life_session_address(t.get()), t->pinned});  // [life] A76: pending address of an unloaded tab
         port::save_open_session(app->config_, saved, UserConfig::data_root_dir());
     }
+    app->life_recovery_end();  // [life] B92: a clean exit leaves no lock and no addresses
     if (app_alive_flag()) app_alive_flag()->store(false);
     if(app->toast_source_id_) {g_source_remove(app->toast_source_id_);app->toast_source_id_=0;}
     app->toast_bar_=nullptr;
@@ -10598,6 +10803,24 @@ gboolean BrowserApp::on_decide_policy(WebKitWebView* view,
             break;
         }
         return 1;
+    }
+    // [life] A43: Ctrl+click and middle-click on a link open a background tab (Shift: in front), next to the current tab, with the
+    // privacy mode of the tab the click was in (isolation and Tor are inherited, never dropped). Only a real user click counts.
+    {
+        const ui_life::LinkOpen lo = ui_life::link_open_mode(
+            webkit_navigation_action_get_navigation_type(action) == WEBKIT_NAVIGATION_TYPE_LINK_CLICKED,
+            webkit_navigation_action_is_user_gesture(action) != 0, webkit_navigation_action_get_mouse_button(action),
+            webkit_navigation_action_get_modifiers(action));
+        if (lo != ui_life::LinkOpen::Normal && is_web_uri(uri)) {
+            for (const auto& t : app->tabs_) {
+                if (t->web_view != view) continue;
+                if (t->udp) break;
+                const ui_life::TabMode m = ui_life::inherited_tab_mode(t->isolated, t->tor_enabled, app->config_.tor_whole_browser);
+                webkit_policy_decision_ignore(decision);
+                app->open_tab(uri, lo == ui_life::LinkOpen::Foreground, m.isolated, m.tor);
+                return 1;
+            }
+        }
     }
     if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
         if (app->config_.allow_popups) {

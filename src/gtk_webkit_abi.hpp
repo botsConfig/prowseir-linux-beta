@@ -805,6 +805,25 @@ WebKitNavigationAction* webkit_navigation_policy_decision_get_navigation_action(
 WebKitURIRequest* webkit_navigation_action_get_request(WebKitNavigationAction* navigation);
 gboolean webkit_navigation_action_is_user_gesture(WebKitNavigationAction* navigation);
 WebKitNavigationType webkit_navigation_action_get_navigation_type(WebKitNavigationAction* navigation);
+// [life] A43: the mouse button (1 left, 2 middle, 0 none) and the GdkModifierType bits of the click that started a navigation.
+guint webkit_navigation_action_get_mouse_button(WebKitNavigationAction* navigation);
+guint webkit_navigation_action_get_modifiers(WebKitNavigationAction* navigation);
+// [life] A44: page context menu ("context-menu" signal: view, WebKitContextMenu*, GdkEvent*, WebKitHitTestResult*, user data).
+struct WebKitContextMenu;
+struct WebKitContextMenuItem;
+struct WebKitHitTestResult;
+struct GAction;
+struct GSimpleAction;
+struct GVariant;
+struct GVariantType;
+GSimpleAction* g_simple_action_new(const gchar* name, const GVariantType* parameter_type);
+WebKitContextMenuItem* webkit_context_menu_item_new_from_gaction(GAction* action, const gchar* label, GVariant* target);
+WebKitContextMenuItem* webkit_context_menu_item_new_separator(void);
+void webkit_context_menu_append(WebKitContextMenu* menu, WebKitContextMenuItem* item);
+gboolean webkit_hit_test_result_context_is_link(WebKitHitTestResult* hit_test_result);
+gboolean webkit_hit_test_result_context_is_selection(WebKitHitTestResult* hit_test_result);
+gboolean webkit_hit_test_result_context_is_editable(WebKitHitTestResult* hit_test_result);
+const gchar* webkit_hit_test_result_get_link_uri(WebKitHitTestResult* hit_test_result);
 const gchar* webkit_uri_request_get_uri(WebKitURIRequest* request);
 WebKitURIResponse* webkit_response_policy_decision_get_response(WebKitResponsePolicyDecision* decision);
 gboolean webkit_response_policy_decision_is_mime_type_supported(WebKitResponsePolicyDecision* decision);

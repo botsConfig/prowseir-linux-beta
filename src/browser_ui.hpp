@@ -94,6 +94,7 @@ public:
     void reopen_closed_tab();
     // [life] A77 "Unload tab" (tab menu), A76 lazy session restore, B92 crash recovery offer.
     void unload_tab(BrowserTab* tab);
+    void life_extend_context_menu(WebKitWebView* view, WebKitContextMenu* menu, WebKitHitTestResult* hit);  // A44: entries after WebKit's own
     void life_recovery_start();            // find locks of crashed windows, offer to reopen their tabs, write this window's lock
     void life_recovery_write(bool force);  // keep this window's lock in step with the open tabs (never Tor/isolated tabs)
     void life_recovery_end();              // clean exit: the lock and its addresses are removed
