@@ -12,9 +12,12 @@
 
 static bool pkg2_has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
 
+static int run_pkg2_round2_tests();
+
 static int run_pkg2_tests() {
     namespace fs = std::filesystem;
     std::error_code ec;
+    if (run_pkg2_round2_tests() != 0) return 1;
 
     // ==================== B5: SESSION-ONLY SWITCHES ARE SAVED NOW ====================
     {
@@ -222,6 +225,31 @@ static int run_pkg2_tests() {
                       pkg2_has(js, "\"Search keywords\":\"") && pkg2_has(js, "\"Undo\":\""),
                   std::string("i18n: the new texts are translated into ") + lang);
         }
+    }
+
+    fs::remove_all(dir, ec);
+    return 0;
+}
+
+// ==================== ROUND 2 ====================
+static int run_pkg2_round2_tests() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_round2";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    horeyeus::UserConfig cfg;
+    horeyeus::ExtensionsManager em;
+    em.init((dir / "extensions").string());
+    horeyeus::PrivacyManager pm;
+    pm.init_directories((dir / "privacy").string());
+    horeyeus::BookmarkManager bm;
+    bm.init((dir / "bookmarks.txt").string());
+
+    // ---- item 0: the home History row no longer says "this session" ----
+    {
+        const std::string home = horeyeus::build_home_page_html(bm, cfg, &pm);
+        CHECK(pkg2_has(home, "pages saved on this device") && !pkg2_has(home, "pages this session"), "0: the home History row says history is saved on this device");
     }
 
     fs::remove_all(dir, ec);
