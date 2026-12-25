@@ -194,6 +194,10 @@ public:
     void close_command_prompt();
     void execute_command(const std::string& raw_cmd);
     void show_status_toast(const std::string& msg, int duration_ms = 7500);
+    // [data] B94: a toast with one action button (e.g. "Undo"); the plain toast hides the button again.
+    void show_status_toast_action(const std::string& msg, const std::string& action_label, std::function<void()> action, int duration_ms = 7500);
+    void undo_bookmark_removal();  // [data] B94: BookmarkManager::restore_last_removed behind the "Undo" toast action
+    void forget_site_for_tab(BrowserTab* tab);  // [data] A49: history, site data, site settings and closed tabs of one site, after a confirmation
 
     // ==================== BOOKMARKS AND PRIVACY PANEL ====================
     // Bookmarks
