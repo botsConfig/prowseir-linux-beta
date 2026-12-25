@@ -17,6 +17,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace horeyeus {
 
@@ -531,7 +535,27 @@ struct UserConfig {
         return out;
     }
 
+    // The tools and Driftline cards already have a Settings switch (home_show_tools, home_show_driftline). "Hide this card"
+    // on those two cards is that same switch, so Settings and the card always agree. The list holds only the cards
+    // that have no switch (progress, extensions).
+    bool* home_card_switch(const std::string& id) {
+        return id == "tools" ? &home_show_tools : id == "driftline" ? &home_show_driftline : nullptr;
+    }
+    static std::string without_switch_cards(const std::string& list, bool* tools_listed = nullptr, bool* driftline_listed = nullptr) {
+        std::string rest;
+        std::istringstream in(sanitize_hidden_home_cards(list));
+        std::string item;
+        while (std::getline(in, item, ',')) {
+            if (item == "tools") { if (tools_listed) *tools_listed = true; continue; }
+            if (item == "driftline") { if (driftline_listed) *driftline_listed = true; continue; }
+            rest += (rest.empty() ? "" : ",") + item;
+        }
+        return rest;
+    }
+
     bool is_home_card_hidden(const std::string& id) const {
+        if (id == "tools" && !home_show_tools) return true;
+        if (id == "driftline" && !home_show_driftline) return true;
         const std::string list = "," + sanitize_hidden_home_cards(hidden_home_cards) + ",";
         return list.find("," + id + ",") != std::string::npos;
     }
@@ -539,6 +563,7 @@ struct UserConfig {
     // false when the id is not a start page card (nothing changes)
     bool hide_home_card(const std::string& id) {
         if (std::find(home_card_ids().begin(), home_card_ids().end(), id) == home_card_ids().end()) return false;
+        if (bool* sw = home_card_switch(id)) { *sw = false; return true; }
         hidden_home_cards = sanitize_hidden_home_cards(hidden_home_cards + "," + id);
         return true;
     }
@@ -546,6 +571,7 @@ struct UserConfig {
     // false when the card was not hidden
     bool show_home_card(const std::string& id) {
         if (!is_home_card_hidden(id)) return false;
+        if (bool* sw = home_card_switch(id)) *sw = true;  // the switch comes back on; fall through to drop a stale list entry
         std::string rest;
         std::istringstream in(sanitize_hidden_home_cards(hidden_home_cards));
         std::string item;
@@ -554,9 +580,10 @@ struct UserConfig {
         return true;
     }
 
-    // Settings -> Start page -> "Show hidden cards"; false when nothing was hidden
+    // Settings -> Start page -> "Show hidden cards": the cards without a switch; false when none was hidden.
+    // (Show tools / Show Driftline are their own switches.)
     bool show_all_home_cards() {
-        const bool had = !sanitize_hidden_home_cards(hidden_home_cards).empty();
+        const bool had = !without_switch_cards(hidden_home_cards).empty();
         hidden_home_cards.clear();
         return had;
     }
@@ -1221,7 +1248,11 @@ struct UserConfig {
             } else if (k == "show_tips") {
                 show_tips = !(v == "0" || v == "false" || v == "off");
             } else if (k == "hidden_home_cards") {
-                hidden_home_cards = sanitize_hidden_home_cards(v);
+                // an older list may still name the tools or Driftline card: that is the Settings switch now
+                bool tools_listed = false, driftline_listed = false;
+                hidden_home_cards = without_switch_cards(v, &tools_listed, &driftline_listed);
+                if (tools_listed) home_show_tools = false;
+                if (driftline_listed) home_show_driftline = false;
             } else if (k == "search_keywords") {
                 std::string text = unescape_config_line(v);
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
@@ -1386,7 +1417,18 @@ struct UserConfig {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
-        std::ofstream out(p, std::ios::trunc);
+        // The file holds a postal address, search keywords and start-up address: write it privately.
+        // On Linux/macOS the content goes to a sibling file created owner-only (0600), then replaces
+        // config.ini by rename, so it is never readable by others, even briefly, and an old 0644 file
+        // is replaced by a 0600 one.
+        std::string write_path = p;
+#if !defined(_WIN32)
+        write_path = p + ".tmp";
+        std::filesystem::remove(write_path, ec);
+        const int private_fd = ::open(write_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (private_fd >= 0) ::close(private_fd);
+#endif
+        std::ofstream out(write_path, std::ios::trunc);
         if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
         out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
@@ -1462,6 +1504,11 @@ struct UserConfig {
             << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
             << "cookie_keep_sites=" << cookie_keep_sites << "\n"
             << beta.export_text();
+        out.close();
+#if !defined(_WIN32)
+        std::filesystem::rename(write_path, p, ec);
+        if (ec) std::filesystem::remove(write_path, ec);
+#endif
     }
 };
 

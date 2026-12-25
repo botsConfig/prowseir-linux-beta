@@ -60,6 +60,35 @@ static int run_pkg2_tests() {
         e.load((dir / "config.ini").string());
         CHECK(e.isolate_tabs && !e.tor_whole_browser && e.js_blocker_enabled, "B5: save() and load() keep the switches");
         fs::remove_all(dir, ec);
+#if !defined(_WIN32)
+        // config.ini holds an address and keywords: owner read/write only, never wider, even over an old file
+        {
+            const fs::path pdir = horeyeus::platform::temp_root_dir() / ("horeyeus_test_pkg2_priv_" + std::to_string(::getpid()));
+            fs::remove_all(pdir, ec);
+            fs::create_directories(pdir, ec);
+            const fs::path cfg = pdir / "config.ini";
+            horeyeus::UserConfig pc;
+            pc.search_keywords = "w=https://w.example/?q=%s";
+            pc.cookie_keep_sites = "keep.example";
+            pc.save(cfg.string());
+            const auto owner_rw = fs::perms::owner_read | fs::perms::owner_write;
+            CHECK((fs::status(cfg).permissions() & fs::perms::mask) == owner_rw,
+                  "cfg private: a new config.ini is owner read/write only");
+            CHECK(!fs::exists(pdir / "config.ini.tmp"), "cfg private: no temp file left behind");
+            // an old world-readable file is replaced by a private one on save
+            fs::permissions(cfg, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read | fs::perms::others_read,
+                            fs::perm_options::replace, ec);
+            CHECK((fs::status(cfg).permissions() & fs::perms::mask) == (owner_rw | fs::perms::group_read | fs::perms::others_read),
+                  "cfg private: test setup made the file 0644");
+            pc.save(cfg.string());
+            CHECK((fs::status(cfg).permissions() & fs::perms::mask) == owner_rw,
+                  "cfg private: an existing 0644 config.ini becomes 0600 on save");
+            horeyeus::UserConfig back;
+            back.load(cfg.string());
+            CHECK(back.cookie_keep_sites == "keep.example", "cfg private: the private file still loads");
+            fs::remove_all(pdir, ec);
+        }
+#endif
     }
 
     // ==================== B18 / A21: NEW SETTINGS FIELDS ====================
@@ -482,7 +511,7 @@ static int run_pkg2_round2_tests() {
         const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
         CHECK(pkg2_has(html, "data-keyword=\"wiki\"") && pkg2_has(html, "data-f=\"keyword\" maxlength=\"32\"") && pkg2_has(html, "value=\"wiki\" placeholder=\"Keyword\" aria-label=\"Keyword\""),
               "A97: the edit form has a Keyword field prefilled with the current keyword");
-        CHECK(pkg2_has(html, "<span class=\"meta\" data-kw>Keyword: wiki</span>"), "A97: a row with a keyword shows it as a small label");
+        CHECK(pkg2_has(html, "<span class=\"meta\" data-kw><span>Keyword:</span> <span>wiki</span></span>"), "A97: a row with a keyword shows it as a small label");
         CHECK(pkg2_has(html, "data-keyword=\"\"") && pkg2_has(html, "<span class=\"meta\" data-kw hidden></span>"), "A97: a row without a keyword has an empty hidden label and an empty field");
         CHECK(pkg2_has(html, "Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it."), "A97: the help line sits in the edit form");
         CHECK(pkg2_has(html, "BM_KEYWORD_MSG='bookmark-keyword'") && pkg2_has(html, "JSON.stringify({url:url,keyword:keyword})") && pkg2_has(html, "if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG"),
@@ -490,7 +519,7 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "function bmKeywordOk(k){return k===''||/^[a-z0-9-]{1,20}$/.test(k);}") && pkg2_has(html, "if(!bmKeywordOk(keyword))"), "A97: the page validates the keyword before posting (no spaces, 20 characters at most)");
         CHECK(html.find("post(BM_EDIT_MSG") < html.find("post(BM_KEYWORD_MSG"), "A97: the edit message is posted first");
         CHECK(!pkg2_has(html, "<script>alert(1)</script>") && pkg2_has(html, "data-keyword=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""), "A97: a hostile keyword is escaped in the attributes and the label");
-        CHECK(pkg2_has(html, "Keyword: &quot;&gt;&lt;script&gt;"), "A97: the label text is escaped");
+        CHECK(pkg2_has(html, "<span>Keyword:</span> <span>&quot;&gt;&lt;script&gt;"), "A97: the label text is escaped");
         horeyeus::BookmarkManager bmk;
         bmk.init((dir / "bmk.txt").string());
         bmk.add_or_update_page("https://k.example/", "K");
@@ -1002,21 +1031,22 @@ static int run_pkg2_round2_tests() {
         CHECK(horeyeus::UserConfig::sanitize_hidden_home_cards(" Progress,bogus,driftline , PROGRESS,,<b>") == "driftline,progress", "B70: the list keeps known ids once, in order");
         CHECK(horeyeus::UserConfig::sanitize_hidden_home_cards("") == "" && horeyeus::UserConfig::sanitize_hidden_home_cards("x,y") == "", "B70: nothing known gives an empty list");
         horeyeus::UserConfig c;
-        CHECK(c.hide_home_card("driftline") && c.hide_home_card("progress") && c.hide_home_card("driftline") && c.hidden_home_cards == "driftline,progress", "B70: hiding is one entry per card");
-        CHECK(!c.hide_home_card("../x") && !c.hide_home_card("") && c.hidden_home_cards == "driftline,progress", "B70: an unknown id changes nothing");
+        CHECK(c.hide_home_card("driftline") && c.hide_home_card("progress") && c.hide_home_card("driftline") && c.hide_home_card("progress") && c.hidden_home_cards == "progress" && !c.home_show_driftline,
+              "B70/Clean3: a card without a switch is one list entry; the Driftline card is its Settings switch");
+        CHECK(!c.hide_home_card("../x") && !c.hide_home_card("") && c.hidden_home_cards == "progress" && !c.home_show_driftline && c.home_show_tools, "B70: an unknown id changes nothing");
         CHECK(c.is_home_card_hidden("driftline") && c.is_home_card_hidden("progress") && !c.is_home_card_hidden("tools") && !c.is_home_card_hidden("extensions"),
               "B70: is_home_card_hidden names exactly the hidden ones");
         // round trip through the config text
         const std::string text = c.export_config_text();
-        CHECK(pkg2_has(text, "hidden_home_cards=driftline,progress\n"), "B70: the list is written to the config text");
+        CHECK(pkg2_has(text, "hidden_home_cards=progress\n") && pkg2_has(text, "home_show_driftline=0\n"), "B70/Clean3: the list and the Driftline switch are written to the config text");
         horeyeus::UserConfig back;
         back.import_config_text(text);
-        CHECK(back.hidden_home_cards == "driftline,progress", "B70: the hidden cards survive a round trip");
+        CHECK(back.hidden_home_cards == "progress" && !back.home_show_driftline && back.is_home_card_hidden("driftline"), "B70/Clean3: the hidden cards survive a round trip");
         horeyeus::UserConfig junk;
         junk.import_config_text("hidden_home_cards=Tools,evil<script>,tools\n");
-        CHECK(junk.hidden_home_cards == "tools", "B70: a hand-edited list is cleaned on load");
+        CHECK(junk.hidden_home_cards.empty() && !junk.home_show_tools && junk.home_show_driftline, "B70/Clean3: a hand-edited list is cleaned on load; a listed tools card turns its switch off");
         // restore
-        CHECK(back.show_home_card("driftline") && back.hidden_home_cards == "progress" && !back.show_home_card("driftline"), "B70: show_home_card brings one card back");
+        CHECK(back.show_home_card("driftline") && back.home_show_driftline && back.hidden_home_cards == "progress" && !back.show_home_card("driftline"), "B70: show_home_card brings one card back");
         CHECK(back.show_all_home_cards() && back.hidden_home_cards.empty() && !back.show_all_home_cards(), "B70: show_all_home_cards clears the list");
         horeyeus::UserConfig reset = c;
         reset.reset_to_defaults();
@@ -1033,7 +1063,8 @@ static int run_pkg2_round2_tests() {
             CHECK(pkg2_has(all, std::string("data-hide-card=\"") + id + "\""), std::string("B70: the ") + id + " card has a Hide this card link");
         CHECK(pkg2_has(all, "<summary>Driftline</summary>") && pkg2_has(all, "<summary>Workspace tools</summary>") && pkg2_has(all, "id=\"prog-h\"") && pkg2_has(all, ">Hide this card</"),
               "B70: with nothing hidden every card is on the page");
-        CHECK(pkg2_has(all, "post('cfg_home_show:card-'+id+':0')"), "B70: the link posts cfg_home_show with card-<id>:0");
+        CHECK(pkg2_has(all, "post('cfg_home_show:'+(id==='tools'||id==='driftline'?id:'card-'+id)+':0')"),
+              "Clean3: the link posts cfg_home_show with the switch name for tools and driftline and card-<id> for the others");
         const std::string sky = home(reskin);
         CHECK(pkg2_has(sky, "data-hide-card=\"extensions\"") && pkg2_has(sky, "<summary>Extensions</summary>"), "B70: the reskin start page has a Hide link on its Extensions card");
         for (const char* id : {"driftline", "tools", "progress"}) {
@@ -1069,6 +1100,99 @@ static int run_pkg2_round2_tests() {
             for (const char* k : {"Hide this card", "You can show it again in Settings.", "Hidden cards", "Cards you hid with Hide this card on the start page", "Show hidden cards"})
                 ok = ok && pkg2_has(js, std::string("\"") + k + "\":\"");
             CHECK(ok, std::string("B70: the card texts are translated into ") + lang);
+        }
+    }
+
+    // ==================== Clean2: the cookie keep list says what it really does ====================
+    {
+        horeyeus::UserConfig c;
+        const std::string en = "Sites listed below keep their cookies that have an expiry date after a normal close; cookies that end when the browser closes are always removed.";
+        const std::string page = horeyeus::build_settings_page_html(c, em, "general", &pm, horeyeus::AccountSession(), true);
+        CHECK(pkg2_has(page, en), "Clean2: the cookie row says that only cookies with an expiry date are kept");
+        CHECK(!pkg2_has(page, "Sites in the list below keep theirs"), "Clean2: the old vague wording is gone");
+        for (const char* lang : {"fr", "de", "ru", "es", "zh"}) {
+            const std::string js = horeyeus::ui_i18n_data::join(horeyeus::ui_i18n_data::dict_parts(lang));
+            CHECK(pkg2_has(js, "\"" + en + "\":\""), std::string("Clean2: the cookie row text is translated into ") + lang);
+            CHECK(!pkg2_has(js, "Sites in the list below keep theirs.\":"), std::string("Clean2: no stale cookie row key in ") + lang);
+        }
+    }
+
+    // ==================== Clean3: "Hide this card" and the Settings switches are one thing ====================
+    {
+        namespace port = horeyeus::port;
+        horeyeus::keybinds::Keymap km;
+        horeyeus::site_modes::Rules sr;
+        const std::string root = (horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_clean3").string();
+        fs::remove_all(root, ec);
+        fs::create_directories(root, ec);
+        horeyeus::UserConfig c;
+        auto run = [&](const std::string& m) { return port::apply_setting(m, c, km, sr, root); };
+        auto switch_checked = [&](const std::string& page, const std::string& key) {
+            const size_t at = page.find("data-post=\"" + key + "\"");
+            if (at == std::string::npos) return false;
+            return page.substr(at, page.find("</label>", at) - at).find(" checked") != std::string::npos;
+        };
+        auto settings = [&](const horeyeus::UserConfig& cf) { return horeyeus::build_settings_page_html(cf, em, "general", &pm, horeyeus::AccountSession(), true); };
+        horeyeus::EngagementStats eng;
+        std::vector<horeyeus::HoreyeusExtension> none_exts;
+        auto home = [&](const horeyeus::UserConfig& cf) { return horeyeus::build_home_page_html(bm, cf, &pm, horeyeus::AccountSession(), &none_exts, &eng); };
+
+        // the two cards that have a switch: the card posts exactly the message the switch posts for off
+        const std::string h0 = home(c);
+        CHECK(pkg2_has(h0, "'cfg_home_show:'+(id==='tools'||id==='driftline'?id:'card-'+id)+':0'"), "Clean3: the card link picks the switch name for tools and driftline");
+        for (const char* id : {"driftline", "tools"}) {
+            const std::string key = std::string("cfg_home_show:") + id;
+            horeyeus::UserConfig fresh;
+            CHECK(switch_checked(settings(fresh), key), std::string("Clean3: the ") + id + " switch reads on at first");
+            const std::string off_msg = key + ":0";  // what the card link and the switch both post
+            CHECK(run(off_msg).pages_changed, std::string("Clean3: ") + off_msg + " is handled");
+            CHECK(!(std::string(id) == "driftline" ? c.home_show_driftline : c.home_show_tools), std::string("Clean3: hiding the ") + id + " card turns its switch off");
+            CHECK(c.hidden_home_cards.empty(), std::string("Clean3: hiding the ") + id + " card writes nothing to hidden_home_cards");
+            CHECK(!switch_checked(settings(c), key), std::string("Clean3: the Settings switch now reads off for ") + id);
+            CHECK(!pkg2_has(home(c), std::string("data-hide-card=\"") + id + "\""), std::string("Clean3: the ") + id + " card is gone from the start page");
+            CHECK(run(key + ":1").handled && (std::string(id) == "driftline" ? c.home_show_driftline : c.home_show_tools), std::string("Clean3: turning the ") + id + " switch on");
+            CHECK(switch_checked(settings(c), key) && pkg2_has(home(c), std::string("data-hide-card=\"") + id + "\""), std::string("Clean3: the ") + id + " switch is on and the card is back");
+        }
+        // the config API does the same for a caller that hides by card id
+        horeyeus::UserConfig api;
+        CHECK(api.hide_home_card("driftline") && !api.home_show_driftline && api.hidden_home_cards.empty() && !switch_checked(settings(api), "cfg_home_show:driftline"), "Clean3: hide_home_card(driftline) turns the switch off");
+        CHECK(api.show_home_card("driftline") && api.home_show_driftline, "Clean3: show_home_card(driftline) turns the switch on");
+        CHECK(!api.show_home_card("driftline"), "Clean3: nothing to show twice");
+
+        // the cards without a switch keep the list, and Show hidden cards restores them
+        horeyeus::UserConfig lst;
+        CHECK(lst.hide_home_card("progress") && lst.hide_home_card("extensions") && lst.hidden_home_cards == "progress,extensions" && lst.home_show_driftline && lst.home_show_tools,
+              "Clean3: progress and extensions stay in hidden_home_cards");
+        const std::string st = settings(lst);
+        const size_t b = st.find("post('cfg_home_show:cards:1')");
+        CHECK(b != std::string::npos && st.substr(b, st.find("</button>", b) - b).find(" disabled>") == std::string::npos, "Clean3: Show hidden cards is enabled for them");
+        CHECK(lst.show_all_home_cards() && lst.hidden_home_cards.empty() && !lst.show_all_home_cards(), "Clean3: Show hidden cards restores them");
+        // a switch that is off alone does not light up Show hidden cards (it has its own switch)
+        horeyeus::UserConfig only_sw;
+        only_sw.home_show_tools = false;
+        const std::string st2 = settings(only_sw);
+        const size_t b2 = st2.find("post('cfg_home_show:cards:1')");
+        CHECK(b2 != std::string::npos && st2.substr(b2, st2.find("</button>", b2) - b2).find(" disabled>") != std::string::npos, "Clean3: Show hidden cards stays disabled when only a switch is off");
+        CHECK(!only_sw.show_all_home_cards() && !only_sw.home_show_tools, "Clean3: Show hidden cards leaves the switches alone");
+        // an older config that listed the card turns the switch off on load and cleans the list
+        horeyeus::UserConfig old;
+        old.import_config_text("hidden_home_cards=driftline,progress\n");
+        CHECK(!old.home_show_driftline && old.hidden_home_cards == "progress", "Clean3: an old list entry for driftline becomes the switch");
+        fs::remove_all(root, ec);
+    }
+
+    // ==================== Clean5: the bookmark Keyword texts are translated ====================
+    {
+        const std::vector<horeyeus::BookmarkPageRow> rows = {{"https://wiki.example/?q=%s", "Wiki", "", "2026-12-01", "wiki"}};
+        const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
+        const std::string help = "Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it. Empty clears the keyword.";
+        const std::string err = "A keyword is one word of letters, digits and hyphens, up to 20 characters.";
+        CHECK(pkg2_has(html, ">" + help + "</p>") && pkg2_has(html, "'" + err + "'") && pkg2_has(html, "a.textContent='Keyword:'"),
+              "Clean5: the page texts match the translation keys exactly (own text node, no value glued to the label)");
+        for (const char* lang : {"fr", "de", "ru", "es", "zh"}) {
+            const std::string js = horeyeus::ui_i18n_data::join(horeyeus::ui_i18n_data::dict_parts(lang));
+            for (const std::string& k : {help, err, std::string("Keyword:"), std::string("Keyword")})
+                CHECK(pkg2_has(js, "\"" + k + "\":\""), std::string("Clean5: '") + k.substr(0, 24) + "' is translated into " + lang);
         }
     }
 

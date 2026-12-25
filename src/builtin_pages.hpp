@@ -1076,7 +1076,7 @@ inline std::string home_background_css(const UserConfig& cfg) {
 }
 
 // "Hide this card" at the bottom of a start page card. The click handler (home script) posts the existing cfg_home_show message
-// with "card-<id>:0" and removes the card; Settings -> Start page -> "Show hidden cards" brings every hidden card back.
+// ("tools:0" or "driftline:0": the Settings switch itself; "card-<id>:0" for cards without a switch) and removes the card; Settings -> Start page -> "Show hidden cards" brings back the cards that have no switch.
 inline std::string home_hide_card_row(const std::string& id) {
     return "<div class=\"row\"><span class=\"row-desc\">You can show it again in Settings.</span><button type=\"button\" class=\"btn btn-ghost btn-sm\" data-hide-card=\"" + id +
            "\">Hide this card</button></div>";
@@ -1225,9 +1225,10 @@ document.addEventListener('click',e=>{const d=document.getElementById('eng');if(
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.getElementById('eng');if(d&&d.open){d.open=false;document.getElementById('q').focus();}}});
 // Hide tips: the link under the search box posts the cfg_home_show switch with tips:0 and drops the tip at once.
 function hideTips(){post('cfg_home_show:tips:0');const t=document.getElementById('home-tip');if(t)t.remove();return false;}
-// Hide a card: "Hide this card" posts the cfg_home_show switch with card-<id>:0 and removes the card at once.
+// Hide a card: "Hide this card" posts the cfg_home_show switch (tools:0 / driftline:0 for the two cards that have a Settings switch,
+// card-<id>:0 for the others) and removes the card at once.
 document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('[data-hide-card]'):null;if(!b)return;e.preventDefault();
- const id=b.dataset.hideCard||'';if(!/^[a-z]{1,16}$/.test(id))return;post('cfg_home_show:card-'+id+':0');const c=b.closest('details.card,section.prog');if(c)c.remove();});
+ const id=b.dataset.hideCard||'';if(!/^[a-z]{1,16}$/.test(id))return;post('cfg_home_show:'+(id==='tools'||id==='driftline'?id:'card-'+id)+':0');const c=b.closest('details.card,section.prog');if(c)c.remove();});
 // Remove a top site: the x on a tile hides it; Undo stays for 5 seconds. Both post the same message.
 const TOP_SITE_MSG='top-site-hide';let tsTimer=0,tsLast=null;
 function tsPost(host,undo){post(TOP_SITE_MSG+':'+JSON.stringify(undo?{host:host,undo:true}:{host:host}));}
@@ -1442,7 +1443,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
  post(BM_EDIT_MSG+':'+JSON.stringify({old_url:row.dataset.url,title:title,url:url}));
  if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG+':'+JSON.stringify({url:url,keyword:keyword}));
  row.dataset.url=url;row.dataset.title=title;row.dataset.keyword=keyword;const a=row.querySelector('.link');a.textContent=title||url;a.href=url;row.querySelector('.url').textContent=url;
- const kl=row.querySelector('[data-kw]');if(kl){kl.textContent=keyword?'Keyword: '+keyword:'';kl.hidden=!keyword;}if(er)er.textContent='';bmEdit(btn,false);}
+ const kl=row.querySelector('[data-kw]');if(kl){kl.textContent='';if(keyword){const a=document.createElement('span'),b=document.createElement('span');a.textContent='Keyword:';b.textContent=keyword;kl.append(a,' ',b);}kl.hidden=!keyword;}if(er)er.textContent='';bmEdit(btn,false);}
 </script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button><button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
         << rows.size() << " bookmarks</p></section>";
@@ -1493,7 +1494,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
           << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
           << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
           << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span>"
-          << " <span class=\"meta\" data-kw" << (page.keyword.empty() ? " hidden" : "") << ">" << (page.keyword.empty() ? std::string() : "Keyword: " + html_escape(page.keyword)) << "</span></div>"
+          << " <span class=\"meta\" data-kw" << (page.keyword.empty() ? " hidden" : "") << ">" << (page.keyword.empty() ? std::string() : "<span>Keyword:</span> <span>" + html_escape(page.keyword) + "</span>") << "</span></div>"
           << "<div class=\"acts\"><select class=\"ctl-mid\" aria-label=\"Move to folder\" onchange=\"bmMove(this)\">" << move_options << "</select>"
           << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Edit bookmark: " << html_escape(shown) << "\" onclick=\"bmEdit(this,true)\">Edit</button>"
           << "<button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark:" << html_escape(shown)
@@ -1872,7 +1873,7 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
       << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
       << settings_row("Hidden cards", "Cards you hid with Hide this card on the start page", "hidden cards show restore start page",
                       std::string("<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_show:cards:1');this.disabled=true;flashSaved()\"") +
-                          (UserConfig::sanitize_hidden_home_cards(cfg.hidden_home_cards).empty() ? " disabled" : "") + ">Show hidden cards</button>")
+                          (UserConfig::without_switch_cards(cfg.hidden_home_cards).empty() ? " disabled" : "") + ">Show hidden cards</button>")
       << settings_row("Background colour", "Replaces the theme colour behind the start page", "background colour color start page",
                       "<input id=\"cfg-home-bg\" type=\"color\" aria-label=\"Start page background colour\" value=\"" +
                           html_escape(cfg.home_background.empty() ? cfg.palette().bg : cfg.home_background) + "\">"
@@ -2357,7 +2358,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")
         << settings_row("Clear browsing data", "Delete history, cookies and the cache for a time range", "clear browsing data history cookies cache delete erase",
                         "<a class=\"btn\" href=\"horeyeus://clear-data\">Clear browsing data&hellip;</a>")
-        << settings_row("Delete cookies when I close Prowseir", "Cookies are removed at exit, so you are signed out of most sites. Sites in the list below keep theirs.",
+        << settings_row("Delete cookies when I close Prowseir", "Sites listed below keep their cookies that have an expiry date after a normal close; cookies that end when the browser closes are always removed.",
                         "cookies delete exit close clear sign out session",
                         settings_switch("cfg_clear_cookies_exit", cfg.clear_cookies_on_exit, "Delete cookies when I close Prowseir"))
         << settings_row("Sites that keep their cookies", "Website addresses separated by commas, for example example.com, mail.example.org. Their subdomains keep cookies too.",
