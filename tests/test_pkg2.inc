@@ -847,6 +847,14 @@ static int run_pkg2_round2_tests() {
         CHECK(!pkg2_has(html, "post('set-default-browser"), "B98: the dashed name is built in the script (the whitelist scan reads only [a-z_])");
     }
 
+    // ---- B97: Saved feedback in settings (already present; now 1.5 s) ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        CHECK(pkg2_has(html, "id=\"hy-saved\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden") && pkg2_has(html, "<span>Saved</span>") && pkg2_has(html, "},1500);}") &&
+                  pkg2_has(html, "post(el.dataset.post+':'+(el.checked?'1':'0'));flashSaved();") && pkg2_has(html, "post(el.dataset.post+':'+el.value);if(el.dataset.reload==='1')setTimeout(()=>location.reload(),150);else flashSaved();"),
+              "B97: a changed switch or select shows Saved for 1.5 s in an aria-live region");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

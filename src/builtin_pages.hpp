@@ -1904,7 +1904,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         // Remember the section so a bridge call that reloads this page returns to it.
         << "function post(m){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,t:Date.now()}));}catch(_){}try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function toggle(el){if(el.dataset.msg){post(el.dataset.msg);if(el.dataset.reload!=='0')setTimeout(()=>location.reload(),150);}else{post(el.dataset.post+':'+(el.checked?'1':'0'));flashSaved();}}"
-        << "let HY_SAVED_T=0;function flashSaved(){const t=document.getElementById('hy-saved');if(!t)return;t.hidden=false;clearTimeout(HY_SAVED_T);HY_SAVED_T=setTimeout(()=>{t.hidden=true;},1600);}"
+        << "let HY_SAVED_T=0;function flashSaved(){const t=document.getElementById('hy-saved');if(!t)return;t.hidden=false;clearTimeout(HY_SAVED_T);HY_SAVED_T=setTimeout(()=>{t.hidden=true;},1500);}"
         << "function choose(el){post(el.dataset.post+':'+el.value);if(el.dataset.reload==='1')setTimeout(()=>location.reload(),150);else flashSaved();}"
         // Start page picture: small ones are kept as they are, larger ones are redrawn as a JPEG that fits. The port redraws
         // this page once the picture is saved.
