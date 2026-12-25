@@ -1219,7 +1219,7 @@ inline const std::vector<std::string>& import_known_browsers() {
 // ==================== IMPORT PAGE ====================
 // horeyeus://import — import bookmarks, history and saved passwords from other installed browsers.
 // Profile detection happens in native code; the list is passed in. All actions go through the privileged
-// bridge. Passwords are only importable on Linux with the vault unlocked.
+// bridge. Passwords are only importable with the vault unlocked.
 inline std::string build_import_page_html(const std::vector<data_import::SourceProfile>& profiles,
                                           const UserConfig& cfg, bool vault_available, bool vault_unlocked,
                                           const std::string& status = "") {
