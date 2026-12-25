@@ -248,6 +248,7 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool mouse_gestures = false;      // hold the right button and drag: left back, right forward, up then down reload, down then right close tab (off by default)
     int unload_idle_tabs_minutes = 0; // memory saver: 0 = off, else 15, 30 or 60 minutes of not being used before a background tab is unloaded
     std::string bookmarks_bar_mode = "never";   // always | new_tab_only | never. Source of truth with bookmarks_bar_enabled (see bookmarks_bar_mode_effective)
     int min_font_size = 0;            // smallest text size on websites in px: 0 = off, otherwise 9..24 (Settings -> Appearance -> Text and motion)
@@ -1161,6 +1162,8 @@ struct UserConfig {
                     const long long n = std::stoll(v);
                     unload_idle_tabs_minutes = valid_unload_idle_minutes(n) ? static_cast<int>(n) : 0;
                 } catch (...) { unload_idle_tabs_minutes = 0; }
+            } else if (k == "mouse_gestures") {
+                mouse_gestures = (v == "1" || v == "true" || v == "on");
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1253,6 +1256,7 @@ struct UserConfig {
             << "min_font_size=" << min_font_size << "\n"
             << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
             << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
+            << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1353,6 +1357,7 @@ struct UserConfig {
             << "min_font_size=" << min_font_size << "\n"
             << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
             << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
+            << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
             << beta.export_text();
     }
 };

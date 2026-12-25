@@ -2331,6 +2331,9 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << "</div><div class=\"card\">" << card_title("camera", "Media") << ""
         << settings_row("Smooth media playback", "GPU video compositing, MediaSource, WebAudio, WebGL, accelerated canvas and smooth scrolling", "media video smooth playback gpu mse webgl",
                         settings_switch("cfg_smooth_media", cfg.smooth_media_playback, "Smooth media playback"))
+        << settings_row("Mouse gestures", "Hold the right mouse button and drag on a page. Left goes back, right goes forward, up then down reloads, down then right closes the tab. A short press still opens the menu. Off by default.",
+                        "mouse gestures drag right button back forward reload close tab",
+                        settings_switch("cfg_gestures", cfg.mouse_gestures, "Mouse gestures"))
         << settings_row("Smooth scrolling", "Pages glide when you scroll with the wheel or keys. Turn off for instant jumps.", "smooth scrolling animation scroll glide wheel",
                         settings_switch("cfg_smooth_scroll", cfg.smooth_scrolling, "Smooth scrolling"))
         << settings_row("Full-screen videos automatically", "Off by default so videos play inline. Turn on to expand playing videos automatically", "auto fullscreen full-screen video",

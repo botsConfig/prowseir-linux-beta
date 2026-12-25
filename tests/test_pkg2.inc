@@ -764,6 +764,20 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(horeyeus::build_bookmarks_page_html(none, cfg), "id=\"library-empty\" hidden"), "B80: with a bookmark the empty box is hidden");
     }
 
+    // ---- A84: mouse gestures setting ----
+    {
+        using horeyeus::UserConfig;
+        CHECK(!UserConfig().mouse_gestures, "A84: off by default");
+        UserConfig a;
+        a.mouse_gestures = true;
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.mouse_gestures && pkg2_has(a.export_config_text(), "mouse_gestures=1\n"), "A84: round trip");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "browsing", &pm);
+        CHECK(pkg2_has(html, "data-post=\"cfg_gestures\" checked") && pkg2_has(html, "Left goes back, right goes forward, up then down reloads, down then right closes the tab."), "A84: the toggle lists the four gestures");
+        CHECK(!pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "data-post=\"cfg_gestures\" checked"), "A84: the toggle is off by default");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
