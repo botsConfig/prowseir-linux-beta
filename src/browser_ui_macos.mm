@@ -39,6 +39,8 @@
 #include "reading_list.hpp"
 #include "ui_data.hpp"
 #include "gcm_portable.hpp"
+#include "content_scripts.hpp"
+#include "site_prefs.hpp"
 #include "vault.hpp"
 #include "password_gen.hpp"
 
@@ -1383,6 +1385,75 @@ struct BrowserApp::Impl {
         const std::string js = "window.__pwGenerated&&window.__pwGenerated(" + ExtensionsManager::js_string_literal(pw) + ")";
         [from evaluateJavaScript:[NSString stringWithUTF8String:js.c_str()] completionHandler:nil];
         std::fill(pw.begin(), pw.end(), '\0');
+    }
+
+    // ==================== ADDRESS AUTOFILL (Addresses card of horeyeus://passwords) ====================
+    // Mirrors the Linux handlers: cfg_autofill:, autofill-save:, autofill-delete and the "fill_address" action.
+    static bool autofill_string_members(const std::string& payload, std::map<std::string, std::string>& out) {
+        passkeys::Json j;
+        if (payload.size() > 4096 || !passkeys::json_parse(payload, j, 4) || !j.is_object()) return false;
+        for (const auto& m : j.members) {
+            if (!m.second.is_string()) return false;
+            out[m.first] = m.second.string;
+        }
+        return true;
+    }
+
+    // The caller has already checked the bridge token and the source page (settings for cfg_autofill:, passwords otherwise).
+    void handle_autofill_message(const std::string& msg) {
+        if (msg.rfind("cfg_autofill:", 0) == 0) {
+            const std::string v = msg.substr(13);
+            if (v != "1" && v != "0") return;
+            config.autofill_enabled = (v == "1");
+            config.save();
+            show_toast(std::string("ADDRESS AUTOFILL -> ") + (config.autofill_enabled ? "ON (fill from the menu: Fill address form)" : "OFF"));
+        } else if (msg.rfind("autofill-save:", 0) == 0) {
+            // One address profile in config.ini. Only the known keys, strings, control characters dropped, 200 characters each.
+            if (!config.autofill_enabled) { show_toast("Turn on address autofill in Settings first."); return; }
+            std::map<std::string, std::string> f;
+            if (msg.size() > 4200 || !autofill_string_members(msg.substr(14), f)) return;
+            std::string json = "{";
+            size_t kept = 0;
+            for (const char* key : {"name", "email", "phone", "street", "city", "postcode", "country"}) {
+                auto it = f.find(key);
+                if (it == f.end()) continue;
+                std::string clean;
+                for (unsigned char ch : it->second) if (ch >= 0x20 && ch != 0x7F) clean.push_back(static_cast<char>(ch));
+                clean = trim_ws(clean);
+                if (clean.size() > 200) { clean.resize(200); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
+                if (clean.empty()) continue;
+                json += std::string(kept ? "," : "") + "\"" + key + "\":" + content_scripts_detail::js_literal(clean);
+                ++kept;
+            }
+            json += "}";
+            if (!kept) json.clear();
+            if (!UserConfig::valid_autofill_profile(json)) return;
+            config.autofill_profile = json;
+            config.save();
+            show_toast(kept ? "ADDRESS SAVED" : "ADDRESS CLEARED");
+        } else if (msg == "autofill-delete" || msg == "autofill-delete:") {
+            config.autofill_profile.clear();
+            config.save();
+            show_toast("ADDRESS DELETED");
+        }
+    }
+
+    // "Fill address form": only on request, only on a web page, only with address autofill on and a saved address.
+    void fill_address() {
+        WKWebView* wv = active_view();
+        if (!wv || !config.autofill_enabled || config.autofill_profile.empty()) return;
+        const std::string uri = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
+        if (uri.rfind("https://", 0) != 0 && uri.rfind("http://", 0) != 0) return;
+        const size_t index = index_of(wv);
+        if (index < tab_goudp.size() && tab_goudp[index] != nil) return;
+        auto guard = alive;
+        [wv evaluateJavaScript:[NSString stringWithUTF8String:autofill_fill_js(config.autofill_profile).c_str()]
+             completionHandler:^(id result, NSError* error) {
+                 if (!guard->load()) return;
+                 const long n = [result isKindOfClass:[NSNumber class]] ? [(NSNumber*)result longValue] : 0;
+                 show_toast(n > 0 ? "Filled " + std::to_string(n) + (n == 1 ? " field" : " fields") + " from your address"
+                                  : std::string("No address fields found on this page."));
+             }];
     }
 
     // "Fill password" (Options menu, File menu): https only, vault unlocked, exact host, the tab shown. Runs in a script
@@ -4978,6 +5049,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     addItem(@"Print or save as PDF", @"printer", @selector(onPrint:), -1);
     addAction(@"Screenshot\xE2\x80\xA6", @"camera", @"screenshot_full", -1);
     addItem(@"Share page\xE2\x80\xA6", @"square.and.arrow.up", @selector(onShare:), -1);
+    if (impl->config.autofill_enabled && !impl->config.autofill_profile.empty() &&
+        (cur_url.rfind("https://", 0) == 0 || cur_url.rfind("http://", 0) == 0))
+        addAction(@"Fill address form", @"doc.text", @"fill_address", -1);
     if (impl->config.password_manager_enabled && impl->vault_available()) {
         // Password fill is user-initiated only; several accounts for this host get one item each (as on Linux).
         std::vector<horeyeus::VaultEntry> fills;
@@ -5605,6 +5679,12 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         msg.clear();
     } else if (trusted && msg.rfind("password-generate:", 0) == 0 && srcStr.rfind("horeyeus://passwords", 0) == 0) {
         self.impl->generate_password_for(msg, from);
+    } else if (trusted && msg.rfind("cfg_autofill:", 0) == 0) {
+        self.impl->handle_autofill_message(msg);
+        [message.webView reload];  // the Settings switch shows the new state
+    } else if (trusted && (msg.rfind("autofill-save:", 0) == 0 || msg == "autofill-delete" || msg == "autofill-delete:") &&
+               srcStr.rfind("horeyeus://passwords", 0) == 0) {
+        self.impl->handle_autofill_message(msg);
     } else if (trusted && msg == "pwm_toggle" && (srcStr.rfind("horeyeus://extensions", 0) == 0 ||
                                                   srcStr.rfind("horeyeus://settings", 0) == 0)) {
         self.impl->toggle_password_manager();
@@ -5797,6 +5877,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     else if (action == "screenshot_full") [self takeScreenshotFull:YES];
     else if (action == "ai_panel") [self toggleAiPanel];
     else if (action == "fill_password") impl->fill_password("");
+    else if (action == "fill_address") impl->fill_address();
 }
 // Menu items carry the action name in representedObject.
 - (void)onAction:(NSMenuItem*)sender {
