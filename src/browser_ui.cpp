@@ -8042,7 +8042,18 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg == "cfg_export") {
         app->show_status_toast("CONFIG EXPORTED -> " + app->config_.export_config_to_file(), 8000);
     } else if (msg.rfind("notes_sync:", 0) == 0) {
-        if(!ai::save_notes_store_keep_ai(msg.substr(11)))app->show_status_toast("Notes save failed");
+        if (!ai::save_notes_store_keep_ai(msg.substr(11))) {
+            app->show_status_toast("Notes save failed");
+        } else {
+            // The page learns the stored revision (and what other Notes tabs saved): the sender and every other Notes tab.
+            const std::string js = ai::notes_adopt_script();
+            if (!js.empty()) {
+                webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+                for (const auto& t : app->tabs_)
+                    if (t.get() != sender && t->web_view && t->uri.rfind("horeyeus://notes", 0) == 0)
+                        webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+            }
+        }
     } else if (msg.rfind("notes_save:", 0) == 0) {
         std::string saved = handle_notes_save_file_message(msg.substr(11));
         if (!saved.empty()) app->show_status_toast("SAVED NOTE FILE -> " + saved, 8000);
