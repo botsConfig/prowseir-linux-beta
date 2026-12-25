@@ -9,6 +9,7 @@
 #include "../src/port_common.hpp"
 #include "../src/extensions_manager.hpp"
 #include "../src/tools_pages.hpp"
+#include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
@@ -135,6 +136,15 @@ static int run_pkg1_tests() {
               "permissions are per kind");
         CHECK(horeyeus::SitePrefs::host_of("https://www.Example.com:8443/a?b") == "example.com", "site host key drops www, port and case");
         CHECK(horeyeus::find_ua_preset("nope") == nullptr, "an unknown user agent preset is refused");
+    }
+
+    // Wiring item 9: sessions
+    {
+        CHECK(horeyeus::sanitize_session_name("../x") == "x", "session names lose path parts");
+        CHECK(horeyeus::sanitize_session_name("..").empty(), "a dots-only session name is empty");
+        const auto* m = horeyeus::page_messages::find("session-open:");
+        CHECK(m && (m->ports & horeyeus::page_messages::kLinux), "session-open: is handled on Linux");
+        CHECK(horeyeus::page_messages::find("session-save") == nullptr, "no bare session-save entry");
     }
     return 0;
 }

@@ -7,6 +7,7 @@
 #include "web_suggest.hpp"
 #include "navigation.hpp"
 #include "content_scripts.hpp"
+#include "sessions_store.hpp"
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
@@ -868,6 +869,13 @@ constexpr size_t kSourceCap = 5u * 1024u * 1024u;
 // and goudp pages are encrypted chats, so they are refused.
 bool source_viewable(const std::string& url) {
     return url.size() < 2048 && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 || url.rfind("file://", 0) == 0);
+}
+
+// Named sessions live in <data_root>/sessions. Only ordinary web and file tabs are saved: never isolated, Tor,
+// goudp or built-in pages, so a session file holds nothing a private tab or a vault page showed.
+std::string sessions_dir() { return (std::filesystem::path(UserConfig::data_root_dir()) / "sessions").string(); }
+bool session_url_ok(const std::string& u) {
+    return u.size() < 4096 && (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0);
 }
 
 // Set around the reader started by a stored per-site choice: no CSS fallback (a page without an article stays as it is).
@@ -2709,6 +2717,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("View or edit config"), false, [this]() { open_settings("advanced"); });
     add(menu_entry("Extensions (.pext)"), false, [this]() { open_settings("extensions"); });
     add(menu_entry("Check for updates", "", "rotate-cw"), false, [this]() { check_for_updates_now(); });
+    add(menu_entry("Saved sessions"), false, [this]() { open_tab("horeyeus://sessions/", true); });
     add(menu_entry("Keyboard shortcuts"), false, [this]() { open_tab("horeyeus://shortcuts/", true); });
     add(menu_entry("Documentation", "", "circle-help"), false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
     add(menu_entry("Contact and support"), false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
@@ -8577,6 +8586,42 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             apply_site_view_settings(t->web_view, t->uri, false, false, app->build_user_agent(), app->config_.allow_popups);
         }
         app->show_status_toast("Site settings for " + host + ": " + what_changed + (what_changed == "user_agent" ? " (reload the site to use it)" : ""), 4000);
+    } else if (trusted && (msg.rfind("session-save:", 0) == 0 || msg.rfind("session-open:", 0) == 0 || msg.rfind("session-delete:", 0) == 0) &&
+               source_uri.rfind("horeyeus://sessions", 0) == 0) {
+        const size_t colon = msg.find(':');
+        const std::string verb = msg.substr(0, colon);
+        std::map<std::string, std::string> f;
+        if (msg.size() > 1024 || !json_string_members(msg.substr(colon + 1), f) || !f.count("name")) return;
+        const std::string name = sanitize_session_name(f["name"]);
+        if (name.empty()) { app->show_status_toast("Give the session a name first.", 4000); return; }
+        const std::string dir = sessions_dir();
+        if (verb == "session-save") {
+            std::vector<SessionTab> tabs;
+            for (const auto& t : app->tabs_) {
+                if (!t->web_view || t->isolated || t->tor_enabled || t->udp) continue;
+                if (!session_url_ok(t->uri)) continue;
+                tabs.push_back({t->uri, t->title.size() > 300 ? t->title.substr(0, 300) : t->title, t->pinned});
+            }
+            if (tabs.empty()) { app->show_status_toast("There are no web tabs to save yet.", 4000); return; }
+            app->show_status_toast(save_named_session(dir, name, tabs) ? "Saved session \"" + name + "\" (" + std::to_string(tabs.size()) + " tabs)"
+                                                                      : std::string("The session could not be saved."), 4000);
+        } else {
+            const auto known = list_sessions(dir);
+            if (std::find(known.begin(), known.end(), name) == known.end()) return;
+            if (verb == "session-delete") {
+                if (delete_session(dir, name)) app->show_status_toast("Deleted session \"" + name + "\"", 3000);
+            } else {
+                size_t opened = 0;
+                for (const auto& st : load_named_session(dir, name)) {
+                    if (opened >= 100) break;
+                    if (!session_url_ok(st.url)) continue;
+                    BrowserTab* nt = app->open_tab(st.url, opened == 0);
+                    if (nt && st.pinned) app->set_tab_pinned(nt, true, false);
+                    ++opened;
+                }
+                app->show_status_toast(opened ? "Opened session \"" + name + "\" (" + std::to_string(opened) + " tabs)" : std::string("That session has no tabs to open."), 4000);
+            }
+        }
     } else if (trusted && msg.rfind("clear-site-data:", 0) == 0 && source_uri.rfind("horeyeus://page-info", 0) == 0) {
         // Page info button: only the site this page was opened for, and only a tab that still shows it.
         std::map<std::string, std::string> f;
@@ -9505,6 +9550,10 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
                 return 0;
             }, done);
         }).detach();
+        return;
+    }
+    if (host == "sessions") {
+        send_html(sessions_html(list_sessions(sessions_dir()), &app->config_));
         return;
     }
     if (host == "shortcuts") {
