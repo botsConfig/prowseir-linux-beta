@@ -37,6 +37,7 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "reading_list.hpp"
+#include "ui_data.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1015,6 +1016,7 @@ struct BrowserApp::Impl {
     TorManager tor;
     AccountSession account;
     std::vector<DownloadItemInfo> downloads;
+    std::string pending_import_status;  // result text of the last import, shown once on horeyeus://import
 
     NSWindow* window = nil;
     NSView* top_bar = nil;
@@ -2138,7 +2140,17 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     else if (host == "forum") { body = horeyeus::build_forum_page_html(self.impl->config, self.impl->account); }
     else if (host == "downloads") { self.impl->refresh_download_progress(); body = horeyeus::build_downloads_page_html(self.impl->downloads, self.impl->config); }
     else if (host == "history") { body = horeyeus::build_history_page_html(self.impl->privacy.history(), self.impl->config); }
-    else if (host == "import") { body = horeyeus::build_import_page_html(horeyeus::data_import::detect_profiles(), self.impl->config, /*vault_available=*/false, /*vault_unlocked=*/false); }
+    else if (host == "import") {
+        // The result of the last import is shown once, then forgotten.
+        const std::string import_status = std::move(self.impl->pending_import_status);
+        self.impl->pending_import_status.clear();
+        body = horeyeus::build_import_page_html(horeyeus::data_import::detect_profiles(), self.impl->config, /*vault_available=*/false, /*vault_unlocked=*/false, import_status);
+    }
+    else if (host == "onboarding") {
+        // The first-run tour, always available (Settings and the start page link here); offers the import step when another browser was found.
+        const std::vector<std::string> names = horeyeus::ui_data::import_browser_names(horeyeus::data_import::detect_profiles());
+        body = horeyeus::build_onboarding_page_html(self.impl->config, names.empty() ? nullptr : &names);
+    }
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
     else if (host == "notes") { horeyeus::ai::notes_page_opened(); body = horeyeus::build_notes_page_html(self.impl->config); }
@@ -2147,7 +2159,11 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
         const std::string ai_uri = urlSchemeTask.request.URL.absoluteString ? std::string(urlSchemeTask.request.URL.absoluteString.UTF8String ?: "") : "";
         body = horeyeus::build_ai_page_html(self.impl->config, horeyeus::ai_panel::wants_panel_layout(ai_uri));
     }
-    else if (host == "reskins") { body = horeyeus::build_reskins_page_html(self.impl->config, !self.impl->config.beta.prompted); }
+    else if (host == "reskins") {
+        const bool first_run_page = !self.impl->config.beta.prompted;
+        const std::vector<std::string> names = first_run_page ? horeyeus::ui_data::import_browser_names(horeyeus::data_import::detect_profiles()) : std::vector<std::string>();
+        body = horeyeus::build_reskins_page_html(self.impl->config, first_run_page, names.empty() ? nullptr : &names);
+    }
     else if (host == "passkeys") {
         std::string err;
         std::vector<horeyeus::passkeys::PasskeyEntry> entries;
@@ -2174,7 +2190,11 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     else if (host == "home" || host.empty()) {
         const horeyeus::EngagementStats eng_stats = horeyeus::engagement_open_home(self.impl->config);
         const std::set<std::string> icon_hosts = self.impl->bookmark_icon_hosts();
-        body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account, &self.impl->extensions.all(), &eng_stats, &icon_hosts);
+        // The import card lists the other browsers found on this Mac, unless the user hid it.
+        const std::vector<std::string> import_names = self.impl->config.is_home_card_hidden("import")
+            ? std::vector<std::string>() : horeyeus::ui_data::import_browser_names(horeyeus::data_import::detect_profiles());
+        body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account, &self.impl->extensions.all(), &eng_stats, &icon_hosts,
+                                              import_names.empty() ? nullptr : &import_names);
     }
     else {  // no such built-in page: say so (with artwork) instead of showing the start page
         body = horeyeus::build_load_error_page_html(self.impl->config, std::string(urlSchemeTask.request.URL.absoluteString.UTF8String ?: ""),
@@ -5252,9 +5272,12 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
                 auto res = horeyeus::data_import::apply_import(
                     profiles[index], flags.find('b') != std::string::npos, flags.find('h') != std::string::npos,
                     false, self.impl->bookmarks, self.impl->privacy, nullptr);
-                self.impl->show_toast(res.error.empty()
+                std::string result = res.error.empty()
                     ? ("Imported " + std::to_string(res.bookmarks) + " bookmarks, " + std::to_string(res.history) + " history entries")
-                    : res.error);
+                    : res.error;
+                if (res.error.empty() && !res.note.empty()) result += ". " + res.note;
+                self.impl->show_toast(result);
+                self.impl->pending_import_status = result;  // the import page shows it once after the reload below
             }
         }
         reply("horeyeus://import/");
