@@ -886,6 +886,22 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "<summary>Reading (1)</summary>") && pkg2_has(html, "data-folder=\"Reading\"") && pkg2_has(html, "<option value=\"f:Reading\">Reading</option>"), "A29: folders from the bookmark records show up on the page");
     }
 
+    // ---- Address autofill row follows the password manager ----
+    {
+        horeyeus::ExtensionsManager none;
+        horeyeus::UserConfig on_cfg;
+        horeyeus::UserConfig off_cfg;
+        off_cfg.password_manager_enabled = false;
+        const std::string on_page = horeyeus::build_settings_page_html(on_cfg, none, "general", nullptr, horeyeus::AccountSession(), true);
+        const std::string off_page = horeyeus::build_settings_page_html(off_cfg, none, "general", nullptr, horeyeus::AccountSession(), true);
+        CHECK(pkg2_has(on_page, "data-post=\"cfg_autofill\"") && pkg2_has(on_page, "Edit address&hellip;") && pkg2_has(on_page, "href=\"horeyeus://passwords/\""),
+              "address autofill: manager on shows the switch and the Edit address link");
+        CHECK(pkg2_has(off_page, "Offer to fill address forms") && !pkg2_has(off_page, "data-post=\"cfg_autofill\"") && !pkg2_has(off_page, "Edit address") &&
+                  !pkg2_has(off_page, "href=\"horeyeus://passwords/\"") && pkg2_has(off_page, "role=\"switch\" disabled") &&
+                  pkg2_has(off_page, "Password manager, which is turned off"),
+              "address autofill: manager off shows a disabled switch, no link and says why");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
