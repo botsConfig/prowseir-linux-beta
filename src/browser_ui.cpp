@@ -1246,6 +1246,10 @@ struct PermPending {
     bool can_remember = false;
 };
 std::deque<PermPending> g_perm_queue;
+// [fix3] 3: a click on Allow WITHOUT "remember" (and every Allow in an isolated tab) is not stored in the site settings, but the page
+// was told "granted". Its notifications must still show for this page: (view, host) pairs allowed for the current document.
+// Dropped when the view commits another page or goes away (perm_drop_view).
+std::set<std::pair<WebKitWebView*, std::string>> g_notif_session_allow;
 GtkWidget* g_perm_bar = nullptr;
 GtkWidget* g_perm_lbl = nullptr;
 GtkWidget* g_perm_remember = nullptr;
@@ -1273,6 +1277,8 @@ void perm_answer_front(bool allow) {
     if (g_perm_queue.empty()) return;
     PermPending p = std::move(g_perm_queue.front());
     g_perm_queue.pop_front();
+    if (allow && std::find(p.kinds.begin(), p.kinds.end(), "notifications") != p.kinds.end())
+        g_notif_session_allow.insert({p.view, p.host});  // [fix3] 3
     if (allow && p.can_remember && g_perm_remember && gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(g_perm_remember))) {
         for (const auto& k : p.kinds) g_site_prefs.set_permission(p.host, k, Perm::Allow);
         site_prefs_save();
@@ -1287,6 +1293,8 @@ void perm_answer_front(bool allow) {
 
 // Denies everything still waiting for this view (page navigated away, tab closed or rebuilt).
 void perm_drop_view(WebKitWebView* view) {
+    for (auto it = g_notif_session_allow.begin(); it != g_notif_session_allow.end();)  // [fix3] 3
+        it = it->first == view ? g_notif_session_allow.erase(it) : std::next(it);
     if (g_perm_queue.empty()) return;
     const bool front_was = g_perm_queue.front().view == view;
     for (auto it = g_perm_queue.begin(); it != g_perm_queue.end();) {
@@ -5561,7 +5569,9 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         const auto body_fn = reinterpret_cast<const gchar* (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_notification_get_body"));
         const gchar* uri = webkit_web_view_get_uri(view);
         const std::string host = uri ? SitePrefs::host_of(uri) : std::string();
-        if (host.empty() || g_site_prefs.permission(host, "notifications") != Perm::Allow) return 1;
+        // [fix3] 3: allowed = the stored site choice OR an Allow click for this page (not remembered, or an isolated tab).
+        if (host.empty() || (g_site_prefs.permission(host, "notifications") != Perm::Allow &&
+                             !g_notif_session_allow.count({view, host}))) return 1;
         // [save] A66: a desktop notification for a site set to Allow (title cut at 80, body at 200 characters, plain text, only the
         // host, no links). A click presents the window and selects the tab. Isolated and Tor tabs get the toast only; so does
         // everything when the notification service is not there.
