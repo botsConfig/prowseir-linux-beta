@@ -133,9 +133,23 @@ static int run_pkg3_tests() {
     {
         const std::string page = hy::build_history_page_dated_html({{"https://www.example.org/a?b=1", 50}, {"horeyeus://home/", 40}}, cfg, 100, 0);
         CHECK(has(page, "data-host=\"") && has(page, "onclick=\"histSite(this);return false\"") && has(page, "title=\"More from this site\""), "history row has the site filter link");
-        CHECK(has(page, "function histSite(a){var i=document.getElementById('hist-q');i.value=a.dataset.host;filterHist();"), "the link fills the search box and applies the filter");
+        CHECK(has(page, "function histSite(a){var i=document.getElementById('hist-q');i.value='site:'+a.dataset.host;filterHist();"), "the link fills the search box with site:<host> and applies the filter");
         const std::string host = hy::site_modes::host_of_url("https://www.example.org/a?b=1");
         CHECK(!host.empty() && has(page, "data-host=\"" + host + "\""), "the link carries the row's host");
+    }
+
+    // ---- A98 history search operators (the JS logic itself is run under node by a harness outside the repo) ----
+    {
+        const std::string page = hy::build_history_page_dated_html({{"https://a.example/x", 1700000000}, {"https://b.example/\"><i>", 1700086400}, {"https://c.example/", 0}}, cfg, 1700100000, 0);
+        CHECK(has(page, "data-url=\"https://a.example/x\" data-ts=\"1700000000\">") && has(page, "data-ts=\"1700086400\">"), "dated rows carry their visit time in data-ts");
+        CHECK(has(page, "data-url=\"https://c.example/\">") && !has(page, "data-url=\"https://c.example/\" data-ts"), "a row without a time gets no data-ts");
+        CHECK(has(page, "data-url=\"https://b.example/&quot;&gt;&lt;i&gt;\" data-ts=") && !has(page, "<i>\""), "row urls stay escaped next to data-ts");
+        const std::string flat = hy::build_history_page_html({"https://a.example/", "https://b.example/"}, cfg);
+        CHECK(!has(flat, "data-ts"), "the undated builder gives no data-ts");
+        CHECK(has(page, "function histParse(typed)") && has(page, "function histMatch(q,url,title,ts)") && has(page, "function histDayStart(s)"), "the script has the operator functions");
+        CHECK(has(page, "key==='site'") && has(page, "key==='before'||key==='after'") && has(page, "histMatch(q,el.dataset.url||'','',parseInt(el.dataset.ts||'0',10)||0)"), "the filter uses site, before and after and the row's time");
+        CHECK(has(page, "id=\"hist-hint\"") && has(page, "site:example.com, after:2026-01-31 and before:2026-12-31"), "a hint lists the operators");
+        CHECK(has(page, "class=\"muted\" id=\"hist-hint\""), "the hint is muted text like the other hints");
     }
 
     // ---- B28 downloads row actions per state ----
