@@ -1419,7 +1419,7 @@ struct BrowserApp::Impl {
                 if (it == f.end()) continue;
                 std::string clean;
                 for (unsigned char ch : it->second) if (ch >= 0x20 && ch != 0x7F) clean.push_back(static_cast<char>(ch));
-                clean = trim_ws(clean);
+                clean = site_prefs_detail::trim_ws(clean);
                 if (clean.size() > 200) { clean.resize(200); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
                 if (clean.empty()) continue;
                 json += std::string(kept ? "," : "") + "\"" + key + "\":" + content_scripts_detail::js_literal(clean);
@@ -5061,7 +5061,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
             addItem(@"Fill password on this page", @"key", @selector(onFillPassword:), -1).representedObject = @"";
         } else {
             for (const auto& e : fills) {
-                const std::string who = e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40);
+                const std::string who = e.username.empty() ? std::string("(no username)") : horeyeus::passkeys::sanitize_display_text(e.username, 40);
                 NSString* title = [NSString stringWithFormat:@"Fill password: %s", who.c_str()] ?: @"Fill password";
                 addItem(title, @"key", @selector(onFillPassword:), -1).representedObject = [NSString stringWithUTF8String:e.id.c_str()] ?: @"";
             }
