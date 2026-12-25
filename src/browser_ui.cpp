@@ -6953,19 +6953,33 @@ void BrowserApp::tab_groups_refresh() {
                 gtk_container_add(reinterpret_cast<GtkContainer*>(t->group_chip), lbl);
                 g_object_set_data(t->group_chip, "chip-label", lbl);
                 gtk_widget_set_tooltip_text(t->group_chip, "Collapse or expand this group");
-                g_signal_connect_data(t->group_chip, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
-                    auto* c = static_cast<Chip*>(d);
+                // [fix3] 2: one toggle function; the mouse press toggles at once (a GtkButton only reports "clicked" after a full
+                // press and release on it, which a tester's quick click did not produce), "clicked" stays for the keyboard.
+                // A press is used up here, so one mouse click never toggles twice.
+                auto toggle = +[](Chip* c) {
                     if (!app_alive_flag() || !app_alive_flag()->load() || !c->app->tab_alive(c->tab)) return;
                     if (const auto grp = c->app->tab_groups_.group_of(c->tab->tab_id)) {
                         c->app->tab_groups_.set_collapsed(*grp, !c->app->tab_groups_.collapsed(*grp));
                         c->app->tab_groups_refresh();
                     }
+                };
+                static auto toggle_fn = toggle;
+                g_signal_connect_data(t->group_chip, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+                    toggle_fn(static_cast<Chip*>(d));
+                }), new Chip{this, t.get()}, +[](gpointer d, void*) { delete static_cast<Chip*>(d); }, 0);
+                gtk_widget_add_events(t->group_chip, GDK_BUTTON_PRESS_MASK);
+                g_signal_connect_data(t->group_chip, "button-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+                    guint button = 0;
+                    gdk_event_get_button(ev, &button);
+                    if (button != 1) return 0;
+                    if (gdk_event_get_event_type(ev) == GDK_BUTTON_PRESS) toggle_fn(static_cast<Chip*>(d));
+                    return 1;  // also the second press of a double click
                 }), new Chip{this, t.get()}, +[](gpointer d, void*) { delete static_cast<Chip*>(d); }, 0);
                 gtk_box_pack_start(reinterpret_cast<GtkBox*>(t->tab_row), t->group_chip, 0, 0, 0);
                 gtk_box_reorder_child(reinterpret_cast<GtkBox*>(t->tab_row), t->group_chip, 0);
             }
             gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_object_get_data(t->group_chip, "chip-label")),
-                               uitabs::group_chip_label(tab_groups_.name(*g)).c_str());
+                               fix3::chip_text(uitabs::group_chip_label(tab_groups_.name(*g)), tab_groups_.collapsed(*g)).c_str());  // [fix3] 2
             gtk_widget_show(t->group_chip);
         } else if (t->group_chip) {
             gtk_widget_hide(t->group_chip);
@@ -12219,17 +12233,17 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (trusted && msg.rfind("reading_", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
         // Reading-list buttons: only the internal page, through the privileged bridge, may change the list.
         const size_t colon = msg.find(':');
-        const std::string verb = colon == std::string::npos ? msg : msg.substr(0, colon);
+        const std::string verb = colon == std::string::npos ? msg : msg.substr(0, colon + 1);  // [fix3] 7: with the colon, as on the page_messages whitelist
         const std::string url = colon == std::string::npos ? std::string() : msg.substr(colon + 1);
         bool changed = false;
         if (url.size() > ReadingList::kMaxUrl) return;
-        if (verb == "reading_toggle") changed = app->reading_.toggle_read(url);
-        else if (verb == "reading_remove") {
+        if (verb == "reading_toggle:") changed = app->reading_.toggle_read(url);
+        else if (verb == "reading_remove:") {
             std::string offline;
             changed = app->reading_.remove(url, offline);
             delete_offline_copy((fs::path(app->bookmarks_.storage_dir()) / "reading_offline").string(), offline);
         }
-        else if (verb == "reading_open") app->reading_.set_read(url, true);  // the link itself navigates; no reload
+        else if (verb == "reading_open:") app->reading_.set_read(url, true);  // the link itself navigates; no reload
         if (changed && sender->uri.rfind("horeyeus://reading", 0) == 0) app->load_uri_in_tab(sender, "horeyeus://reading/");
     } else if (trusted && msg.rfind("reading-open-offline:", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
         // [save] reading-open-offline: open the offline copy of a reading-list item. The path comes only from the list

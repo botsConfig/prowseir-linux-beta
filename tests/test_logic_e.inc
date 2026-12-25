@@ -60,5 +60,21 @@ static int run_logic_e_tests() {
         CHECK(!f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/a%", d) && !f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/a%00b", d), "fix3 offline: bad escapes");
         CHECK(!f3::is_offline_copy_uri("file:///x/a.mhtml", "") && !f3::is_offline_copy_uri("file:///x/a.mhtml", "relative/dir"), "fix3 offline: no folder, no match");
     }
+    // ==================== [fix3] 7: whitelist entries for the reading page and the theme bridge ====================
+    {
+        namespace pm = horeyeus::page_messages;
+        for (const char* n : {"reading_toggle:", "reading_remove:", "reading_open:"}) {
+            const auto* m = pm::find(n);
+            CHECK(m && (m->ports & pm::kLinux), std::string("fix3 whitelist: Linux handles ") + n);
+        }
+        const auto* ti = pm::find("theme_install:");
+        CHECK(ti && ti->ports == pm::kAll, "fix3 whitelist: theme_install: on all ports");
+        CHECK(!pm::find("media_fs:") && !pm::find("media_fs:enter"), "fix3 whitelist: media_fs is a web-page script message, not a built-in page message");
+    }
+    // ==================== [fix3] 2: tab group chip text ====================
+    {
+        CHECK(horeyeus::fix3::chip_text("Work", false) == "Work", "fix3 chip: expanded group shows its name");
+        CHECK(horeyeus::fix3::chip_text("Work", true) == "\xE2\x96\xB8 Work", "fix3 chip: a collapsed group is marked");
+    }
     return 0;
 }

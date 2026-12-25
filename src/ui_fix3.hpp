@@ -114,4 +114,12 @@ inline bool is_offline_copy_uri(const std::string& uri, const std::string& offli
     return path.size() > dir.size() + 1 && path.compare(0, dir.size(), dir) == 0 && path[dir.size()] == '/';
 }
 
+// ==================== item 2: tab group chip ====================
+// The chip text: a collapsed group is marked with a small right-pointing triangle in front of its name, so a click that
+// changes nothing else is still visible (a collapsed group keeps its first tab and the open tab on show, so with the open
+// tab inside a two-tab group nothing disappears). An expanded group shows the plain name.
+inline std::string chip_text(const std::string& label, bool collapsed) {
+    return collapsed ? std::string("\xE2\x96\xB8 ") + label : label;
+}
+
 }  // namespace horeyeus::fix3
