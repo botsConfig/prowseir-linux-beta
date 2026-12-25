@@ -1333,6 +1333,12 @@ function updateLibrary(){const q=document.getElementById('library-search').value
   rs.forEach(row=>{g.appendChild(row);total++;const hit=row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);row.hidden=!hit;if(hit){shown++;any=true;}});
   const box=g.closest('details.folder');if(box){box.hidden=!any&&rs.length>0;if(q&&any)box.open=true;}});
  document.getElementById('library-status').textContent=shown+' of '+total+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
+function bmOpenAll(btn,go){const box=btn.closest('.folder-tools'),g=btn.closest('details.folder'),rows=g?Array.from(g.querySelectorAll('[data-saved-page]')).filter(r=>!r.hidden):[];
+ const ask=box.querySelector('.open-ask'),b=box.querySelector('[data-open-all]');
+ if(!go&&rows.length>10){ask.hidden=false;b.hidden=true;ask.querySelector('b').textContent=rows.length;return;}
+ ask.hidden=true;b.hidden=false;
+ rows.forEach(r=>{const a=r.querySelector('.link');if(a&&a.href)window.open(a.href,'_blank','noopener');});}
+function bmOpenCancel(btn){const box=btn.closest('.folder-tools');box.querySelector('.open-ask').hidden=true;box.querySelector('[data-open-all]').hidden=false;}
 function bmRow(el){return el.closest('[data-saved-page]');}
 function bmMoveTo(row,folder){post(BM_MOVE_MSG+':'+JSON.stringify({url:row.dataset.url,folder:folder}));}
 function bmMove(sel){const row=bmRow(sel),v=sel.value;sel.selectedIndex=0;if(!row)return;
@@ -1396,7 +1402,10 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     for (const auto& f : folders) {
         size_t n = 0;
         for (const auto& r : rows) if (r.folder == f) ++n;
-        out << "<details class=\"folder\" open><summary>" << html_escape(f) << " (" << n << ")</summary><div data-group=\"" << html_escape(f) << "\">";
+        out << "<details class=\"folder\" open><summary>" << html_escape(f) << " (" << n << ")</summary>"
+            << "<div class=\"folder-tools tools\"><button type=\"button\" class=\"btn btn-sm\" data-open-all onclick=\"bmOpenAll(this,false)\">Open all in tabs</button>"
+            << "<span class=\"open-ask muted\" hidden role=\"alert\">Open <b></b> tabs at once? <button type=\"button\" class=\"btn btn-primary btn-sm\" onclick=\"bmOpenAll(this,true)\">Open them</button>"
+            << " <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmOpenCancel(this)\">Cancel</button></span></div><div data-group=\"" << html_escape(f) << "\">";
         for (size_t i = 0; i < rows.size(); ++i) if (rows[i].folder == f) out << html_rows[i];
         out << "</div></details>";
     }

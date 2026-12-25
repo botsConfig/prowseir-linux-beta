@@ -542,6 +542,19 @@ static int run_pkg2_round2_tests() {
         }
     }
 
+    // ---- B50: bookmarks sort and open all ----
+    {
+        const std::vector<horeyeus::BookmarkPageRow> rows = {{"https://z.example/", "Zed", "Work", "2026-12-01"}, {"https://a.example/", "Alpha", "Work", "2026-12-02"}, {"https://m.example/", "Mid", "", "2026-12-03"}};
+        const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
+        CHECK(pkg2_has(html, "<option value=\"saved\">Saved order</option>") && pkg2_has(html, "<option value=\"title\">Title A&ndash;Z</option>") && pkg2_has(html, "cmp=(a,b)=>mode==='title'"),
+              "B50: sort by name or saved order");
+        CHECK(pkg2_has(html, "data-open-all onclick=\"bmOpenAll(this,false)\">Open all in tabs</button>") && pkg2_has(html, "rows.length>10") && pkg2_has(html, "window.open(a.href,'_blank','noopener')"),
+              "B50: a folder has Open all in tabs and asks first above 10");
+        size_t n = 0, pos = 0;
+        while ((pos = html.find("data-open-all onclick", pos)) != std::string::npos) { ++n; pos += 5; }
+        CHECK(n == 1, "B50: one Open all control per folder (not for the top level)");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
