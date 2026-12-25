@@ -604,6 +604,37 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(horeyeus::build_settings_page_html(a, em, "general", &pm), "role=\"status\" aria-live=\"polite\">Must contain %s</p>"), "B58: an invalid saved template shows Must contain %s");
     }
 
+    // ---- B59 + B73: onboarding offers an import and can be left at any step ----
+    {
+        const std::string plain = horeyeus::build_onboarding_page_html(cfg);
+        CHECK(!pkg2_has(plain, "data-step=\"import\"") && pkg2_has(plain, "data-step=\"4\"") && !pkg2_has(plain, "data-step=\"5\""), "B59: nothing found, no import step (the usual four)");
+        const std::vector<std::string> found = {"Google Chrome", "Firefox", "Firefox", "<b>Evil</b>"};
+        const std::string html = horeyeus::build_onboarding_page_html(cfg, &found);
+        CHECK(pkg2_has(html, "data-step=\"import\"") && pkg2_has(html, "Bring your bookmarks and history from Google Chrome") && pkg2_has(html, "Bring your bookmarks and history from Firefox") &&
+                  pkg2_has(html, "href=\"horeyeus://import/\"") && pkg2_has(html, "Prowseir found Google Chrome, Firefox and &lt;b&gt;Evil&lt;/b&gt; on this computer."),
+              "B59: an import step names each browser found, once, escaped");
+        size_t dots = 0, pos = html.find("<ol class=\"dots\"");
+        const size_t dots_end = html.find("</ol>", pos);
+        for (size_t i = pos; (i = html.find("<li></li>", i)) != std::string::npos && i < dots_end; i += 4) ++dots;
+        CHECK(dots == 5, "B59: five progress dots with the import step");
+        CHECK(pkg2_has(html, "const STEPS=$$('.step'),LAST=STEPS.length") && pkg2_has(html, "stepName()==='2'"), "B59: the script counts the steps on the page");
+        // B73: Skip setup (leaves every default as it is) and Back on every step
+        for (const std::string* page : {&plain, &html}) {
+            size_t steps = 0, skip = 0, back = 0, at = 0;
+            while ((at = page->find("<section class=\"step", at)) != std::string::npos) {
+                const size_t end = page->find("</section>", at);
+                const std::string sec = page->substr(at, end - at);
+                ++steps;
+                if (sec.find("data-skip-setup") != std::string::npos) ++skip;
+                if (sec.find("data-back") != std::string::npos) ++back;
+                at = end;
+            }
+            CHECK(steps >= 4 && skip == steps && back == steps - 1, "B73: every step has Skip setup, every step after the first has Back");
+        }
+        CHECK(pkg2_has(plain, "data-skip-setup")  && pkg2_has(plain, "else if(b.hasAttribute('data-skip-setup'))post('reskins_done')"), "B73: Skip setup only ends setup");
+        CHECK(pkg2_has(horeyeus::build_reskins_page_html(cfg, true, &found), "data-step=\"import\""), "B59: the first-run reskins page passes the list on");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

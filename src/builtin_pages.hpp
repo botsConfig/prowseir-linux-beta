@@ -371,7 +371,9 @@ inline std::string reskin_last_favourite(const UserConfig& cfg) {
 // First-run onboarding: four skippable steps (welcome, look, search engine, privacy).
 // Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps).
 // Same bridge calls and first-run flag (beta.prompted, set by reskins_install / reskins_done) as the old chooser.
-inline std::string build_onboarding_page_html(const UserConfig& cfg) {
+// import_browsers: names of other browsers whose bookmarks or history can be imported ("Google Chrome", "Firefox", ...), found by the
+// caller with data_import::detect_profiles(). nullptr or empty = no import step (the usual four steps).
+inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::vector<std::string>* import_browsers = nullptr) {
     const ThemePalette pal = cfg.palette();
     std::string use = cfg.beta.preset;
     if (!beta::find_preset(use) || !cfg.beta.is_installed(use)) use = "classic";
@@ -425,14 +427,37 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
       << ".onb-foot{color:var(--muted);font-size:12px}"
       << "@media (max-width:520px){.onb-card{padding:28px 20px 20px}}"
       << "</style></head><body><main class=\"onb\"><div class=\"onb-card\">"
-      << "<ol class=\"dots\" aria-label=\"Setup progress\"><li></li><li></li><li></li><li></li></ol><div style=\"height:24px\"></div>";
+      << "<ol class=\"dots\" aria-label=\"Setup progress\">";
+    std::vector<std::string> found;
+    if (import_browsers)
+        for (const auto& b : *import_browsers)
+            if (!b.empty() && std::find(found.begin(), found.end(), b) == found.end() && found.size() < 6) found.push_back(b);
+    for (size_t i = 0; i < 4 + (found.empty() ? 0 : 1); ++i) o << "<li></li>";
+    o << "</ol><div style=\"height:24px\"></div>";
 
     // Step 1: welcome. No import button: Prowseir has no bookmark-import bridge action yet.
     o << "<section class=\"step active\" data-step=\"1\" aria-labelledby=\"h1\"><div class=\"hero\">" << art::img("welcome/hello", pal.is_light, 270, 175) << "</div>"
       << "<h1 id=\"h1\" tabindex=\"-1\" style=\"text-align:center\">Welcome to Prowseir</h1>"
       << "<p class=\"lead\" style=\"text-align:center\">A fast browser that keeps you in control. Four quick steps, and you can skip any of them. Everything can be changed later in Settings.</p>"
       << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-primary\" data-next>Get started</button></div></div></section>";
+      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-primary\" data-next>Get started</button></div></div></section>";
+
+    // Optional step: only when another browser's data was found. The import itself runs on the import page (it needs the privileged bridge).
+    if (!found.empty()) {
+        std::string names;
+        for (size_t i = 0; i < found.size(); ++i) names += (i ? (i + 1 == found.size() ? " and " : ", ") : "") + html_escape(found[i]);
+        o << "<section class=\"step\" data-step=\"import\" aria-labelledby=\"hi\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
+          << "<div><h1 id=\"hi\" tabindex=\"-1\">Bring your bookmarks</h1>"
+          << "<p class=\"lead\">Prowseir found " << names << " on this computer. Nothing is copied unless you choose it.</p></div></div>"
+          << "<ul class=\"facts\">";
+        for (const auto& b : found)
+            o << "<li><div><b>" << html_escape(b) << "</b><a class=\"btn btn-sm\" href=\"horeyeus://import/\" target=\"_blank\" rel=\"noopener\" data-import-from=\"" << html_escape(b)
+              << "\">Bring your bookmarks and history from " << html_escape(b) << "</a></div></li>";
+        o << "</ul><p class=\"hint\">The import page lets you pick what to bring. You can also do it later in Settings.</p>"
+          << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
+          << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>"
+          << "<button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+    }
 
     // Step 2: look. Light/Dark/System plus the installed reskins (first run: just Original).
     o << "<section class=\"step\" data-step=\"2\" aria-labelledby=\"h2\"><div class=\"step-head\">" << art::img("welcome/customise", pal.is_light, 148, 96)
@@ -451,7 +476,7 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
     }
     o << "</fieldset><p class=\"hint\">More reskins can be installed later in Settings, under Appearance.</p>"
       << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
 
     // Step 3: search engine.
     o << "<section class=\"step\" data-step=\"3\" aria-labelledby=\"h3\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
@@ -463,7 +488,7 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
           << e.label << "</b><small>" << e.note << "</small></span></label>";
     }
     o << "</fieldset><div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
 
     // Step 4: privacy and shortcuts. Truthful about defaults; the only thing it can change is the opt-in session restore.
     o << "<section class=\"step\" data-step=\"4\" aria-labelledby=\"h4\"><div class=\"step-head\">" << art::img("welcome/protect", pal.is_light, 148, 96)
@@ -487,7 +512,7 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
       << "<li><div><b><kbd>Ctrl</kbd>+<kbd>D</kbd></b><span>Bookmark</span></div></li></ul>"
       << "<p class=\"hint\"><a href=\"horeyeus://settings/?tab=shortcuts\">See all shortcuts</a></p>"
       << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-primary\" data-finish>Start browsing</button></div></div></section>"
+      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-primary\" data-finish>Start browsing</button></div></div></section>"
       << "</div><div class=\"onb-foot\">Prowseir // by roman a. s. arco</div></main><script>"
       << "const PAL_LIGHT=" << pal_json(light_cfg.palette()) << ",PAL_DARK=" << pal_json(dark_cfg.palette()) << ";"
       << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -496,9 +521,10 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
       << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
       << R"JS(
 const $=s=>document.querySelector(s),$$=s=>Array.from(document.querySelectorAll(s));
-const LAST=4;let cur=1,modeTouched=false,engineTouched=false,useTouched=false;
+const STEPS=$$('.step'),LAST=STEPS.length;let cur=1,modeTouched=false,engineTouched=false,useTouched=false;
+function stepName(){return STEPS[cur-1]?STEPS[cur-1].dataset.step:'';}
 function show(n){cur=Math.max(1,Math.min(LAST,n));
- $$('.step').forEach(s=>s.classList.toggle('active',+s.dataset.step===cur));
+ STEPS.forEach((s,i)=>s.classList.toggle('active',i+1===cur));
  $$('.dots li').forEach((d,i)=>{d.classList.toggle('on',i+1===cur);d.classList.toggle('past',i+1<cur);});
  const h=$('.step.active h1');if(h)h.focus({preventScroll:true});}
 function modeValue(){const r=$('input[name=mode]:checked');return r?r.value:START_MODE;}
@@ -520,9 +546,10 @@ document.addEventListener('change',e=>{const t=e.target;if(!t||!t.name)return;
 document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('button'):null;if(!b)return;
  if(b.hasAttribute('data-next')||b.hasAttribute('data-skip')){
   if(b.hasAttribute('data-skip')){// a skipped step keeps what it had
-   if(cur===2){modeTouched=false;useTouched=false;const r=$('input[name=mode][value='+START_MODE+']');if(r)r.checked=true;const u=$('input[name=use][value='+START_USE+']');if(u)u.checked=true;preview();}
-   if(cur===3){engineTouched=false;}}
+   if(stepName()==='2'){modeTouched=false;useTouched=false;const r=$('input[name=mode][value='+START_MODE+']');if(r)r.checked=true;const u=$('input[name=use][value='+START_USE+']');if(u)u.checked=true;preview();}
+   if(stepName()==='3'){engineTouched=false;}}
   show(cur+1);}
+ else if(b.hasAttribute('data-skip-setup'))post('reskins_done');// leaves every setting as it is
  else if(b.hasAttribute('data-back'))show(cur-1);
  else if(b.hasAttribute('data-finish'))finish();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&cur>1)show(cur-1);});
@@ -533,8 +560,8 @@ show(1);
 }
 
 // ==================== RESKINS PAGE ====================
-inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run) {
-    if (first_run) return build_onboarding_page_html(cfg);  // the first-run chooser is now the 4-step onboarding
+inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run, const std::vector<std::string>* import_browsers = nullptr) {
+    if (first_run) return build_onboarding_page_html(cfg, import_browsers);  // the first-run chooser is now the 4-step onboarding
     const ThemePalette pal = cfg.palette();
     std::string use = cfg.beta.preset;
     if (!beta::find_preset(use) || !cfg.beta.is_installed(use)) use = "classic";
