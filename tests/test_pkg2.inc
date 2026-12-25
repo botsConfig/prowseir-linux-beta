@@ -855,6 +855,26 @@ static int run_pkg2_round2_tests() {
               "B97: a changed switch or select shows Saved for 1.5 s in an aria-live region");
     }
 
+    // ---- B99: find duplicate bookmarks ----
+    {
+        const std::vector<horeyeus::BookmarkPageRow> rows = {{"https://a.example/x", "First", "", ""}, {"https://a.example/x/", "Second <b>", "", ""}, {"https://b.example/", "Solo", "", ""}};
+        const std::vector<std::vector<std::string>> dups = {{"https://a.example/x", "https://a.example/x/"}};
+        const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg, nullptr, &dups);
+        CHECK(pkg2_has(html, "id=\"dup-btn\"") && pkg2_has(html, ">Find duplicates</button>") && pkg2_has(html, "<section id=\"dup-panel\" aria-label=\"Duplicate bookmarks\" hidden>"), "B99: a Find duplicates button opens a hidden panel");
+        CHECK(pkg2_has(html, "These 2 bookmarks open the same page") && pkg2_has(html, "data-dup-url=\"https://a.example/x\"") && pkg2_has(html, "data-dup-url=\"https://a.example/x/\"") &&
+                  pkg2_has(html, "Second &lt;b&gt;") && !pkg2_has(html, "data-dup-url=\"https://b.example/\""),
+              "B99: the group lists its addresses with their titles (escaped), and not the unique one");
+        size_t removes = 0, pos = 0;
+        const size_t panel = html.find("id=\"dup-panel\""), panel_end = html.find("</section>", panel);
+        while ((pos = html.find("aria-label=\"Remove duplicate:", pos)) != std::string::npos && pos < panel_end) { ++removes; ++pos; }
+        CHECK(removes == 2 && pkg2_has(html, "function toggleDups()"), "B99: each entry has its own Remove");
+        CHECK(pkg2_has(horeyeus::build_bookmarks_page_html(rows, cfg), "No duplicate bookmarks found."), "B99: no groups, a plain note");
+        horeyeus::BookmarkManager one;
+        one.init((dir / "b99.txt").string());
+        one.add_or_update_page("https://example.org/", "Only");
+        CHECK(pkg2_has(horeyeus::build_bookmarks_page_html(one, cfg), "No duplicate bookmarks found."), "B99: the manager overload finds the duplicates itself");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

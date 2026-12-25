@@ -1338,8 +1338,10 @@ struct BookmarkPageRow {
 // Page messages (names with a dash are built in the script, see the note in build_home_page_html):
 //   bookmark-move:{"url":"...","folder":"Name"}            folder "" = back to the top level
 //   bookmark-edit:{"old_url":"...","title":"...","url":"..."}
+// duplicates: groups of two or more bookmark addresses that point at the same page (find_duplicate_bookmarks); nullptr = none to show.
 inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>& rows, const UserConfig& cfg,
-                                             const std::set<std::string>* icon_hosts = nullptr) {
+                                             const std::set<std::string>* icon_hosts = nullptr,
+                                             const std::vector<std::vector<std::string>>* duplicates = nullptr) {
     const auto pal = cfg.palette();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -1376,6 +1378,7 @@ function bmOpenAll(btn,go){const box=btn.closest('.folder-tools'),g=btn.closest(
  ask.hidden=true;b.hidden=false;
  rows.forEach(r=>{const a=r.querySelector('.link');if(a&&a.href)window.open(a.href,'_blank','noopener');});}
 function bmOpenCancel(btn){const box=btn.closest('.folder-tools');box.querySelector('.open-ask').hidden=true;box.querySelector('[data-open-all]').hidden=false;}
+function toggleDups(){const p=document.getElementById('dup-panel'),b=document.getElementById('dup-btn');if(!p)return;p.hidden=!p.hidden;if(b)b.setAttribute('aria-expanded',p.hidden?'false':'true');if(!p.hidden)p.scrollIntoView({block:'nearest'});}
 function bmRow(el){return el.closest('[data-saved-page]');}
 function bmMoveTo(row,folder){post(BM_MOVE_MSG+':'+JSON.stringify({url:row.dataset.url,folder:folder}));}
 function bmMove(sel){const row=bmRow(sel),v=sel.value;sel.selectedIndex=0;if(!row)return;
@@ -1390,9 +1393,32 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
  if(!url||/\s/.test(url)||/^(javascript|data|vbscript):/i.test(url)){if(er)er.textContent='Enter a web address without spaces.';u.focus();return;}
  post(BM_EDIT_MSG+':'+JSON.stringify({old_url:row.dataset.url,title:title,url:url}));
  row.dataset.url=url;row.dataset.title=title;const a=row.querySelector('.link');a.textContent=title||url;a.href=url;row.querySelector('.url').textContent=url;bmEdit(btn,false);}
-</script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" onclick="post('bm_export')">Export</button></div></header>
+</script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button><button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
-        << rows.size() << " bookmarks</p></section><section id=\"saved-pages\" aria-label=\"Saved pages\">";
+        << rows.size() << " bookmarks</p></section>";
+    // Duplicate groups (hidden until Find duplicates is pressed). Each address has its own Remove, the same message the list uses.
+    {
+        out << "<section id=\"dup-panel\" aria-label=\"Duplicate bookmarks\" hidden>";
+        size_t groups = 0;
+        if (duplicates) {
+            for (const auto& g : *duplicates) {
+                if (g.size() < 2) continue;
+                ++groups;
+                out << "<article class=\"card\" data-dup-group><p class=\"muted\">These " << g.size() << " bookmarks open the same page</p>";
+                for (const auto& u : g) {
+                    std::string title;
+                    for (const auto& r : rows) if (r.url == u) title = r.title;
+                    out << "<div class=\"item\" data-dup-url=\"" << html_escape(u) << "\"><div class=\"copy\"><span class=\"link\">" << html_escape(title.empty() ? u : title)
+                        << "</span><p class=\"url\">" << html_escape(u) << "</p></div><button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove duplicate: " << html_escape(title.empty() ? u : title)
+                        << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(u)) << "'))\">Remove</button></div>";
+                }
+                out << "</article>";
+            }
+        }
+        if (groups == 0) out << "<p class=\"muted\">No duplicate bookmarks found.</p>";
+        out << "</section>";
+    }
+    out << "<section id=\"saved-pages\" aria-label=\"Saved pages\">";
 
     // Folders in name order; bookmarks without a folder come first.
     std::vector<std::string> folders;
@@ -1454,13 +1480,13 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     return out.str();
 }
 
-// The bookmark record has no folder yet (another unit adds it): every saved page is shown at the top level.
-// A caller that knows the folders builds BookmarkPageRow rows itself and uses the overload above.
+// Uses each bookmark's folder and finds the duplicates itself (find_duplicate_bookmarks).
 inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const UserConfig& cfg,
                                              const std::set<std::string>* icon_hosts = nullptr) {
     std::vector<BookmarkPageRow> rows;
-    for (const auto& page : bm.page_bookmarks()) rows.push_back({page.url, page.title, std::string(), page.added_at});
-    return build_bookmarks_page_html(rows, cfg, icon_hosts);
+    for (const auto& page : bm.page_bookmarks()) rows.push_back({page.url, page.title, page.folder, page.added_at});
+    const auto dups = find_duplicate_bookmarks(bm);
+    return build_bookmarks_page_html(rows, cfg, icon_hosts, &dups);
 }
 
 // ==================== SETTINGS PANES FOR THEMES AND RESKINS ====================
