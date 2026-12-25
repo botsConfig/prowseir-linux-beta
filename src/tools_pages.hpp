@@ -415,4 +415,176 @@ inline std::string clear_data_html(const UserConfig* cfg = nullptr) {
                    body.str(), script, "Clear browsing data", cfg);
 }
 
+// ==================== A19: KEYBOARD SHORTCUTS HELP ====================
+// rows_json: array of {action (or label), keys}; keys is an array of key combinations or one string.
+// "Edit shortcuts" opens the Shortcuts section of Settings (horeyeus://settings/?tab=shortcuts).
+inline std::string shortcuts_help_html(const std::string& rows_json, const UserConfig* cfg = nullptr) {
+    namespace d = tools_pages_detail;
+    passkeys::Json root;
+    std::ostringstream rows;
+    size_t n = 0;
+    if (d::parse(rows_json, root) && root.is_array()) {
+        for (const auto& it : root.items) {
+            if (!it.is_object()) continue;
+            std::string action = it.get_string("action", it.get_string("label"));
+            if (action.empty()) continue;
+            std::vector<std::string> keys;
+            if (const passkeys::Json* k = it.find("keys")) {
+                if (k->is_string() && !k->string.empty()) keys.push_back(k->string);
+                else if (k->is_array()) for (const auto& c : k->items) if (c.is_string() && !c.string.empty()) keys.push_back(c.string);
+            }
+            rows << "<tr data-shortcut><td>" << d::esc(action) << "</td><td>";
+            if (keys.empty()) rows << "<span class=\"muted\">No shortcut</span>";
+            for (size_t i = 0; i < keys.size(); ++i) rows << (i ? " " : "") << "<kbd>" << d::esc(keys[i]) << "</kbd>";
+            rows << "</td></tr>";
+            ++n;
+        }
+    }
+    std::ostringstream body;
+    body << "<section class=\"card\"><div class=\"searchrow\"><input id=\"sc-q\" type=\"search\" placeholder=\"Search shortcuts\" "
+            "aria-label=\"Search shortcuts\" oninput=\"filterShortcuts()\">"
+            "<span class=\"badge\" id=\"sc-cnt\" style=\"flex:none;white-space:nowrap\">" << n << (n == 1 ? " shortcut" : " shortcuts") << "</span></div>";
+    if (n == 0) {
+        body << "<div class=\"empty\"><p class=\"empty-title\">No shortcuts to show</p></div>";
+    } else {
+        body << "<div class=\"tablewrap\"><table class=\"sitegrid\"><thead><tr><th>Action</th><th>Keys</th></tr></thead><tbody>"
+             << rows.str() << "</tbody></table></div><div class=\"empty\" id=\"sc-none\" hidden><p class=\"empty-title\">No shortcut matches</p></div>";
+    }
+    body << "</section>";
+    const std::string script =
+        "function filterShortcuts(){const q=(document.getElementById('sc-q').value||'').toLowerCase().trim();let n=0;"
+        "document.querySelectorAll('[data-shortcut]').forEach(function(r){const ok=!q||r.textContent.toLowerCase().indexOf(q)>=0;r.hidden=!ok;if(ok)n++;});"
+        "document.getElementById('sc-cnt').textContent=n+(n===1?' shortcut':' shortcuts');"
+        "const none=document.getElementById('sc-none');if(none)none.hidden=n>0;}";
+    return d::page("Keyboard shortcuts", "Every action and the keys that run it",
+                   "<a class=\"btn btn-primary\" href=\"horeyeus://settings/?tab=shortcuts\">Edit shortcuts</a>", body.str(), script,
+                   "Keyboard shortcuts", cfg);
+}
+
+// ==================== A26: SAVED SESSIONS ====================
+// Sends: session_save:{name}, session_open:{name}, session_delete:{name} (after an in-page confirmation).
+inline std::string sessions_html(const std::vector<std::string>& names, const UserConfig* cfg = nullptr) {
+    namespace d = tools_pages_detail;
+    auto row = [&](const std::string& name) {
+        std::ostringstream r;
+        r << "<div class=\"row\" data-session data-name=\"" << d::esc(name) << "\"><div><strong class=\"s-name\">" << d::esc(name)
+          << "</strong></div><div class=\"actions\">"
+          << "<button type=\"button\" class=\"btn btn-sm\" onclick=\"openSession(this)\">Open</button>"
+          << "<button type=\"button\" class=\"btn btn-sm btn-del s-del\" onclick=\"askDelete(this)\">Delete</button>"
+          << "<span class=\"confirm\"><span>Delete this session?</span>"
+          << "<button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"confirmDelete(this)\">Yes, delete</button>"
+          << "<button type=\"button\" class=\"btn btn-sm\" onclick=\"cancelDelete(this)\">Cancel</button></span>"
+          << "</div></div>";
+        return r.str();
+    };
+    std::ostringstream body;
+    body << "<section class=\"card\"><h2>Save current tabs</h2><div class=\"searchrow\">"
+            "<input id=\"s-name\" type=\"text\" maxlength=\"80\" placeholder=\"Save current tabs as&hellip;\" aria-label=\"Session name\" "
+            "oninput=\"updateSave()\" onkeydown=\"if(event.key==='Enter')saveSession()\">"
+            "<button type=\"button\" class=\"btn btn-primary\" id=\"s-save\" onclick=\"saveSession()\" disabled style=\"flex:none\">Save</button></div></section>"
+         << "<section class=\"card\"><h2>Saved sessions</h2><div id=\"s-list\">";
+    for (const auto& n : names) if (!n.empty()) body << row(n);
+    bool any = false;
+    for (const auto& n : names) if (!n.empty()) any = true;
+    body << "</div><div class=\"empty\" id=\"s-empty\"" << (any ? " hidden" : "")
+         << "><p class=\"empty-title\">No saved sessions yet</p><p class=\"muted\">Save your open tabs to bring them back later.</p></div>"
+         << "</section><template id=\"s-tpl\">" << row("") << "</template>";
+    const std::string script =
+        "function updateSave(){document.getElementById('s-save').disabled=!document.getElementById('s-name').value.trim();}"
+        "function syncEmpty(){document.getElementById('s-empty').hidden=!!document.querySelector('#s-list [data-session]');}"
+        "function saveSession(){const i=document.getElementById('s-name');const name=i.value.trim();if(!name)return;"
+        "post('session_save:'+JSON.stringify({name:name}));"
+        "let have=false;document.querySelectorAll('#s-list [data-session]').forEach(function(r){if(r.dataset.name===name)have=true;});"
+        "if(!have){const n=document.getElementById('s-tpl').content.firstElementChild.cloneNode(true);n.dataset.name=name;"
+        "n.querySelector('.s-name').textContent=name;document.getElementById('s-list').appendChild(n);}"
+        "i.value='';updateSave();syncEmpty();}"
+        "function rowOf(b){return b.closest('[data-session]');}"
+        "function openSession(b){post('session_open:'+JSON.stringify({name:rowOf(b).dataset.name}));}"
+        "function askDelete(b){const r=rowOf(b);b.hidden=true;r.querySelector('.confirm').classList.add('show');}"
+        "function cancelDelete(b){const r=rowOf(b);r.querySelector('.confirm').classList.remove('show');r.querySelector('.s-del').hidden=false;}"
+        "function confirmDelete(b){const r=rowOf(b);post('session_delete:'+JSON.stringify({name:r.dataset.name}));r.remove();syncEmpty();}";
+    return d::page("Saved sessions", "Save your open tabs and bring them back later", "<a class=\"btn\" href=\"horeyeus://home/\">Start page</a>",
+                   body.str(), script, "Sessions", cfg);
+}
+
+// ==================== A37: COOKIE MANAGER ====================
+// rows_json: array of {domain, name, expires (unix seconds, 0 or missing = session), secure, http_only, same_site, path}.
+// Cookie values are never shown. Sends cookie_delete:{domain} (whole site), cookie_delete:{domain,name} (one cookie) and,
+// after an in-page confirmation, clear_cookies (all cookies; the message the privacy page already uses).
+inline std::string cookies_html(const std::string& rows_json, const UserConfig* cfg = nullptr) {
+    namespace d = tools_pages_detail;
+    struct Cookie { std::string name, expires, flags; };
+    std::map<std::string, std::vector<Cookie>> sites;
+    passkeys::Json root;
+    size_t total = 0;
+    if (d::parse(rows_json, root) && root.is_array()) {
+        for (const auto& it : root.items) {
+            if (!it.is_object()) continue;
+            const std::string domain = it.get_string("domain");
+            if (domain.empty()) continue;
+            Cookie c;
+            c.name = it.get_string("name");
+            const passkeys::Json* ex = it.find("expires");
+            if (ex && ex->is_number() && ex->number > 0) c.expires = d::utc_text(static_cast<long long>(ex->number));
+            else if (ex && ex->is_string() && !ex->string.empty()) c.expires = ex->string;
+            if (c.expires.empty()) c.expires = "Session";
+            std::string flags;
+            auto add = [&](const std::string& f) { flags += (flags.empty() ? "" : ", ") + f; };
+            if (it.get_bool("secure")) add("Secure");
+            if (it.get_bool("http_only", it.get_bool("httpOnly"))) add("HttpOnly");
+            const std::string ss = it.get_string("same_site", it.get_string("sameSite"));
+            if (!ss.empty()) add("SameSite=" + ss);
+            c.flags = flags.empty() ? "none" : flags;
+            sites[domain].push_back(std::move(c));
+            ++total;
+        }
+    }
+    auto lower = [](std::string s) { for (char& ch : s) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a'); return s; };
+    std::ostringstream body;
+    body << "<section class=\"card\"><div class=\"searchrow\"><input id=\"ck-q\" type=\"search\" placeholder=\"Search sites and cookies\" "
+            "aria-label=\"Search cookies\" oninput=\"filterCookies()\"><span class=\"badge\" id=\"ck-cnt\" style=\"flex:none;white-space:nowrap\">"
+         << sites.size() << (sites.size() == 1 ? " site" : " sites") << " &middot; " << total << (total == 1 ? " cookie" : " cookies") << "</span></div>";
+    if (sites.empty()) {
+        body << "<div class=\"empty\" id=\"ck-empty\"><p class=\"empty-title\">No cookies stored</p></div>";
+    } else {
+        body << "<div id=\"ck-list\">";
+        for (const auto& s : sites) {
+            std::string q = lower(s.first);
+            for (const auto& c : s.second) q += " " + lower(c.name);
+            body << "<details class=\"ck\" data-site data-domain=\"" << d::esc(s.first) << "\" data-q=\"" << d::esc(q) << "\">"
+                 << "<summary><span><strong style=\"word-break:break-all\">" << d::esc(s.first) << "</strong> <span class=\"muted ck-n\">"
+                 << s.second.size() << (s.second.size() == 1 ? " cookie" : " cookies") << "</span></span>"
+                 << "<button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"event.preventDefault();delSite(this)\">Delete</button></summary>"
+                 << "<div class=\"ck-list\">";
+            for (const auto& c : s.second) {
+                body << "<div class=\"row\" data-cookie data-name=\"" << d::esc(c.name) << "\"><div><strong>" << d::esc(c.name.empty() ? "(no name)" : c.name)
+                     << "</strong><div class=\"muted\">Expires: " << d::esc(c.expires) << " &middot; Flags: " << d::esc(c.flags) << "</div></div>"
+                     << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"delCookie(this)\">Delete</button></div></div>";
+            }
+            body << "</div></details>";
+        }
+        body << "</div><div class=\"empty\" id=\"ck-empty\" hidden><p class=\"empty-title\">No cookies stored</p></div>";
+    }
+    body << "</section>";
+    std::string actions =
+        "<span id=\"all-ask\"><button type=\"button\" class=\"btn btn-del\" onclick=\"askAll(true)\">Delete all</button></span>"
+        "<span class=\"confirm\" id=\"all-confirm\"><span>Delete all cookies?</span>"
+        "<button type=\"button\" class=\"btn btn-del\" onclick=\"confirmAll()\">Yes, delete all</button>"
+        "<button type=\"button\" class=\"btn\" onclick=\"askAll(false)\">Cancel</button></span>";
+    const std::string script =
+        "function counts(){const s=document.querySelectorAll('#ck-list [data-site]');let c=0;"
+        "s.forEach(function(e){const n=e.querySelectorAll('[data-cookie]').length;c+=n;e.querySelector('.ck-n').textContent=n+(n===1?' cookie':' cookies');});"
+        "document.getElementById('ck-cnt').textContent=s.length+(s.length===1?' site':' sites')+' \\u00b7 '+c+(c===1?' cookie':' cookies');"
+        "document.getElementById('ck-empty').hidden=s.length>0;}"
+        "function filterCookies(){const q=(document.getElementById('ck-q').value||'').toLowerCase().trim();"
+        "document.querySelectorAll('#ck-list [data-site]').forEach(function(e){e.hidden=!!q&&e.dataset.q.indexOf(q)<0;});}"
+        "function delSite(b){const s=b.closest('[data-site]');post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain}));s.remove();counts();}"
+        "function delCookie(b){const r=b.closest('[data-cookie]');const s=r.closest('[data-site]');"
+        "post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}));r.remove();"
+        "if(!s.querySelector('[data-cookie]'))s.remove();counts();}"
+        "function askAll(on){document.getElementById('all-confirm').classList.toggle('show',on);document.getElementById('all-ask').hidden=on;}"
+        "function confirmAll(){post('clear_cookies');document.querySelectorAll('#ck-list [data-site]').forEach(function(e){e.remove();});askAll(false);counts();}";
+    return d::page("Cookies", "Sites that stored cookies in this browser", actions, body.str(), script, "Cookies", cfg);
+}
+
 } // namespace horeyeus
