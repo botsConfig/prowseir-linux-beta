@@ -1219,7 +1219,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
     out << "</div></details>"
         << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
         << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"" << html_escape(home_search_placeholder(engine_label, cur_engine == "custom" && engine_label == "Custom")) << "\">"
-        << "<button class=\"go\" type=\"submit\" aria-label=\"Search\">&rarr;</button>" << home_suggest_markup(cfg.suggestion_animation_enabled) << "</form>"
+        << "<button class=\"go\" type=\"submit\" aria-label=\"Search\" title=\"Search\">&rarr;</button>" << home_suggest_markup(cfg.suggestion_animation_enabled) << "</form>"
         << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
 
     // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
@@ -2365,7 +2365,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
             if (list.empty()) ctl += "<span class=\"muted\">No shortcut</span>";
             for (const auto& c : list) {
                 ctl += "<span class=\"pill kb-chip\" translate=\"no\"><kbd>" + html_escape(keybinds::display(c)) + "</kbd>"
-                       "<button type=\"button\" class=\"btn btn-ghost\" title=\"Remove\" onclick=\"post('kb_del:" + std::string(a.id) + "|" + html_escape(c) + "')\">&times;</button></span>";
+                       "<button type=\"button\" class=\"btn btn-ghost\" title=\"Remove shortcut\" aria-label=\"Remove shortcut " + html_escape(c) + "\" onclick=\"post('kb_del:" + std::string(a.id) + "|" + html_escape(c) + "')\">&times;</button></span>";
             }
             ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_record:" + std::string(a.id) + "')\">+ Add</button>";
             if (km.overrides.count(a.id)) ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_reset:" + std::string(a.id) + "')\">Reset</button>";

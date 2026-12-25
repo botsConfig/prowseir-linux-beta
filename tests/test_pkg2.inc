@@ -494,6 +494,54 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "may stop working") && pkg2_has(html, "sign in again") && pkg2_has(html, "look broken"), "B48: each description says what may break");
     }
 
+    // ---- B49: accessible names on icon-only controls ----
+    {
+        // Every <button> and <a> in the three pages has visible text, or (icon-only) both an aria-label and a title. Text means anything outside tags.
+        auto unnamed = [](const std::string& html) {
+            std::vector<std::string> bad;
+            for (const char* tag : {"<button", "<a ", "<span class=\"tile-x\""}) {
+                size_t pos = 0;
+                const std::string close = std::string(tag) == "<button" ? "</button>" : std::string(tag) == "<a " ? "</a>" : "</span>";
+                while ((pos = html.find(tag, pos)) != std::string::npos) {
+                    const size_t gt = html.find('>', pos);
+                    const size_t end = html.find(close, gt);
+                    if (gt == std::string::npos || end == std::string::npos) break;
+                    const std::string open = html.substr(pos, gt - pos);
+                    std::string inner = html.substr(gt + 1, end - gt - 1), text;
+                    bool in_tag = false;
+                    bool in_entity = false;
+                    for (char c : inner) {
+                        if (c == '<') in_tag = true;
+                        else if (c == '>') in_tag = false;
+                        else if (in_tag) continue;
+                        else if (c == '&') in_entity = true;
+                        else if (in_entity) { if (c == ';') in_entity = false; }
+                        else if (std::isalnum(static_cast<unsigned char>(c)) || (static_cast<unsigned char>(c) >= 0x80 && !std::isspace(static_cast<unsigned char>(c)))) text.push_back(c);
+                    }
+                    // glyph-only text such as an arrow or a multiplication sign (entity or one non-ASCII symbol) is not a name
+                    if (text.size() <= 3 && !text.empty() && static_cast<unsigned char>(text[0]) >= 0x80) text.clear();
+                    const bool has_label = open.find("aria-label=") != std::string::npos || open.find("aria-labelledby=") != std::string::npos;
+                    // icon-only controls (no visible text) need an aria-label AND a title
+                    const bool named = !text.empty() || (has_label && open.find(" title=") != std::string::npos);
+                    // an <a> that only wraps an <img alt> or svg with <title> is judged on the text below
+                    if (!named && open.find(" hidden") == std::string::npos && inner.find("alt=\"") == std::string::npos && inner.find("<title>") == std::string::npos) bad.push_back(open.substr(0, 90));
+                    pos = end;
+                }
+            }
+            return bad;
+        };
+        horeyeus::BookmarkManager b49;
+        b49.init((dir / "b49.txt").string());
+        b49.add_or_update_page("https://example.org/", "Example");
+        for (const auto& [name, html] : std::vector<std::pair<std::string, std::string>>{
+                 {"home", horeyeus::build_home_page_html(b49, cfg, &pm)},
+                 {"bookmarks", horeyeus::build_bookmarks_page_html(b49, cfg)},
+                 {"settings", horeyeus::build_settings_page_html(cfg, em, "general", &pm)}}) {
+            const auto bad = unnamed(html);
+            CHECK(bad.empty(), "B49: " + name + " has a control without a name: " + (bad.empty() ? std::string() : [&]{ std::string j; for (const auto& b : bad) j += " | " + b; return j; }()));
+        }
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
