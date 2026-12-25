@@ -23,6 +23,12 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace horeyeus::port {
 
@@ -371,10 +377,31 @@ inline std::string export_bookmarks_file(const BookmarkManager& bm) {
     const std::filesystem::path dir = std::filesystem::path(bm.storage_dir()) / "exports";
     std::filesystem::create_directories(dir, ec);
     const std::filesystem::path out_path = dir / ("bookmarks-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ".txt");
+#if !defined(_WIN32)
+    // [fix5] 1: owner only from the first byte. The folder is 0700 and the file is created 0600 (O_EXCL, no symlink follow),
+    // then written through its descriptor, so no other user can ever read the export, not even briefly.
+    ::chmod(dir.c_str(), 0700);
+    std::filesystem::path private_path = out_path;
+    int fd = ::open(private_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    for (int n = 1; fd < 0 && errno == EEXIST && n < 100; ++n) {  // two exports in the same second
+        private_path = dir / (out_path.stem().string() + "-" + std::to_string(n) + ".txt");
+        fd = ::open(private_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    }
+    if (fd < 0) return std::string();
+    const std::string text = bm.export_all_text();
+    bool ok = ::fchmod(fd, 0600) == 0;
+    for (size_t off = 0; ok && off < text.size();) {
+        const ssize_t w = ::write(fd, text.data() + off, text.size() - off);
+        if (w <= 0) ok = false; else off += static_cast<size_t>(w);
+    }
+    ok = (::close(fd) == 0) && ok;
+    return ok ? private_path.string() : std::string();
+#else
     std::ofstream out(out_path);
     out << bm.export_all_text();
     out.close();
     return out ? out_path.string() : std::string();
+#endif
 }
 
 // Free file name in `dir` for a server-suggested name: name.zip, name-1.zip, name-2.zip ...

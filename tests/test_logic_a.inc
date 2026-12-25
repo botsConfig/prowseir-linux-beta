@@ -10,6 +10,9 @@
 #include "../src/ui_tabs.hpp"
 #include "../src/tab_groups.hpp"
 #include "../src/keybinds.hpp"
+#include "../src/port_common.hpp"
+#include "../src/bookmarks.hpp"
+#include <sys/stat.h>
 
 #include <set>
 
@@ -717,6 +720,45 @@ static int logic_a_ui_tabs_tests() {
     return 0;
 }
 
+// [fix5] bookmark export is owner-only, the Quit action exists with Ctrl+Q and clashes with nothing.
+static int logic_a_fix5_tests() {
+    using namespace horeyeus;
+    {
+        const fs::path root = test_tmp_path("fix5-bm-export");
+        fs::create_directories(root);
+        BookmarkManager bm;
+        bm.init(root.string());
+        bm.add_or_update_page("https://example.com/", "Example");
+        // A wide-open exports folder from an older build gets tightened.
+        fs::create_directories(root / "exports");
+        ::chmod((root / "exports").c_str(), 0755);
+        const std::string path = port::export_bookmarks_file(bm);
+        CHECK(!path.empty() && fs::exists(path), "fix5: bookmark export wrote a file");
+        struct stat fst{}, dst{};
+        CHECK(::stat(path.c_str(), &fst) == 0, "fix5: export file can be stat'ed");
+        CHECK((fst.st_mode & 0777) == 0600, "fix5: exported file mode is 0600");
+        CHECK(::stat((root / "exports").c_str(), &dst) == 0 && (dst.st_mode & 0777) == 0700, "fix5: exports folder mode is 0700");
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("https://example.com/") != std::string::npos, "fix5: export file holds the bookmarks");
+        // A second export in the same second does not overwrite or fail.
+        const std::string path2 = port::export_bookmarks_file(bm);
+        CHECK(!path2.empty() && ::stat(path2.c_str(), &fst) == 0 && (fst.st_mode & 0777) == 0600, "fix5: second export is 0600 too");
+    }
+    {
+        const keybinds::Action* a = keybinds::find_action("quit_app");
+        CHECK(a != nullptr && a->defaults.size() == 1 && a->defaults[0] == "ctrl+q" && std::string(a->label) == "Quit Prowseir",
+              "fix5: quit_app is 'Quit Prowseir' on Ctrl+Q");
+        int uses = 0;
+        for (const auto& act : keybinds::actions())
+            for (const auto& c : act.defaults) if (keybinds::canonical(c) == "ctrl+q") ++uses;
+        CHECK(uses == 1, "fix5: Ctrl+Q is bound to one action only");
+        keybinds::Keymap km;
+        CHECK(km.match(true, false, false, false, "q") == "quit_app", "fix5: pressing Ctrl+Q triggers quit_app");
+    }
+    return 0;
+}
+
 static int run_logic_a_tests() {
     if (logic_a_find_tests() != 0) return 1;
     if (logic_a_closed_tests() != 0) return 1;
@@ -724,5 +766,6 @@ static int run_logic_a_tests() {
     if (logic_a_vault_tests() != 0) return 1;
     if (logic_a_totp_storage_tests() != 0) return 1;
     if (logic_a_ui_tabs_tests() != 0) return 1;  // [tabs]
+    if (logic_a_fix5_tests() != 0) return 1;  // [fix5]
     return 0;
 }
