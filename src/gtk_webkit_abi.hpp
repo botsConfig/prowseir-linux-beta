@@ -125,6 +125,7 @@ enum GdkModifierType : guint {
 constexpr gint GDK_ENTER_NOTIFY_MASK = 1 << 12;
 constexpr gint GDK_LEAVE_NOTIFY_MASK = 1 << 13;
 constexpr gint GDK_BUTTON_PRESS_MASK = 1 << 8;
+constexpr gint GDK_BUTTON_PRESS = 4;  // [tabs] B33: middle click on empty tab strip space
 constexpr gint GDK_2BUTTON_PRESS = 5;
 // GdkWindowEdge (gtk_window_begin_resize_drag)
 constexpr gint GDK_WINDOW_EDGE_NORTH_WEST = 0;
@@ -388,6 +389,10 @@ void gtk_widget_set_size_request(GtkWidget* widget, gint width, gint height);
 void gtk_widget_get_size_request(GtkWidget* widget, gint* width, gint* height);
 void gtk_widget_get_preferred_width(GtkWidget* widget, gint* minimum_width, gint* natural_width);
 void gtk_widget_set_tooltip_text(GtkWidget* widget, const gchar* text);
+// [tabs] B51: tab tooltips are built when asked (query-tooltip), always as plain text
+void gtk_widget_set_has_tooltip(GtkWidget* widget, gboolean has_tooltip);
+struct GtkTooltip;
+void gtk_tooltip_set_text(GtkTooltip* tooltip, const gchar* text);
 void gtk_widget_set_hexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_halign(GtkWidget* widget, GtkAlign align);
@@ -991,7 +996,9 @@ struct GtkTargetEntry {
     guint flags;  // GtkTargetFlags: 0 = usable by this app and by other apps
     guint info;
 };
+constexpr guint GDK_ACTION_COPY = 1u << 1;  // [tabs] A96: links and text dropped on the tab strip
 constexpr guint GDK_ACTION_MOVE = 1u << 2;
+constexpr guint GDK_ACTION_LINK = 1u << 3;
 constexpr guint GTK_DEST_DEFAULT_MOTION = 1u << 0;
 // GtkDragResult values delivered to "drag-failed".
 constexpr gint GTK_DRAG_RESULT_SUCCESS = 0;

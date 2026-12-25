@@ -42,6 +42,7 @@
 #include "favicon_fetch.hpp"
 #include "port_common.hpp"
 #include "tab_drag.hpp"
+#include "ui_tabs.hpp"
 #include "community_api.hpp"
 #include "community_pages.hpp"
 #include <tuple>
@@ -4057,6 +4058,11 @@ void BrowserApp::build_window() {
     horeyeus_signal_connect(window_, "key-release-event", reinterpret_cast<GCallback>(on_window_key_release), this);
     gtk_widget_add_events(window_, GDK_BUTTON_PRESS_MASK);
     horeyeus_signal_connect(window_, "button-press-event", reinterpret_cast<GCallback>(on_window_bar_press), this);
+    // [tabs] B33 B52 A45: middle click and double click on empty tab strip space open a tab, right click lists recently closed tabs.
+    g_signal_connect_data(window_, "button-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+        if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+        return static_cast<BrowserApp*>(d)->tab_strip_press(ev) ? 1 : 0;
+    }), this, nullptr, 0);
 
     root_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(window_), root_box_);
@@ -4101,6 +4107,14 @@ void BrowserApp::build_window() {
     }
     gtk_widget_set_tooltip_text(new_tab_btn_, "New Tab (Ctrl+T)");
     horeyeus_signal_connect(new_tab_btn_, "clicked", reinterpret_cast<GCallback>(on_new_tab_clicked), this);
+    // [tabs] A45: right click on the + button lists the recently closed tabs.
+    g_signal_connect_data(new_tab_btn_, "button-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+        guint button = 0;
+        gdk_event_get_button(ev, &button);
+        if (button != 3 || !app_alive_flag() || !app_alive_flag()->load()) return 0;
+        static_cast<BrowserApp*>(d)->show_recent_closed_menu(ev);
+        return 1;
+    }), this, nullptr, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), new_tab_btn_, 0, 0, 2);
 
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll_), tab_row_);
@@ -4994,6 +5008,17 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         tc->app->show_tab_menu(tc->tab, ev);
         return 1;
     }), new TabClick{this, raw}, +[](gpointer d, void*) { delete static_cast<TabClick*>(d); }, 0);
+    // [tabs] B51: hovering a tab shows its full title and address as plain text (never markup).
+    g_signal_connect_data(raw->tab_btn, "query-tooltip", reinterpret_cast<GCallback>(+[](GtkWidget*, gint, gint, gboolean, GtkTooltip* tip, gpointer d) -> gboolean {
+        auto* tc = static_cast<TabClick*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load() || !tc->app->tab_alive(tc->tab)) return 0;
+        const BrowserTab* t = tc->tab;
+        const std::string text = uitabs::tab_tooltip(!t->custom_title.empty() ? t->custom_title : t->title, t->uri);
+        if (text.empty()) return 0;
+        gtk_tooltip_set_text(tip, text.c_str());
+        return 1;
+    }), new TabClick{this, raw}, +[](gpointer d, void*) { delete static_cast<TabClick*>(d); }, 0);
+    gtk_widget_set_has_tooltip(raw->tab_btn, 1);
     // Drag to reorder / pull out: motion and release come to the button through its implicit pointer grab.
     gtk_widget_add_events(raw->tab_btn, GDK_BUTTON1_MOTION_MASK);
     g_signal_connect_data(raw->tab_btn, "motion-notify-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
@@ -5141,8 +5166,9 @@ void BrowserApp::update_tab_label(BrowserTab* tab) {
     std::string base = !tab->custom_title.empty() ? tab->custom_title : (tab->title.empty() ? "New Tab" : tab->title);
     if (config_.beta.get(beta::kTabStyle) == "bracket") base = ascii_upper(base);
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(tab->tab_label), (prefix + base).c_str());
-    // A pinned tab shows only its icon in a horizontal strip, so the title moves to the tooltip.
-    if (tab->tab_btn) gtk_widget_set_tooltip_text(tab->tab_btn, tab->pinned ? (prefix + base).c_str() : nullptr);
+    // [tabs] B51: the tooltip (full title and address, plain text) is built by the tab button's query-tooltip handler,
+    // so it is always current; a pinned tab shows only its icon in a horizontal strip, so the title lives there.
+    if (tab->tab_btn) gtk_widget_set_has_tooltip(tab->tab_btn, 1);
 }
 
 // Speaker button: shown while the tab plays audio, and on a muted tab so it can be unmuted there.
@@ -5699,8 +5725,11 @@ void BrowserApp::refuse_tab_drops(GtkWidget* web_view) {
 void BrowserApp::setup_tab_drop_target() {
     if (!tab_bar_ || !tab_strip_) return;
     GtkTargetEntry te{const_cast<gchar*>(tabdrag::kTabMime), 0, 0};
+    // [tabs] A96: besides its own tabs the strip takes a dropped link (text/uri-list) or text.
+    GtkTargetEntry tes[4] = {te, {const_cast<gchar*>("text/uri-list"), 0, 1}, {const_cast<gchar*>("text/plain;charset=utf-8"), 0, 2},
+                             {const_cast<gchar*>("UTF8_STRING"), 0, 3}};
     for (GtkWidget* w : {tab_bar_, tab_strip_}) {
-        gtk_drag_dest_set(w, GTK_DEST_DEFAULT_MOTION, &te, 1, GDK_ACTION_MOVE);
+        gtk_drag_dest_set(w, GTK_DEST_DEFAULT_MOTION, tes, 4, GDK_ACTION_MOVE | GDK_ACTION_COPY | GDK_ACTION_LINK);
         g_signal_connect_data(w, "drag-motion", reinterpret_cast<GCallback>(+[](GtkWidget* via, GdkDragContext*, gint x, gint y, guint, gpointer d) -> gboolean {
             static_cast<BrowserApp*>(d)->tab_dnd_dest_motion(via, x, y);
             return 0;  // GTK_DEST_DEFAULT_MOTION already answered the drag
@@ -5731,11 +5760,39 @@ void BrowserApp::tab_dnd_dest_motion(GtkWidget* via, gint x, gint y) {
 }
 
 gboolean BrowserApp::tab_dnd_dest_drop(GtkWidget* via, GdkDragContext* ctx, guint time) {
+    {
+        // [tabs] A96: a tab of ours is asked for first; otherwise the best link or text type the source offers.
+        const GdkAtom tab_t = gdk_atom_intern(tabdrag::kTabMime, 0), uri_t = gdk_atom_intern("text/uri-list", 0),
+                      txt_t = gdk_atom_intern("text/plain;charset=utf-8", 0), utf_t = gdk_atom_intern("UTF8_STRING", 0);
+        bool has_tab = false, has_uri = false, has_txt = false, has_utf = false;
+        for (GList* l = gdk_drag_context_list_targets(ctx); l; l = l->next) {
+            const GdkAtom a = static_cast<GdkAtom>(l->data);
+            if (a == tab_t) has_tab = true;
+            else if (a == uri_t) has_uri = true;
+            else if (a == txt_t) has_txt = true;
+            else if (a == utf_t) has_utf = true;
+        }
+        if (!has_tab && (has_uri || has_txt || has_utf)) {
+            gtk_drag_get_data(via, ctx, has_uri ? uri_t : has_txt ? txt_t : utf_t, time);
+            return 1;
+        }
+    }
     gtk_drag_get_data(via, ctx, gdk_atom_intern(tabdrag::kTabMime, 0), time);  // answered in drag-data-received
     return 1;
 }
 
 void BrowserApp::tab_dnd_dest_received(GtkWidget* via, GdkDragContext* ctx, gint x, gint y, GtkSelectionData* data, guint time) {
+    if (data && gtk_selection_data_get_target(data) != gdk_atom_intern(tabdrag::kTabMime, 0)) {
+        // [tabs] A96: a link or text from another program or page. Not a tab: nothing here moves or closes.
+        const gint n = gtk_selection_data_get_length(data);
+        const unsigned char* bytes = n > 0 ? gtk_selection_data_get_data(data) : nullptr;
+        std::string text;
+        if (bytes) text.assign(reinterpret_cast<const char*>(bytes), std::min<size_t>(static_cast<size_t>(n), uitabs::kDropInputMaxBytes));
+        const bool ok = !text.empty() && uitabs::classify_drop(text).kind != uitabs::DropAction::Kind::None;
+        if (ok) tab_drop_external(via, x, y, text);
+        gtk_drag_finish(ctx, ok, 0, time);
+        return;
+    }
     const gint len = data ? gtk_selection_data_get_length(data) : -1;
     const unsigned char* raw = len > 0 ? gtk_selection_data_get_data(data) : nullptr;
     const auto payload = tabdrag::decode_payload(reinterpret_cast<const char*>(raw), len > 0 ? static_cast<size_t>(len) : 0);
@@ -5778,6 +5835,124 @@ void BrowserApp::tab_dnd_dest_received(GtkWidget* via, GdkDragContext* ctx, gint
     BrowserTab* nt = open_tab(payload->url, true);
     if (nt) tab_move_to_index(nt, std::min(slot, tabs_.size() - 1), false);
     gtk_drag_finish(ctx, 1, 1, time);  // success + delete: the other window closes its copy
+}
+
+// [tabs] A96: a link or text dropped on the strip. Onto a tab it loads there; onto empty space it opens a new tab.
+// Only http, https and file addresses open; anything else is searched as text with the current engine.
+void BrowserApp::tab_drop_external(GtkWidget* via, gint x, gint y, const std::string& data) {
+    const uitabs::DropAction act = uitabs::classify_drop(data);
+    if (act.kind == uitabs::DropAction::Kind::None) return;
+    const std::string target = act.kind == uitabs::DropAction::Kind::OpenUrl ? act.value : config_.search_url_for(url_encode(act.value));
+    BrowserTab* hit = nullptr;
+    if (tab_strip_) {
+        gint sx = x, sy = y;
+        if (via != tab_strip_) gtk_widget_translate_coordinates(via, tab_strip_, x, y, &sx, &sy);
+        const bool vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
+        const int along = vertical ? sy : sx;
+        std::vector<int> starts, sizes;
+        if (tab_layout(starts, sizes)) {
+            for (size_t i = 0; i < tabs_.size() && i < starts.size(); ++i)
+                if (along >= starts[i] && along < starts[i] + sizes[i]) { hit = tabs_[i].get(); break; }
+        }
+    }
+    if (hit && hit->web_view && !hit->udp) {  // a Driftline app tab keeps its page: the link opens beside it
+        select_tab(hit);
+        load_uri_in_tab(hit, target);
+    } else {
+        open_tab(target, true);
+    }
+}
+
+// [tabs] B33 B52 A45: a press on the empty part of the tab strip (not on a tab, not on the + button). Middle click and
+// double click open a new tab; right click shows the "Recently closed" menu. True = the press is used up.
+bool BrowserApp::tab_strip_press(GdkEvent* ev) {
+    if (!ev || !window_ || !tab_scroll_ || !gtk_widget_is_visible(tab_scroll_) || tabs_.empty()) return false;
+    guint button = 0;
+    gdk_event_get_button(ev, &button);
+    const gint type = gdk_event_get_event_type(ev);
+    const bool dbl = type == GDK_2BUTTON_PRESS && button == 1;
+    const bool single = type == GDK_BUTTON_PRESS && (button == 2 || button == 3);
+    if (!dbl && !single) return false;
+    double rx = 0, ry = 0;
+    gdk_event_get_root_coords(ev, &rx, &ry);
+    gint ox = 0, oy = 0;
+    gdk_window_get_origin(gtk_widget_get_window(window_), &ox, &oy);
+    gint x = 0, y = 0;
+    if (!gtk_widget_translate_coordinates(window_, tab_scroll_, static_cast<gint>(rx - ox), static_cast<gint>(ry - oy), &x, &y)) return false;
+    GtkAllocation sa{};
+    gtk_widget_get_allocation(tab_scroll_, &sa);
+    if (x < 0 || y < 0 || x >= sa.width || y >= sa.height) return false;
+    auto inside = [&](GtkWidget* w) {
+        if (!w || !gtk_widget_is_visible(w)) return false;
+        gint bx = 0, by = 0;
+        if (!gtk_widget_translate_coordinates(w, tab_scroll_, 0, 0, &bx, &by)) return false;
+        return x >= bx && y >= by && x < bx + gtk_widget_get_allocated_width(w) && y < by + gtk_widget_get_allocated_height(w);
+    };
+    for (const auto& t : tabs_) if (inside(t->tab_box)) return false;
+    if (inside(new_tab_btn_)) return false;
+    if (button == 3) show_recent_closed_menu(ev);
+    else open_tab(config_.new_tab_url(), true);
+    return true;
+}
+
+// [tabs] A45: "Recently closed" submenu (last 10 entries of the closed-tabs store) on the strip and the + button.
+// The titles come from web pages: they go into plain menu labels (no markup, no mnemonics), cut to 50 characters.
+void BrowserApp::show_recent_closed_menu(GdkEvent* event) {
+    if (!tab_scroll_) return;
+    if (auto* old = static_cast<GtkWidget*>(g_object_get_data(tab_scroll_, "recent-closed-menu"))) {
+        gtk_widget_destroy(old);
+        g_object_set_data(tab_scroll_, "recent-closed-menu", nullptr);
+    }
+    GtkWidget* menu = gtk_menu_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(menu), "tab-menu");
+    GtkWidget* head = gtk_menu_item_new_with_label("Recently closed");
+    GtkWidget* sub = gtk_menu_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(sub), "tab-menu");
+    gtk_menu_item_set_submenu(reinterpret_cast<GtkMenuItem*>(head), sub);
+    gtk_menu_shell_append(reinterpret_cast<GtkMenuShell*>(menu), head);
+    const auto& items = g_closed_tabs.items();
+    const size_t n = std::min(items.size(), uitabs::kRecentMenuEntries);
+    struct Recent { BrowserApp* app; std::string url; int64_t closed_at; int index; };
+    for (size_t i = 0; i < n; ++i) {
+        const ClosedTab& c = items[i];
+        GtkWidget* mi = gtk_menu_item_new_with_label(uitabs::recent_label(c.title, c.url).c_str());
+        gtk_widget_set_tooltip_text(mi, uitabs::tab_tooltip(c.title, c.url).c_str());
+        g_signal_connect_data(mi, "activate", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
+            auto* r = static_cast<Recent*>(d);
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            r->app->restore_closed_entry(r->url, r->closed_at, r->index);
+        }), new Recent{this, c.url, c.closed_at, c.index}, +[](gpointer d, void*) { delete static_cast<Recent*>(d); }, 0);
+        gtk_menu_shell_append(reinterpret_cast<GtkMenuShell*>(sub), mi);
+    }
+    if (n == 0) {
+        GtkWidget* none = gtk_menu_item_new_with_label("No recently closed tabs");
+        gtk_widget_set_sensitive(none, 0);
+        gtk_menu_shell_append(reinterpret_cast<GtkMenuShell*>(sub), none);
+    }
+    gtk_widget_show_all(menu);
+    gtk_menu_attach_to_widget(reinterpret_cast<GtkMenu*>(menu), tab_scroll_, nullptr);
+    g_object_set_data(tab_scroll_, "recent-closed-menu", menu);
+    gtk_menu_popup_at_pointer(reinterpret_cast<GtkMenu*>(menu), event);
+}
+
+// [tabs] A45: reopens one entry of the closed-tabs store (found again by what identifies it, since the list may have
+// changed while the menu was open) at its old place, pinned as before, like Ctrl+Shift+T.
+void BrowserApp::restore_closed_entry(const std::string& url, int64_t closed_at, int index) {
+    const auto& items = g_closed_tabs.items();
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].url != url || items[i].closed_at != closed_at || items[i].index != index) continue;
+        const ClosedTab ct = items[i];
+        g_closed_tabs.remove_at(i);
+        closed_tabs_save();
+        BrowserTab* t = open_tab(ct.url, true);
+        if (t) {
+            if (ct.pinned) set_tab_pinned(t, true, false);
+            else if (ct.index >= 0 && static_cast<size_t>(ct.index) < tabs_.size()) tab_move_to_index(t, static_cast<size_t>(ct.index), false);
+        }
+        show_status_toast("REOPENED TAB: " + ct.url);
+        return;
+    }
+    show_status_toast("That tab is no longer in the list.");
 }
 
 // ==================== TAB ORDER, SELECTION AND STYLES ====================
@@ -7022,6 +7197,11 @@ void BrowserApp::open_bookmark(const std::string& url, bool new_tab) {
     else navigate_active(target);
 }
 
+// [tabs] B72: middle click or Ctrl+click on a bookmark opens it in a tab behind the current one.
+void BrowserApp::open_bookmark_background(const std::string& url) {
+    open_tab(normalize_user_input(url, config_), false);
+}
+
 namespace {
 
 // Pointer handling shared by the bar's buttons and the overflow list: middle click or Ctrl+click opens a new tab,
@@ -7036,7 +7216,7 @@ gboolean bm_press(GtkWidget* w, GdkEvent* ev, gpointer d) {
     gdk_event_get_state(ev, &state);
     if (button == 2 || (button == 1 && (state & GDK_CONTROL_MASK))) {
         if (!c->in_bar && c->app->bm_pop_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(c->app->bm_pop_));
-        c->app->open_bookmark(c->url, true);
+        c->app->open_bookmark_background(c->url);  // [tabs] B72
         return 1;
     }
     if (button == 3 && c->in_bar) { c->app->show_bookmark_menu(w, c->url); return 1; }
@@ -7484,6 +7664,11 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         app->tap_pending_.clear();
         return app->palette_key(keyval, state) ? 1 : 0;
     }
+    // [tabs] A54: the tab search owns the keyboard while it is open, the same way.
+    if (app->tab_search_open()) {
+        app->tap_pending_.clear();
+        return app->tab_search_key(keyval, state) ? 1 : 0;
+    }
 
     if (app->switcher_win_) {
         if (keyval == GDK_KEY_Escape) { app->close_tab_switcher(false); return 1; }
@@ -7544,6 +7729,7 @@ gboolean BrowserApp::on_window_key_release(GtkWidget*, GdkEvent* event, gpointer
     const gchar* raw_name = gdk_keyval_name(keyval);
     const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
     if (app->palette_open()) { app->tap_pending_.clear(); return 0; }
+    if (app->tab_search_open()) { app->tap_pending_.clear(); return 0; }  // [tabs] A54
     if (app->tap_pending_.empty() || key_name != app->tap_pending_) { app->tap_pending_.clear(); return 0; }
     const guint held_ms = gdk_event_get_time(event) - app->tap_time_;
     app->tap_pending_.clear();
@@ -7558,6 +7744,7 @@ gboolean BrowserApp::on_window_key_release(GtkWidget*, GdkEvent* event, gpointer
 void BrowserApp::run_action(const std::string& id) {
     WebKitWebView* wv = (current_tab_ && current_tab_->web_view) ? current_tab_->web_view : nullptr;
     if (id == "tab_switcher") { if (switcher_win_) close_tab_switcher(true); else open_tab_switcher(); }
+    else if (id == "tab_search") toggle_tab_search();  // [tabs] A54
     else if (id == "new_tab") open_tab(config_.new_tab_url(), true);
     else if (id == "new_window") {
         // Another window with one home tab, started the way a torn-off tab is (a new process).
@@ -8958,6 +9145,196 @@ bool BrowserApp::palette_key(guint keyval, guint state) {
     const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
     if (!keybinds::is_modifier_key(key_name) && keymap_.match(ctrl, alt, shift, super, key_name) == "palette") {
         close_palette();
+        return true;
+    }
+    return false;
+}
+
+// ==================== TAB SEARCH (Ctrl+Shift+E) ====================
+// [tabs] A54: a popover with one entry and the open tabs of this window, ranked by fuzzy_score (ui_tabs.hpp). Windows
+// are separate processes, so only this window's tabs are listed. Private and Tor tabs are listed too: nothing here
+// is stored or sent anywhere. Same widgets and style classes as the quick find popover; Enter switches to the tab.
+bool BrowserApp::tab_search_open() const { return tab_search_pop_ && gtk_widget_is_visible(tab_search_pop_); }
+
+void BrowserApp::toggle_tab_search() {
+    if (tab_search_open()) { close_tab_search(); return; }
+    if (!content_row_ || !window_) return;
+    if (palette_open()) close_palette(true);
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    if (!tab_search_pop_) {
+        tab_search_pop_ = gtk_popover_new(content_row_);
+        auto* pop = reinterpret_cast<GtkPopover*>(tab_search_pop_);
+        GtkStyleContext* pctx = gtk_widget_get_style_context(tab_search_pop_);
+        gtk_style_context_add_class(pctx, "menu-popover");
+        gtk_style_context_add_class(pctx, "palette-popover");
+        gtk_popover_set_position(pop, GTK_POS_BOTTOM);  // modal on purpose: a click outside closes it
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(tab_search_pop_), box);
+        tab_search_entry_ = gtk_entry_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(tab_search_entry_), "palette-entry");
+        gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(tab_search_entry_), "Search open tabs");
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), tab_search_entry_, 0, 0, 0);
+        tab_search_scroll_ = gtk_scrolled_window_new(nullptr, nullptr);
+        gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(tab_search_scroll_), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_propagate_natural_height(reinterpret_cast<GtkScrolledWindow*>(tab_search_scroll_), 1);
+        tab_search_list_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(tab_search_scroll_), tab_search_list_);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), tab_search_scroll_, 1, 1, 0);
+        horeyeus_signal_connect(tab_search_entry_, "changed", reinterpret_cast<GCallback>(+[](GtkEditable*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            static_cast<BrowserApp*>(d)->tab_search_refill();
+        }), this);
+        horeyeus_signal_connect(tab_search_entry_, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+            guint keyval = 0, state = 0;
+            gdk_event_get_keyval(ev, &keyval);
+            gdk_event_get_state(ev, &state);
+            return static_cast<BrowserApp*>(d)->tab_search_key(keyval, state) ? 1 : 0;
+        }), this);
+        gtk_widget_show_all(box);
+    }
+    GtkAllocation area{};
+    gtk_widget_get_allocation(content_row_, &area);
+    const gint width = std::max<gint>(240, std::min<gint>(static_cast<gint>(std::lround(520 * sc)), area.width - 32));
+    gtk_widget_set_size_request(tab_search_entry_, width, -1);
+    gtk_scrolled_window_set_min_content_width(reinterpret_cast<GtkScrolledWindow*>(tab_search_scroll_), width);
+    gtk_scrolled_window_set_max_content_width(reinterpret_cast<GtkScrolledWindow*>(tab_search_scroll_), width);
+    gtk_scrolled_window_set_max_content_height(reinterpret_cast<GtkScrolledWindow*>(tab_search_scroll_),
+                                               9 * (static_cast<gint>(std::lround(36 * sc)) + 2));
+    gtk_widget_set_size_request(tab_search_list_, width, -1);
+    const GtkAllocation at{std::max(0, area.width / 2), static_cast<int>(std::lround(14 * sc)), 1, 1};
+    gtk_popover_set_pointing_to(reinterpret_cast<GtkPopover*>(tab_search_pop_), &at);
+    gtk_entry_set_text(reinterpret_cast<GtkEntry*>(tab_search_entry_), "");
+    tab_search_refill();
+    if (animations_enabled()) gtk_popover_popup(reinterpret_cast<GtkPopover*>(tab_search_pop_));
+    else gtk_widget_show(tab_search_pop_);
+    gtk_widget_grab_focus(tab_search_entry_);
+}
+
+void BrowserApp::close_tab_search(bool instant) {
+    if (!tab_search_open()) return;
+    if (animations_enabled() && !instant) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(tab_search_pop_));
+    else gtk_widget_hide(tab_search_pop_);
+}
+
+void BrowserApp::tab_search_refill() {
+    if (!tab_search_list_ || !tab_search_entry_) return;
+    const gchar* raw = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(tab_search_entry_));
+    const std::string query = raw ? raw : "";
+    std::vector<uitabs::TabEntry> entries;
+    for (const auto& t : tabs_) entries.push_back({!t->custom_title.empty() ? t->custom_title : !t->title.empty() ? t->title : t->uri, t->uri});
+    const std::vector<size_t> order = uitabs::rank_tabs(query, entries);
+
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(tab_search_list_));
+    for (GList* l = kids; l; l = l->next) gtk_widget_destroy(static_cast<GtkWidget*>(l->data));
+    g_list_free(kids);
+    tab_search_rows_.clear();
+    tab_search_sel_ = 0;
+    struct Pick { BrowserApp* app; size_t index; };
+    for (size_t pos = 0; pos < order.size(); ++pos) {
+        BrowserTab* t = tabs_[order[pos]].get();
+        if (query.empty() && t == current_tab_) tab_search_sel_ = static_cast<int>(pos);  // starts on the tab you are on
+        tab_search_rows_.push_back(t);
+        GtkWidget* b = gtk_button_new();
+        gtk_widget_set_can_focus(b, 0);  // a click must not pull the keyboard out of the entry
+        gtk_widget_set_focus_on_click(b, 0);
+        GtkStyleContext* bctx = gtk_widget_get_style_context(b);
+        gtk_style_context_add_class(bctx, "menu-row");
+        gtk_style_context_add_class(bctx, "suggest-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget* ic = palette_favicon(t, window_);
+        if (ic) gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        else {
+            ic = gtk_icons::make("globe", false, 18);
+            gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        }
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
+        const std::string& title = entries[order[pos]].title;
+        GtkWidget* lbl = gtk_label_new(uitabs::plain_line(title, 120).c_str());  // gtk_label_new: plain text, no markup
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);  // end
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 10);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        GtkWidget* ul = gtk_label_new(uitabs::plain_line(palette_pretty_url(t->uri), 120).c_str());
+        gtk_style_context_add_class(gtk_widget_get_style_context(ul), "menu-key");
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(ul), 3);
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(ul), 28);
+        gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), ul, 0, 0, 8);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            auto* p = static_cast<Pick*>(d);
+            p->app->tab_search_run(p->index);
+        }), new Pick{this, pos}, +[](gpointer d, void*) { delete static_cast<Pick*>(d); }, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_search_list_), b, 0, 1, 0);
+    }
+    if (tab_search_rows_.empty()) {
+        GtkWidget* none = gtk_label_new("No matching tabs");
+        gtk_style_context_add_class(gtk_widget_get_style_context(none), "palette-hint");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(none), 0.0f);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_search_list_), none, 0, 0, 0);
+    }
+    gtk_widget_show_all(tab_search_list_);
+    tab_search_select(tab_search_sel_);
+}
+
+// Highlights row `index` and scrolls it into view.
+void BrowserApp::tab_search_select(int index) {
+    if (!tab_search_list_) return;
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(tab_search_list_));
+    int i = 0;
+    GtkWidget* sel = nullptr;
+    for (GList* l = kids; l; l = l->next, ++i) {
+        GtkWidget* w = static_cast<GtkWidget*>(l->data);
+        GtkStyleContext* ctx = gtk_widget_get_style_context(w);
+        if (i == index && !tab_search_rows_.empty()) { gtk_style_context_add_class(ctx, "suggest-sel"); sel = w; }
+        else gtk_style_context_remove_class(ctx, "suggest-sel");
+    }
+    g_list_free(kids);
+    tab_search_sel_ = index;
+    if (!sel || !tab_search_scroll_) return;
+    GtkAllocation a{};
+    gtk_widget_get_allocation(sel, &a);
+    GtkAdjustment* adj = gtk_scrolled_window_get_vadjustment(reinterpret_cast<GtkScrolledWindow*>(tab_search_scroll_));
+    if (!adj || a.height <= 1) return;
+    const double top = gtk_adjustment_get_value(adj), page = gtk_adjustment_get_page_size(adj);
+    if (a.y < top) gtk_adjustment_set_value(adj, a.y);
+    else if (a.y + a.height > top + page) gtk_adjustment_set_value(adj, a.y + a.height - page);
+}
+
+// Switches to the chosen tab: the popover closes first, the switch happens on the next idle turn so focus is settled.
+void BrowserApp::tab_search_run(size_t index) {
+    if (index >= tab_search_rows_.size()) return;
+    BrowserTab* t = tab_search_rows_[index];
+    close_tab_search(true);
+    defer_ui([this, t]() { if (tab_alive(t)) select_tab(t); });
+}
+
+// Keys of the open tab search. true = handled here; everything else (typing, Ctrl+A, ...) reaches the entry.
+bool BrowserApp::tab_search_key(guint keyval, guint state) {
+    const bool ctrl = (state & GDK_CONTROL_MASK) != 0, alt = (state & GDK_MOD1_MASK) != 0;
+    const bool shift = (state & GDK_SHIFT_MASK) != 0, super = (state & GDK_SUPER_MASK) != 0;
+    const int n = static_cast<int>(tab_search_rows_.size());
+    auto step = [&](int delta) {
+        if (n == 0) return;
+        tab_search_select(((tab_search_sel_ + delta) % n + n) % n);  // wraps at both ends
+    };
+    if (keyval == GDK_KEY_Escape) { close_tab_search(); return true; }
+    if (keyval == GDK_KEY_Down) { step(1); return true; }
+    if (keyval == GDK_KEY_Up) { step(-1); return true; }
+    if (keyval == GDK_KEY_Tab && !ctrl) { step(1); return true; }
+    if (keyval == GDK_KEY_ISO_Left_Tab) { step(-1); return true; }
+    if (keyval == GDK_KEY_Page_Down) { if (n) tab_search_select(std::min(n - 1, tab_search_sel_ + 9)); return true; }
+    if (keyval == GDK_KEY_Page_Up) { if (n) tab_search_select(std::max(0, tab_search_sel_ - 9)); return true; }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        if (n > 0) tab_search_run(static_cast<size_t>(tab_search_sel_));
+        return true;
+    }
+    // The shortcut that opens the tab search closes it again.
+    const gchar* raw_name = gdk_keyval_name(keyval);
+    const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
+    if (!keybinds::is_modifier_key(key_name) && keymap_.match(ctrl, alt, shift, super, key_name) == "tab_search") {
+        close_tab_search();
         return true;
     }
     return false;
