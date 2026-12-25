@@ -804,6 +804,12 @@ static int run_pkg2_round2_tests() {
               "B100: / focuses the search pill, but not while typing elsewhere (already so)");
     }
 
+    // ---- B89: shortcuts from settings ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "shortcuts", &pm);
+        CHECK(pkg2_has(html, "href=\"horeyeus://shortcuts\">Show all</a>") && pkg2_has(html, "href=\"#kb-edit\">Edit</a>") && pkg2_has(html, "id=\"kb-edit\""), "B89: Show all and Edit are in the Shortcuts section");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

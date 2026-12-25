@@ -2457,10 +2457,12 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         km.load(UserConfig::data_root_dir());
         out << sec_open("shortcuts", "Shortcuts")
             << "<div class=\"card\" data-keywords=\"keyboard shortcuts keybinds reset\">" << card_title("keyboard", "Keyboard shortcuts") << ""
+            << settings_row("Keyboard shortcuts", "See every shortcut on one page, or change them below.", "keyboard shortcuts show all list edit change keys",
+                            "<a class=\"btn\" href=\"horeyeus://shortcuts\">Show all</a><a class=\"btn\" href=\"#kb-edit\">Edit</a>")
             << "<p class=\"muted\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys (Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. "
             << "A shortcut already used elsewhere moves to the new action. Ctrl+1&hellip;9 always jump to a tab.</p>"
             << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">Reset all to defaults</button></div>"
-            << "<div class=\"card\">";
+            << "<div class=\"card\" id=\"kb-edit\">";
         for (const auto& a : keybinds::actions()) {
             const auto list = km.combos(a.id);
             std::string ctl = "<div class=\"kb-list\">";
