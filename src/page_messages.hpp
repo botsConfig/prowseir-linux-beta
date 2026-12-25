@@ -40,7 +40,7 @@ inline const std::vector<Message>& all() {
         // Tabs, media, tools
         {"cfg_popups:", kAll}, {"split_toggle", kAll}, {"cfg_smooth_media:", kAll}, {"cfg_autofs:", kAll},
         {"cfg_vim_mode:", kAll}, {"cfg_hardware:", kAll}, {"devtools", kAll},
-        {"kb_record:", kAll}, {"kb_del:", kAll}, {"kb_reset:", kAll}, {"kb_reset_all", kAll},
+        {"kb_record:", kAll}, {"kb_del:", kAll}, {"kb_reset:", kAll}, {"kb_reset_all", kAll}, {"kb_preset:", kAll},
         // Downloads, bookmarks, notes
         {"dl_clear_done:", kAll}, {"dl_cancel:", kAll}, {"bm_del_page:", kAll}, {"bm_export", kAll},
         {"notes_sync:", kAll}, {"notes_save:", kAll},
@@ -78,8 +78,8 @@ inline const std::vector<Message>& all() {
         {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
         {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kLinux}, {"download-retry:", kLinux},
         {"hide-element:", kLinux}, {"gesture:", kPending},  // [fix] item 1: gestures are host-side now; the page script is no longer injected
-        {"vault-export", kLinux}, {"import-bookmarks-html", kLinux},
-        {"set-default-browser", kLinux},
+        {"vault-export", kLinux}, {"import-bookmarks-html", kAll},
+        {"set-default-browser", kAll},  // all ports: the Windows and macOS handlers are added next to the Linux one
         {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
         {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
         {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},

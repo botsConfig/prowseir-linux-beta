@@ -368,6 +368,50 @@ inline std::string reskin_last_favourite(const UserConfig& cfg) {
     return v.substr(0, v.find('|'));
 }
 
+// ==================== SHORTCUT LABELS ====================
+// "Ctrl+Shift+T" as this platform writes it: unchanged on Linux and Windows, the Mac symbols on macOS (Ctrl is the Command key there,
+// so "Ctrl+Shift+T" reads "⇧⌘T"). `apple` is a parameter so the tests can check both spellings on any machine.
+#if defined(__APPLE__)
+inline constexpr bool kShortcutsUseMacKeys = true;
+#else
+inline constexpr bool kShortcutsUseMacKeys = false;
+#endif
+inline std::vector<std::string> shortcut_keys(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    std::vector<std::string> parts, out;
+    std::string cur;
+    for (char c : combo) { if (c == '+' && !cur.empty()) { parts.push_back(cur); cur.clear(); } else cur.push_back(c); }
+    if (!cur.empty()) parts.push_back(cur);
+    if (!apple) return parts;
+    bool ctrl = false, alt = false, shift = false;
+    std::vector<std::string> rest;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const std::string& p = parts[i];
+        if (i + 1 < parts.size() && p == "Ctrl") ctrl = true;
+        else if (i + 1 < parts.size() && p == "Alt") alt = true;
+        else if (i + 1 < parts.size() && p == "Shift") shift = true;
+        else rest.push_back(p);
+    }
+    if (alt) out.push_back("\xE2\x8C\xA5");    // option
+    if (shift) out.push_back("\xE2\x87\xA7");  // shift
+    if (ctrl) out.push_back("\xE2\x8C\x98");   // command
+    out.insert(out.end(), rest.begin(), rest.end());
+    return out;
+}
+// Plain text for a sentence: "Ctrl+J" or "\xE2\x8C\x98J".
+inline std::string shortcut_text(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    const auto keys = shortcut_keys(combo, apple);
+    std::string o;
+    for (size_t i = 0; i < keys.size(); ++i) o += (i && !apple ? "+" : "") + keys[i];
+    return o;
+}
+// The same as <kbd> markup: "<kbd>Ctrl</kbd>+<kbd>T</kbd>" or "<kbd>\xE2\x8C\x98</kbd><kbd>T</kbd>".
+inline std::string shortcut_kbd(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    std::string o;
+    const auto keys = shortcut_keys(combo, apple);
+    for (size_t i = 0; i < keys.size(); ++i) o += (i && !apple ? "+" : "") + ("<kbd>" + html_escape(keys[i]) + "</kbd>");
+    return o;
+}
+
 // ==================== ONBOARDING PAGE ====================
 // First-run onboarding: four skippable steps (welcome, look, search engine, privacy).
 // Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps).
@@ -2195,17 +2239,19 @@ document.addEventListener('DOMContentLoaded',()=>{
                                 "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_startup_url:'+document.getElementById('cfg-startup').value.trim());flashSaved()\">Save</button>")
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>")
-#if defined(__linux__)
             << settings_row("Make Prowseir the default browser", "Links from other programs open in Prowseir. Prowseir asks your system, which may ask you to confirm.",
                             "default browser xdg-settings make default links open",
                             "<button type=\"button\" class=\"btn\" onclick=\"setDefaultBrowser()\">Make default</button>"
                             "<span class=\"muted\" id=\"defbrowser-msg\" role=\"status\" aria-live=\"polite\"></span>")
-#endif
-            << settings_row("Run setup again", "Go through the welcome steps once more: look, search engine and privacy.", "setup welcome onboarding first run again wizard tour",
-                            "<a class=\"btn\" href=\"horeyeus://onboarding/\">Run setup again</a>");
+            << settings_row("Import from another browser", "Bring your bookmarks and history from Chrome, Firefox, Edge and other browsers.",
+                            "import chrome firefox edge brave opera vivaldi safari switch switching move bookmarks history other browser",
+                            "<a class=\"btn\" href=\"horeyeus://import/\">Import</a>")
+            << settings_row("Set up Prowseir", "A short walkthrough: import your data, pick a look, shortcuts, new tab page and default browser.",
+                            "setup set up welcome onboarding first run again wizard tour walkthrough guide",
+                            "<a class=\"btn\" href=\"horeyeus://onboarding/\">Set up Prowseir</a>");
     }
     out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
-        << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
+        << settings_row("Downloads", "See saved files and progress (" + shortcut_text("Ctrl+J") + ")", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
         << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
                         "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +
                             "\" aria-label=\"Download folder\"><button type=\"button\" class=\"btn\" onclick=\"post('cfg_download_dir:'+document.getElementById('cfg-dl-dir').value)\">Save</button>")
@@ -2416,7 +2462,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Make websites dark (experimental)", "Darkens pages that only come in a light theme. Some sites may look odd; turn it off if one does.",
                         "dark mode websites force dark night theme invert experimental",
                         settings_switch("cfg_force_dark", cfg.force_dark_web, "Make websites dark (experimental)"))
-        << settings_row("Split-screen tabs", "View two tabs side by side (Ctrl+\\)", "split screen tabs side by side",
+        << settings_row("Split-screen tabs", "View two tabs side by side (" + shortcut_text("Ctrl+\\") + ")", "split screen tabs side by side",
                         "<button type=\"button\" class=\"btn\" onclick=\"post('split_toggle')\">Toggle split screen</button>")
         << settings_row("Default page zoom (" + std::to_string(zoom_pct) + "%)", "Applied to new tabs", "zoom page size default percent",
                         settings_zoom_select(cfg.default_zoom))
@@ -2432,7 +2478,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Rearrange tabs by dragging", "Drag a tab left or right and the other tabs make room as you go. Off keeps every tab in its place; you can still pull a tab out into its own window.",
                         "tab drag move reorder rearrange order animation slide",
                         settings_choice("cfg_tab_drag", cfg.tab_drag_mode, {{"animated", "Animated"}, {"instant", "No animation"}, {"off", "Off"}}, "Rearrange tabs by dragging"));
-    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar. Ctrl+Shift+B turns it on or off.",
+    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar. " + shortcut_text("Ctrl+Shift+B") + " turns it on or off.",
                         "bookmarks bar toolbar favorites row shortcut",
                         settings_choice("cfg_bmbar_mode", cfg.bookmarks_bar_mode_effective(),
                                         {{"always", "Always"}, {"new_tab_only", "Only on the new tab page"}, {"never", "Never"}}, "Bookmarks bar"));
@@ -2472,7 +2518,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Vim-style command prompt", "Press : to open a command bar. Off by default; every action is also in the menu and Settings",
                         "vim command prompt keyboard power user",
                         settings_switch("cfg_vim_mode", cfg.vim_mode_enabled, "Vim-style command prompt"))
-        << settings_row("Web inspector", "Inspect DOM, network and console on the active tab (F12 or Ctrl+Shift+I)", "devtools developer inspector f12",
+        << settings_row("Web inspector", "Inspect DOM, network and console on the active tab (F12 or " + shortcut_text("Ctrl+Shift+I") + ")", "devtools developer inspector f12",
                         "<button type=\"button\" class=\"btn btn-primary\" onclick=\"post('devtools')\">Open developer tools</button>")
         << "</div></section>";
 
@@ -2569,7 +2615,11 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
             << settings_row("Keyboard shortcuts", "See every shortcut on one page, or change them below.", "keyboard shortcuts show all list edit change keys",
                             "<a class=\"btn\" href=\"horeyeus://shortcuts\">Show all</a><a class=\"btn\" href=\"#kb-edit\">Edit</a>")
             << "<p class=\"muted\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys (Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. "
-            << "A shortcut already used elsewhere moves to the new action. Ctrl+1&hellip;9 always jump to a tab.</p>"
+            << "A shortcut already used elsewhere moves to the new action. " << (kShortcutsUseMacKeys ? "&#8984;1&hellip;9" : "Ctrl+1&hellip;9") << " always jump to a tab.</p>"
+            << settings_row("Shortcut preset", "Replace your shortcuts with a ready-made set. Firefox: " + shortcut_text("Ctrl+K") + " focuses the address bar, " + shortcut_text("Ctrl+Shift+P") + " opens an isolated tab, " + shortcut_text("Ctrl+Shift+Y") + " opens downloads.",
+                            "preset firefox chrome keyboard shortcuts keybinds switch layout",
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('kb_preset:default');setTimeout(()=>location.reload(),150)\">Prowseir default</button>"
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('kb_preset:firefox');setTimeout(()=>location.reload(),150)\">Firefox</button>")
             << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">Reset all to defaults</button></div>"
             << "<div class=\"card\" id=\"kb-edit\">";
         for (const auto& a : keybinds::actions()) {

@@ -126,6 +126,13 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
     } else if (msg == "kb_reset_all") {
         keys.reset_all();
         keys.save(data_root);
+    } else if (is("kb_preset:")) {
+        // Shortcut preset picked on Settings or the setup page; an unknown name changes nothing.
+        if (keybinds::apply_preset(keys, msg.substr(10))) {
+            keys.save(data_root);
+            r.toast = "Shortcuts set to the " + msg.substr(10) + " preset";
+            r.pages_changed = true;
+        }
     } else if (is("site_mode_set:")) {
         const std::string v = msg.substr(14);
         const size_t eq = v.find('=');
