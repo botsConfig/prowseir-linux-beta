@@ -2,6 +2,7 @@
 // Declares PrivacyManager: session directories, tracker and cookie cleanup, history and per-site saved data.
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <set>
@@ -45,6 +46,16 @@ public:
     void observe_third_party_hosts(const std::vector<std::string>& hosts);
     void record_history(const std::string& url);
     void clear_history();
+    // Same as record_history but with an explicit visit time (unix seconds); record_history uses the clock.
+    void record_history_at(const std::string& url, int64_t visited_unix);
+    // Removes every entry visited at or after `since_unix` and persists. since_unix <= 0 means all time (it
+    // also removes entries with no timestamp, i.e. those loaded from an old history file). Returns the count.
+    size_t clear_history_since(int64_t since_unix);
+    // Removes all entries for exactly this URL and persists. Returns true if anything was removed.
+    bool remove_history_entry(const std::string& url);
+    // Visit time (unix seconds) of history()[i], parallel to history(); 0 = unknown (old entry).
+    int64_t history_time(size_t index) const { return index < history_times_.size() ? history_times_[index] : 0; }
+    const std::vector<int64_t>& history_times() const { return history_times_; }
     // Merge imported URLs (oldest first) into the history list, de-duplicated, then persist to disk.
     // Returns how many were newly added.
     size_t import_history(const std::vector<std::string>& urls);
@@ -119,6 +130,7 @@ private:
     std::set<std::string> observed_trackers_;
     std::set<std::string> saved_sites_;
     std::vector<std::string> history_;
+    std::vector<int64_t> history_times_;  // parallel to history_, 0 = unknown
     std::vector<std::string> restored_tabs_;
     PrivacyStats stats_;
     bool cleaned_up_ = false;

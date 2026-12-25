@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <ctime>
+#include <map>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -151,6 +154,26 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
             if (!line.empty()) history_.push_back(line);
             if (history_.size() > kMaxHistory) history_.erase(history_.begin());
         }
+        // history_times.txt ("<unix>\t<url>" per line) is a sidecar: history.txt keeps its old plain format so an
+        // older build still reads it. Times are matched back by URL in order; anything unmatched stays 0.
+        std::map<std::string, std::deque<int64_t>> times_by_url;
+        std::ifstream tin(fs::path(saved_dir_) / "history_times.txt");
+        while (std::getline(tin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t tab = line.find('\t');
+            if (tab == std::string::npos || tab == 0) continue;
+            char* end = nullptr;
+            const long long v = std::strtoll(line.c_str(), &end, 10);
+            if (end != line.c_str() + tab) continue;
+            times_by_url[line.substr(tab + 1)].push_back(v);
+        }
+        history_times_.assign(history_.size(), 0);
+        for (size_t i = 0; i < history_.size(); ++i) {
+            auto it = times_by_url.find(history_[i]);
+            if (it == times_by_url.end() || it->second.empty()) continue;
+            history_times_[i] = it->second.front();
+            it->second.pop_front();
+        }
     }
 
     return true;
@@ -254,10 +277,19 @@ void PrivacyManager::observe_third_party_hosts(const std::vector<std::string>& h
 
 // ==================== HISTORY ====================
 void PrivacyManager::record_history(const std::string& url) {
+    record_history_at(url, static_cast<int64_t>(std::time(nullptr)));
+}
+
+void PrivacyManager::record_history_at(const std::string& url, int64_t visited_unix) {
     if (url.empty() || url.rfind("about:", 0) == 0) return;
     if (!history_.empty() && history_.back() == url) return;
+    history_times_.resize(history_.size(), 0);
     history_.push_back(url);
-    if (history_.size() > kMaxHistory) history_.erase(history_.begin());
+    history_times_.push_back(visited_unix > 0 ? visited_unix : 0);
+    if (history_.size() > kMaxHistory) {
+        history_.erase(history_.begin());
+        history_times_.erase(history_times_.begin());
+    }
 }
 
 size_t PrivacyManager::import_history(const std::vector<std::string>& urls) {
@@ -273,7 +305,9 @@ size_t PrivacyManager::import_history(const std::vector<std::string>& urls) {
     const size_t room = history_.size() < kMaxHistory ? kMaxHistory - history_.size() : 0;
     if (fresh.size() > room) fresh.erase(fresh.begin(), fresh.end() - static_cast<std::ptrdiff_t>(room));
     if (fresh.empty()) return 0;
+    history_times_.resize(history_.size(), 0);
     history_.insert(history_.begin(), fresh.begin(), fresh.end());
+    history_times_.insert(history_times_.begin(), fresh.size(), 0);
     persist_history();
     return fresh.size();
 }
@@ -284,14 +318,62 @@ void PrivacyManager::persist_history() const {
     fs::create_directories(saved_dir_, ec);
     std::ofstream out(fs::path(saved_dir_) / "history.txt", std::ios::trunc);
     for (const auto& u : history_) out << u << "\n";
+    std::ofstream tout(fs::path(saved_dir_) / "history_times.txt", std::ios::trunc);
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const int64_t t = i < history_times_.size() ? history_times_[i] : 0;
+        if (t > 0) tout << t << '\t' << history_[i] << "\n";
+    }
 }
 
 void PrivacyManager::clear_history() {
     history_.clear();
+    history_times_.clear();
     std::error_code ec;
     if (!saved_dir_.empty()) {
         fs::remove(fs::path(saved_dir_) / "history.txt", ec);
+        fs::remove(fs::path(saved_dir_) / "history_times.txt", ec);
     }
+}
+
+size_t PrivacyManager::clear_history_since(int64_t since_unix) {
+    history_times_.resize(history_.size(), 0);
+    size_t removed = 0;
+    std::vector<std::string> kept;
+    std::vector<int64_t> kept_times;
+    kept.reserve(history_.size());
+    kept_times.reserve(history_.size());
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const bool drop = since_unix <= 0 || (history_times_[i] > 0 && history_times_[i] >= since_unix);
+        if (drop) {
+            ++removed;
+        } else {
+            kept.push_back(std::move(history_[i]));
+            kept_times.push_back(history_times_[i]);
+        }
+    }
+    if (removed == 0) return 0;
+    history_ = std::move(kept);
+    history_times_ = std::move(kept_times);
+    persist_history();
+    return removed;
+}
+
+bool PrivacyManager::remove_history_entry(const std::string& url) {
+    history_times_.resize(history_.size(), 0);
+    size_t w = 0;
+    for (size_t i = 0; i < history_.size(); ++i) {
+        if (history_[i] == url) continue;
+        if (w != i) {
+            history_[w] = std::move(history_[i]);
+            history_times_[w] = history_times_[i];
+        }
+        ++w;
+    }
+    if (w == history_.size()) return false;
+    history_.resize(w);
+    history_times_.resize(w);
+    persist_history();
+    return true;
 }
 
 // ==================== SAVED SITES INDEX ====================
@@ -511,8 +593,7 @@ void PrivacyManager::save_all_browsing_data(const std::vector<std::string>& open
 
     // 3. Save history
     {
-        std::ofstream out(fs::path(saved_dir_) / "history.txt", std::ios::trunc);
-        for (const auto& u : history_) out << u << "\n";
+        persist_history();
     }
 
     // 4. Save open tabs
