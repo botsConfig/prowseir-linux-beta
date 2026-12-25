@@ -545,7 +545,7 @@ std::string iso_utc(int64_t t) {
     const int64_t d = doy - (153 * mp + 2) / 5 + 1;
     const int64_t m = mp < 10 ? mp + 3 : mp - 9;
     if (m <= 2) ++y;
-    char buf[40];
+    char buf[160];  // six long long fields (20 chars each at worst) plus separators
     std::snprintf(buf, sizeof(buf), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ", static_cast<long long>(y),
                   static_cast<long long>(m), static_cast<long long>(d), static_cast<long long>(rem / 3600),
                   static_cast<long long>((rem % 3600) / 60), static_cast<long long>(rem % 60));
