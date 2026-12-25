@@ -83,7 +83,7 @@ inline const std::vector<Message>& all() {
         {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
         {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
         {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},
-        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kLinux}, {"cfg_autofill:", kLinux},
+        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kLinux}, {"cfg_autofill:", kAll},
         {"cfg_clear_cookies_exit:", kLinux}, {"cfg_cookie_keep:", kLinux},
     };
     return list;
