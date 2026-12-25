@@ -1150,6 +1150,13 @@ struct BrowserApp::Impl {
     std::vector<Suggestion> suggest_local;   // local rows of the text now typed (web rows are merged into these)
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
     std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // Prowseir Passkeys
+    // Password vault (vault.hpp): the same vault.bin as on Linux (data root of horeyeus-base). The backend does the
+    // AES-GCM through gcm_portable; the vault is destroyed (and so locked) before it. Locked from the start.
+    passkeys::mac::MacCryptoBackend vault_crypto{true};
+    std::unique_ptr<Vault> vault;
+    // The vault exists and the AES-GCM self-test passed on this machine; otherwise the passwords page says unavailable.
+    bool vault_available() const { return vault && passkeys::mac::MacCryptoBackend::gcm_self_test_ok(); }
+    bool vault_unlocked() const { return vault_available() && vault->unlocked(); }
     // AI companion (ai_bridge.hpp). Secrets use the encrypted-file store; declared last so they are destroyed first.
     passkeys::mac::MacCryptoBackend ai_crypto;  // AES-GCM is not implemented there; the keychain store holds the secrets
     passkeys::MacKeychainSecretStore ai_keychain;
@@ -1219,6 +1226,8 @@ struct BrowserApp::Impl {
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
         config.bridge_token=UserConfig::new_bridge_token();
+        vault = std::make_unique<Vault>(vault_crypto);
+        vault->set_enabled(config.password_manager_enabled);
         // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
         if (reskin::consume_seed_file(config, UserConfig::data_root_dir())) config.save();
         if (ui_i18n::consume_language_seed(config, UserConfig::data_root_dir())) config.save();
@@ -5824,6 +5833,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     }
     if (self.keyMonitor) [NSEvent removeMonitor:self.keyMonitor];
     self.keyMonitor = nil;
+    if (self.impl->vault) self.impl->vault->lock();  // the master key never outlives the app
     self.impl->local_chatd_stop(true);
     self.impl->privacy.shutdown_and_delete_cache();
 }
@@ -5837,6 +5847,7 @@ BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, User
 
 BrowserApp::~BrowserApp() {
     if (impl_->alive) impl_->alive->store(false);
+    if (impl_->vault) impl_->vault->lock();
     impl_->passkey_bridge.reset();  // answers any open passkey request, closes its sheet
     impl_->ai_bridge.reset();       // then the AI service (joins its threads) and its secret store
     impl_->ai_service.reset();
