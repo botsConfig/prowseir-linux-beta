@@ -1232,6 +1232,100 @@ void perm_ensure_bar(GtkWidget* root_box, GtkWidget* after) {
     gtk_widget_hide(g_perm_bar);
 }
 
+// Writes a file readable by the owner only (0600 from the first byte, an existing file is cut and set to 0600, symlinks refused).
+bool write_private_file(const std::string& path, const std::string& data) {
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return false;
+    bool ok = ::fchmod(fd, 0600) == 0;
+    size_t off = 0;
+    while (ok && off < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+        if (n <= 0) ok = false; else off += static_cast<size_t>(n);
+    }
+    return (::close(fd) == 0) && ok;
+}
+
+// A save or open dialog; "" when cancelled. `html_filter` limits the open dialog to .html/.htm files.
+std::string choose_file_path(GtkWidget* window, const char* title, bool save, const std::string& suggested, bool html_filter) {
+    GtkFileChooserNative* dlg = gtk_file_chooser_native_new(title, reinterpret_cast<GtkWindow*>(window), save ? 1 : 0, save ? "_Save" : "_Open", "_Cancel");
+    auto* chooser = reinterpret_cast<GtkFileChooser*>(dlg);
+    if (save) {
+        gtk_file_chooser_set_do_overwrite_confirmation(chooser, 1);
+        gtk_file_chooser_set_current_name(chooser, suggested.c_str());
+    } else if (html_filter) {
+        GtkFileFilter* filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(filter, "Bookmark files (*.html)");
+        gtk_file_filter_add_pattern(filter, "*.[hH][tT][mM][lL]");
+        gtk_file_filter_add_pattern(filter, "*.[hH][tT][mM]");
+        gtk_file_chooser_add_filter(chooser, filter);
+    }
+    std::string picked;
+    if (gtk_native_dialog_run(reinterpret_cast<GtkNativeDialog*>(dlg)) == -3 /* GTK_RESPONSE_ACCEPT */) {
+        if (gchar* n = gtk_file_chooser_get_filename(chooser)) { picked = n; g_free(n); }
+    }
+    g_object_unref(dlg);
+    return picked;
+}
+
+// Runs a program with a fixed argument list (no shell) and returns its standard output, at most `cap` bytes; false when it
+// could not start, did not finish in `timeout_ms` or failed.
+bool run_capture(const std::vector<std::string>& args, std::string& out, int timeout_ms, size_t cap = 4096) {
+    out.clear();
+    if (args.empty()) return false;
+    int fds[2];
+    if (::pipe2(fds, O_CLOEXEC) != 0) return false;
+    const pid_t pid = ::fork();
+    if (pid < 0) { ::close(fds[0]); ::close(fds[1]); return false; }
+    if (pid == 0) {
+        const int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull >= 0) { ::dup2(devnull, 0); ::dup2(devnull, 2); }
+        ::dup2(fds[1], 1);
+        std::vector<char*> argv;
+        for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(nullptr);
+        ::execvp(argv[0], argv.data());
+        ::_exit(127);
+    }
+    ::close(fds[1]);
+    const gint64 deadline = g_get_monotonic_time() + static_cast<gint64>(timeout_ms) * 1000;
+    ::fcntl(fds[0], F_SETFL, ::fcntl(fds[0], F_GETFL) | O_NONBLOCK);
+    int status = 0;
+    bool done = false;
+    char buf[512];
+    while (g_get_monotonic_time() < deadline) {
+        const ssize_t n = ::read(fds[0], buf, sizeof(buf));
+        if (n > 0 && out.size() < cap) out.append(buf, static_cast<size_t>(n));
+        if (::waitpid(pid, &status, WNOHANG) == pid) { done = true; break; }
+        if (n <= 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (!done) { ::kill(pid, SIGKILL); ::waitpid(pid, &status, 0); }
+    else for (ssize_t n; (n = ::read(fds[0], buf, sizeof(buf))) > 0 && out.size() < cap;) out.append(buf, static_cast<size_t>(n));
+    ::close(fds[0]);
+    return done && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// The desktop file of this installation ("" when none is installed): the system launcher entry, or a user entry whose
+// Exec line starts with this very program.
+std::string installed_desktop_id() {
+    char buf[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    const std::string self = n > 0 ? std::string(buf, static_cast<size_t>(n)) : std::string();
+    std::vector<std::string> dirs = {"/usr/local/share/applications", "/usr/share/applications"};
+    if (const char* home = std::getenv("HOME"); home && *home) dirs.insert(dirs.begin(), std::string(home) + "/.local/share/applications");
+    for (const char* id : {"prowseir-experimental.desktop", "horeyeus-base.desktop"}) {
+        for (const auto& d : dirs) {
+            std::ifstream in(d + "/" + id);
+            if (!in) continue;
+            std::string line, exec;
+            for (int i = 0; i < 80 && std::getline(in, line); ++i)
+                if (line.rfind("Exec=", 0) == 0) { exec = line.substr(5); break; }
+            const std::string first = exec.substr(0, exec.find(' '));
+            if (std::string(id) == "horeyeus-base.desktop" ? first == "horeyeus-launcher" : (!self.empty() && first == self)) return id;
+        }
+    }
+    return "";
+}
+
 // One question with Add / Cancel under the site-mode bar (same look as the permission bar). Used by "Add search keyword".
 GtkWidget* g_ask_bar = nullptr;
 GtkWidget* g_ask_lbl = nullptr;
@@ -9513,6 +9607,55 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         const std::string js = "window.__pwGenerated&&window.__pwGenerated(" + content_scripts_detail::js_literal(pw) + ")";
         webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
         std::fill(pw.begin(), pw.end(), '\0');
+    } else if (trusted && msg.rfind("history-export:", 0) == 0 && source_uri.rfind("horeyeus://history", 0) == 0) {
+        const std::string kind = msg.substr(15);
+        if (kind != "csv" && kind != "html") return;
+        const std::string data = kind == "csv" ? app->privacy_.export_history_csv() : app->privacy_.export_history_html();
+        const std::string picked = choose_file_path(app->window_, "Export history", true, "prowseir-history." + kind, false);
+        if (picked.empty()) return;
+        app->show_status_toast(write_private_file(picked, data) ? "History exported." : "The history could not be exported.", 5000);
+    } else if (trusted && msg.rfind("import-bookmarks-html", 0) == 0 && source_uri.rfind("horeyeus://import", 0) == 0) {
+        // A bookmarks file of another browser (Netscape HTML): read as text, links kept only when http(s), put in the folder "Imported".
+        const std::string picked = choose_file_path(app->window_, "Import bookmarks", false, "", true);
+        if (picked.empty()) return;
+        auto answer = [&](const std::string& text) {
+            const std::string js = "window.__importDone&&window.__importDone(" + content_scripts_detail::js_literal(text) + ")";
+            webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        };
+        std::error_code ec;
+        const auto size = fs::is_regular_file(picked, ec) ? fs::file_size(picked, ec) : static_cast<uintmax_t>(-1);
+        if (ec || size > 8u * 1024 * 1024) { answer("That file is not a bookmarks file or is larger than 8 MB."); return; }
+        std::ifstream in(picked, std::ios::binary);
+        std::string html((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        size_t added = 0, known = 0;
+        for (const PageBookmark& b : parse_netscape_bookmarks(html)) {
+            if (added >= 2000) break;
+            if (!is_web_uri(b.url) || b.url.size() > 2048 || b.url.find_first_of("\t\r\n") != std::string::npos) continue;
+            if (app->bookmarks_.find_equivalent(b.url)) { ++known; continue; }
+            if (!app->bookmarks_.add_or_update_page(b.url, b.title)) continue;
+            app->bookmarks_.move_to_folder(b.url, "Imported");
+            ++added;
+        }
+        app->bookmarks_changed();
+        answer(added ? "Imported " + std::to_string(added) + (added == 1 ? " bookmark" : " bookmarks") + " into folder Imported" +
+                           (known ? " (" + std::to_string(known) + " were already saved)" : std::string())
+                     : std::string(known ? "Nothing new: all links were already saved." : "No bookmarks found in that file."));
+    } else if (trusted && msg.rfind("set-default-browser", 0) == 0) {
+        // xdg-settings with fixed arguments, only for a desktop file this installation really has; the answer is a toast.
+        const std::string id = installed_desktop_id();
+        if (id.empty()) { app->show_status_toast("No installed launcher was found, so the system default was not changed.", 6000); return; }
+        auto alive = app_alive_flag();
+        std::thread([app, alive, id]() {
+            std::string ignored, current;
+            run_capture({"xdg-settings", "set", "default-web-browser", id}, ignored, 8000);
+            const bool ok = run_capture({"xdg-settings", "get", "default-web-browser"}, current, 5000) && trim_ws(current) == id;
+            struct R { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; bool ok; };
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<R> r(static_cast<R*>(d));
+                if (r->alive && r->alive->load()) r->app->show_status_toast(r->ok ? "Prowseir is now your default browser" : "Your system did not accept it", 6000);
+                return 0;
+            }, new R{app, alive, ok});
+        }).detach();
     } else if (msg.rfind("cfg_autofill:", 0) == 0) {
         const std::string v = msg.substr(13);
         if (v != "1" && v != "0") return;

@@ -12,6 +12,7 @@
 #include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
 #include "../src/password_gen.hpp"
+#include "../src/bookmarks.hpp"
 #include "../src/search_keywords.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
@@ -184,7 +185,7 @@ static int run_pkg1_tests() {
 
     // Wiring (third coder) item 1: the new settings messages
     {
-        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:", "cfg_autofill:", "password-generate:", "autofill-save:", "autofill-delete", "hide-element:"}) {
+        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:", "cfg_autofill:", "password-generate:", "autofill-save:", "autofill-delete", "hide-element:", "history-export:", "import-bookmarks-html", "set-default-browser"}) {
             const auto* m = horeyeus::page_messages::find(name);
             CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
         }
@@ -251,6 +252,14 @@ static int run_pkg1_tests() {
         const auto kw = horeyeus::keyword_from_form("https://search.example.com/find", "get", "q", {{"lang", "en"}});
         CHECK(kw && kw->name == "search.example.com" && kw->url_template.find("q=%s") != std::string::npos, "a GET search form becomes a keyword template");
         CHECK(!horeyeus::keyword_from_form("https://example.com/s", "post", "q", {}), "a POST form is refused");
+    }
+
+    // Wiring item 8: export, bookmark import, default browser
+    {
+        CHECK(horeyeus::page_messages::find("import-bookmarks-html:") == nullptr && horeyeus::page_messages::find("set-default-browser:") == nullptr,
+              "only the forms the pages post stay on the whitelist");
+        const auto rows = horeyeus::parse_netscape_bookmarks("<DL><DT><H3>Dev</H3><DL><DT><A HREF=\"https://a.example/\">A</A></DL></DL>");
+        CHECK(rows.size() == 1 && rows[0].url == "https://a.example/" && rows[0].folder == "Dev", "a Netscape bookmarks file is read with its folder");
     }
     return 0;
 }
