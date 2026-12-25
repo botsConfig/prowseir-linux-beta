@@ -6,6 +6,7 @@
 #include "../src/reading_list.hpp"
 #include "../src/extensions_manager.hpp"
 #include "../src/ui_save.hpp"
+#include "../src/ui_fix4.hpp"
 #include "../src/page_messages.hpp"
 #include "../src/keybinds.hpp"
 
@@ -755,6 +756,59 @@ static int run_logic_d_tests() {
         }
         for (const char* n : {"gesture", "gesture:menu", "gesture:menu:", "clear-data", "clear-site-data"})
             CHECK(!pm::find(n), std::string("whitelist: no entry that no page posts: ") + n);
+    }
+    // ==================== [fix4] context menu: search entry without a nested main loop ====================
+    {
+        CHECK(horeyeus::ui_fix4::search_selection_generic_label("ddg") == "Search DuckDuckGo for selection", "fix4: generic label, default engine");
+        CHECK(horeyeus::ui_fix4::search_selection_generic_label("brave") == "Search Brave for selection", "fix4: generic label names the engine");
+        CHECK(horeyeus::ui_fix4::search_selection_generic_label("custom").find('_') == std::string::npos, "fix4: label has no mnemonic underscore");
+        using horeyeus::ui_fix4::pick_search_phrase;
+        CHECK(pick_search_phrase(true, "  hello \n  world\t", "") == "hello world", "fix4: fetched text trimmed, white space collapsed");
+        CHECK(pick_search_phrase(true, "   \n", "kept") == "kept", "fix4: empty answer falls back to the prefetched text");
+        CHECK(pick_search_phrase(false, "", "") == "", "fix4: nothing selected gives no phrase");
+        CHECK(pick_search_phrase(true, std::string(500, 'a'), "").size() == 200, "fix4: phrase capped at 200 characters");
+        CHECK(pick_search_phrase(true, "a\x01\x1b" "b", "") == "ab", "fix4: control characters dropped");
+        CHECK(std::string(horeyeus::ui_fix4::selection_js()).find("slice(0,2000)") != std::string::npos, "fix4: selection script is capped in the page");
+    }
+    // ==================== [fix4] start page: switches are applied before the page is sent back ====================
+    {
+        using horeyeus::ui_fix4::act_applies_before_answer;
+        CHECK(act_applies_before_answer({"cfg_home_show:tips:0"}), "fix4: hide tips is applied before the answer");
+        CHECK(act_applies_before_answer({"cfg_home_show:card-news:0", "cfg_home_show:driftline:0"}), "fix4: several start-page switches qualify");
+        CHECK(!act_applies_before_answer({}), "fix4: no messages, nothing to apply");
+        CHECK(!act_applies_before_answer({"cfg_home_show:tips:0", "cfg_engine:ddg"}), "fix4: one other message keeps the old order");
+        CHECK(!act_applies_before_answer({"clear-data:all"}) && !act_applies_before_answer({"cfg_beta:x=1"}), "fix4: other messages keep the old order");
+        CHECK(!act_applies_before_answer({"cfg_home_show:" + std::string(100, 'a')}), "fix4: an over-long message does not qualify");
+    }
+    // ==================== [fix4] history page titles: memory only, bounded ====================
+    {
+        horeyeus::ui_fix4::HistoryTitles ht;
+        ht.set("https://a.example/", "  Hello \n World\t");
+        CHECK(ht.get("https://a.example/") == "Hello World", "fix4: title trimmed, white space collapsed");
+        CHECK(ht.get("https://b.example/").empty(), "fix4: unknown address has no title");
+        ht.set("https://a.example/", "Second");
+        CHECK(ht.get("https://a.example/") == "Second" && ht.size() == 1, "fix4: a newer title replaces the old one");
+        ht.set("https://a.example/", "   ");
+        CHECK(ht.get("https://a.example/").empty() && ht.size() == 0, "fix4: an empty title removes the entry");
+        ht.set("https://l.example/", std::string(500, 'x'));
+        CHECK(ht.get("https://l.example/").size() == 200, "fix4: title capped at 200 characters");
+        ht.set("", "t");
+        ht.set(std::string(5000, 'u'), "t");
+        CHECK(ht.size() == 1, "fix4: empty or over-long address is ignored");
+        horeyeus::ui_fix4::HistoryTitles big;
+        for (int i = 0; i < 5100; ++i) big.set("https://h.example/" + std::to_string(i), "t" + std::to_string(i));
+        CHECK(big.size() == 5000, "fix4: at most 5000 titles");
+        CHECK(big.get("https://h.example/0").empty() && big.get("https://h.example/99").empty() && big.get("https://h.example/100") == "t100" &&
+              big.get("https://h.example/5099") == "t5099", "fix4: the oldest titles are dropped first");
+        big.keep_only({"https://h.example/200", "https://h.example/300", "https://other.example/"});
+        CHECK(big.size() == 2 && big.get("https://h.example/200") == "t200" && big.get("https://h.example/4000").empty(), "fix4: keep_only drops titles of removed history entries");
+        big.keep_only({});
+        CHECK(big.size() == 0, "fix4: clearing the history clears the titles");
+        big.set("https://z.example/", "z");
+        big.erase("https://z.example/");
+        CHECK(big.size() == 0, "fix4: erase removes one title");
+        horeyeus::HistoryEntry he{"https://a.example/", 5, "T"};
+        CHECK(he.title == "T" && he.ts == 5, "fix4: HistoryEntry has a trailing title");
     }
     return 0;
 }
