@@ -618,6 +618,71 @@ std::string extract_json_str_win(const std::string& json, const std::string& key
     return {};
 }
 
+// ==================== DPI ====================
+// The process is made per-monitor DPI aware (manifest first, this call as a fallback) so Windows no longer
+// bitmap-stretches the window on scaled monitors. All DPI APIs newer than Windows 7 are looked up at run time.
+namespace dpi {
+constexpr UINT kBase = 96;
+
+inline HMODULE user32() { return GetModuleHandleW(L"user32.dll"); }
+
+// Called before any window exists. Per-Monitor V2 (Windows 10 1703), else system-aware. The manifest wins when
+// present: the call then fails with access denied, which is ignored.
+inline void make_process_aware() {
+    using SetCtxFn = BOOL(WINAPI*)(void*);
+    if (HMODULE u = user32()) {
+        auto set_ctx = reinterpret_cast<SetCtxFn>(reinterpret_cast<void*>(GetProcAddress(u, "SetProcessDpiAwarenessContext")));
+        if (set_ctx) {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the pseudo handle -4.
+            if (set_ctx(reinterpret_cast<void*>(static_cast<INT_PTR>(-4)))) return;
+            if (GetLastError() == ERROR_ACCESS_DENIED) return;  // already set (manifest)
+        }
+        using SetAwareFn = BOOL(WINAPI*)();
+        auto set_aware = reinterpret_cast<SetAwareFn>(reinterpret_cast<void*>(GetProcAddress(u, "SetProcessDPIAware")));
+        if (set_aware) set_aware();
+    }
+}
+
+inline UINT of_system() {
+    using Fn = UINT(WINAPI*)();
+    if (HMODULE u = user32()) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForSystem")));
+        if (f) if (UINT d = f()) return d;
+    }
+    UINT d = kBase;
+    if (HDC dc = GetDC(nullptr)) {
+        const int v = GetDeviceCaps(dc, LOGPIXELSY);
+        if (v > 0) d = static_cast<UINT>(v);
+        ReleaseDC(nullptr, dc);
+    }
+    return d;
+}
+
+inline UINT of_window(HWND h) {
+    using Fn = UINT(WINAPI*)(HWND);
+    if (h) if (HMODULE u = user32()) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForWindow")));
+        if (f) if (UINT d = f(h)) return d;
+    }
+    return of_system();
+}
+
+// Effective DPI of a monitor (shcore, Windows 8.1); the system DPI when unavailable.
+inline UINT of_monitor(HMONITOR mon) {
+    using Fn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    if (mon) if (HMODULE sh = LoadLibraryW(L"shcore.dll")) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(sh, "GetDpiForMonitor")));
+        UINT dx = 0, dy = 0;
+        const bool ok = f && SUCCEEDED(f(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0;
+        FreeLibrary(sh);
+        if (ok) return dx;
+    }
+    return of_system();
+}
+
+inline int scale(int v, UINT dpi) { return static_cast<int>(std::lround(static_cast<double>(v) * dpi / kBase)); }
+} // namespace dpi
+
 } // namespace
 
 // ==================== BROWSER WINDOW IMPLEMENTATION ====================
@@ -5771,7 +5836,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
 
 // ==================== BROWSERAPP PUBLIC API ====================
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
-    : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
+    : impl_((dpi::make_process_aware(), std::make_unique<Impl>(privacy, bookmarks, config))) {}
 BrowserApp::~BrowserApp() {
     impl_->hidden_env.Reset();
     impl_->ai_bridge.reset();  // then the AI service (joins its threads) and its secret store
@@ -5792,6 +5857,7 @@ BrowserApp::~BrowserApp() {
     impl_->privacy.shutdown_and_delete_cache();
 }
 void BrowserApp::init_ui(const std::string& initial_url) {
+    dpi::make_process_aware();  // no-op when the manifest or the constructor already did it; must precede every window
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     impl_->initial_url = initial_url;
     WNDCLASSW wc{};
