@@ -8,6 +8,7 @@
 #include "navigation.hpp"
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
+#include "find_options.hpp"
 #include "tools_pages.hpp"
 #include "browser_ui.hpp"
 
@@ -668,6 +669,43 @@ void closed_tabs_load(const std::string& root) {
     std::ifstream in(g_closed_tabs_path, std::ios::binary);
     if (!in) return;
     g_closed_tabs = ClosedTabsStore::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+}
+
+// ==================== FIND BAR STATE (match case, "3 of 12") ====================
+// WebKit reports only the number of matches, not their positions, so the current index is kept here and follows
+// next / previous. There is no whole-word option: WebKit cannot do it and a control that cannot work is worse than none.
+struct FindUi {
+    GtkWidget* count_label = nullptr;
+    GtkWidget* case_btn = nullptr;
+    FindOptions opts;
+    std::string last_text;
+    guint last_flags = 0;
+    WebKitWebView* last_view = nullptr;
+    unsigned current = 0, total = 0;
+};
+FindUi g_find;
+
+void find_ui_refresh() {
+    if (!g_find.count_label) return;
+    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_find.count_label),
+                       g_find.last_text.empty() ? "" : find_count_label(g_find.current, g_find.total).c_str());
+}
+
+void ensure_find_signals(WebKitFindController* fc) {
+    if (!fc || g_object_get_data(fc, "pw-find-signals")) return;
+    g_object_set_data(fc, "pw-find-signals", reinterpret_cast<gpointer>(static_cast<intptr_t>(1)));
+    horeyeus_signal_connect(fc, "counted-matches", reinterpret_cast<GCallback>(+[](WebKitFindController*, guint n, gpointer) {
+        g_find.total = n;
+        if (n == 0) g_find.current = 0;
+        else if (g_find.current < 1) g_find.current = 1;
+        else if (g_find.current > n) g_find.current = n;
+        find_ui_refresh();
+    }), nullptr);
+    horeyeus_signal_connect(fc, "failed-to-find-text", reinterpret_cast<GCallback>(+[](WebKitFindController*, gpointer) {
+        g_find.total = 0;
+        g_find.current = 0;
+        find_ui_refresh();
+    }), nullptr);
 }
 
 // Set by BrowserApp::init_ui: sends the current download list to every open downloads tab. force=false is
@@ -3618,6 +3656,16 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(find_bar_), find_entry_, 1, 1, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(find_bar_), fprev, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(find_bar_), fnext, 0, 0, 0);
+    g_find.count_label = gtk_label_new("");
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(find_bar_), g_find.count_label, 0, 0, 4);
+    g_find.case_btn = gtk_check_button_new_with_label("Aa");
+    gtk_widget_set_tooltip_text(g_find.case_btn, "Match case");
+    horeyeus_signal_connect(g_find.case_btn, "toggled", reinterpret_cast<GCallback>(+[](GtkToggleButton*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        const gchar* t = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(app->find_entry_));
+        app->find_in_page(t ? t : "", true, false);  // the options changed: a fresh search
+    }), this);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(find_bar_), g_find.case_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(find_bar_), fcls, 0, 0, 0);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(root_box_), find_bar_, 0, 1, 0);
 
@@ -5453,6 +5501,9 @@ void BrowserApp::open_find_bar() {
 
 void BrowserApp::close_find_bar() {
     gtk_widget_hide(find_bar_);
+    g_find.last_text.clear();
+    g_find.current = g_find.total = 0;
+    find_ui_refresh();
     if (current_tab_ && current_tab_->web_view) {
         WebKitFindController* fc = webkit_web_view_get_find_controller(current_tab_->web_view);
         if (fc) webkit_find_controller_search_finish(fc);
@@ -5464,16 +5515,32 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
     if (!current_tab_ || !current_tab_->web_view) return;
     WebKitFindController* fc = webkit_web_view_get_find_controller(current_tab_->web_view);
     if (!fc) return;
+    ensure_find_signals(fc);
+    if (g_find.case_btn) g_find.opts.match_case = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(g_find.case_btn)) != 0;
     if (text.empty()) {
         webkit_find_controller_search_finish(fc);
+        g_find.last_text.clear();
+        g_find.current = g_find.total = 0;
+        find_ui_refresh();
         return;
     }
-    if (prev) webkit_find_controller_search_previous(fc);
-    else if (next) {
-        webkit_find_controller_search(
-            fc, text.c_str(),
-            WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WEBKIT_FIND_OPTIONS_WRAP_AROUND, 200);
+    const guint flags = webkit_find_flags(g_find.opts);
+    const bool same = text == g_find.last_text && flags == g_find.last_flags && current_tab_->web_view == g_find.last_view;
+    if (same && prev) {
+        webkit_find_controller_search_previous(fc);
+        if (g_find.total > 0) g_find.current = g_find.current <= 1 ? g_find.total : g_find.current - 1;
+    } else if (same && next) {
+        webkit_find_controller_search_next(fc);
+        if (g_find.total > 0) g_find.current = g_find.current >= g_find.total ? 1 : g_find.current + 1;
+    } else if (next || prev) {
+        webkit_find_controller_search(fc, text.c_str(), flags, 1000);
+        g_find.last_text = text;
+        g_find.last_flags = flags;
+        g_find.last_view = current_tab_->web_view;
+        g_find.current = 1;
+        g_find.total = 0;  // counted-matches fills it in
     }
+    find_ui_refresh();
 }
 
 // ==================== BOTTOM ':' COMMAND PROMPT ====================
@@ -7669,8 +7736,9 @@ gboolean BrowserApp::on_find_key_press(GtkWidget*, GdkEvent* event, gpointer dat
         if (app->current_tab_ && app->current_tab_->web_view && t && *t) {
             WebKitFindController* fc = webkit_web_view_get_find_controller(app->current_tab_->web_view);
             if (fc) {  // Enter: next match; Shift+Enter: previous match
-                if (state & GDK_SHIFT_MASK) webkit_find_controller_search_previous(fc);
-                else webkit_find_controller_search_next(fc);
+                (void)fc;
+                if (state & GDK_SHIFT_MASK) app->find_in_page(t, false, true);
+                else app->find_in_page(t, true, false);
             }
         }
         return 1;
