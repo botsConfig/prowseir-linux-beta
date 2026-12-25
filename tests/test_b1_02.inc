@@ -60,9 +60,20 @@ static int run_b1_02_tests() {
     CHECK(value_is("6 x 7", "42") && value_is("6X7", "42") && value_is("6 \xC3\x97 7", "42") && value_is("9\xC3\xB7" "2", "4.5") &&
               value_is("9 / 2", "4.5"),
           "b1-02: every way to write times and divided by");
-    CHECK(gives("1,234 + 1", "1,234 + 1 = 1235", "1235") && gives("1,5 + 1", "1,5 + 1 = 2.5", "2.5") &&
-              value_is("1,234,567.5 + 0.5", "1234568") && value_is("12,34 + 1", "13.34") && none("1,2,3 + 1") && none("1.5,3 + 1"),
-          "b1-02: thousands commas and decimal commas");
+    CHECK(gives("1,234,567 + 1", "1,234,567 + 1 = 1234568", "1234568") && value_is("12,345,678 + 0", "12345678") &&
+              value_is("100,000,000 / 4", "25000000"),
+          "b1-02: two or more groups of three are thousands");
+    CHECK(none("1,234 + 1") && none("1 + 1,234") && none("=1,234 + 1") && none("100,000 + 1") && none("15% of 1,234") &&
+              none("1,234 m in km") && none("-1,234 * 2") && none("(1,234) + 1"),
+          "b1-02: one comma before three digits could be either, so no answer");
+    CHECK(gives("0,125 + 1", "0,125 + 1 = 1.125", "1.125") && gives("1,5 * 2", "1,5 * 2 = 3", "3") && value_is("12,25 + 0", "12.25") &&
+              value_is("1234,567 + 0", "1234.567") && value_is("01,234 + 0", "1.234") && value_is("1,23 + 1", "2.23") &&
+              value_is("1,2345 + 0", "1.2345") && value_is(",5 + 1", "1.5") && value_is("0,125 km in m", "125"),
+          "b1-02: every other single comma is a decimal comma");
+    CHECK(none("1,234.5 + 1") && none("1,234,567.5 + 0.5") && none("1.234,5 + 1") && none("1.5,3 + 1") && none("1,23,4 + 1") &&
+              none("1,2345,678 + 1") && none("1,234,56 + 1") && none("0,123,456 + 1") && none("1234,567,890 + 1") &&
+              none("1,,234 + 1") && none("1,234, + 1") && none("1, + 1"),
+          "b1-02: a point with a comma, or commas in another shape, give no answer");
     CHECK(value_is("1 / 3", "0.3333333333") && value_is("10^12 * 10^12", "1e+24") && value_is("1 / 10^9", "1e-9") &&
               value_is("1234567890 + 0.5", "1234567891"),
           "b1-02: at most 10 significant digits");
@@ -90,7 +101,7 @@ static int run_b1_02_tests() {
               gives("5 KM IN Miles", "5 km = 3.106855961 mi", "3.106855961") && value_is("1 mi in km", "1.609344"),
           "b1-02: length");
     CHECK(value_is("1 ft in in", "12") && value_is("5 in in cm", "12.7") && value_is("1 yd to m", "0.9144") && value_is("25.4 mm in inches", "1") &&
-              gives("1,000 m in km", "1000 m = 1 km", "1"),
+              gives("1,000,000 m in km", "1000000 m = 1000 km", "1000"),
           "b1-02: more lengths");
     CHECK(value_is("1 lb in kg", "0.45359237") && value_is("1 kg in lb", "2.204622622") && value_is("16 oz to pounds", "1") &&
               value_is("2 t in kg", "2000"),

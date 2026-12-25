@@ -228,7 +228,8 @@ struct Parser {
     }
     bool spaced() const { return i > 0 && s[i - 1] == ' ' && i + 1 < s.size() && s[i + 1] == ' '; }
 
-    // Digits with a decimal point, a decimal comma, or commas between groups of three.
+    // Digits with a decimal point or a decimal comma, or thousands separated by two or more commas. A single comma
+    // before three digits ("1,234") could be either, so it gives nothing: a wrong sum is worse than no answer.
     bool number(double& out) {
         const size_t at = i;
         while (i < s.size() && (is_digit(s[i]) || s[i] == '.' || s[i] == ',')) ++i;
@@ -238,16 +239,17 @@ struct Parser {
         const size_t points = static_cast<size_t>(std::count(run.begin(), run.end(), '.'));
         if (points > 1) return false;
         if (commas > 0) {
+            if (points != 0) return false;
             const size_t first = run.find(',');
-            const size_t end = std::min(run.find('.'), run.size());
-            bool thousands = first >= 1 && first <= 3 && first < end && run.find(',', end) == std::string::npos &&
-                             (end - first) % 4 == 0;
-            for (size_t k = first; thousands && k < end; ++k) thousands = (run[k] == ',') == ((k - first) % 4 == 0);
-            if (thousands) {
-                run.erase(std::remove(run.begin(), run.end(), ','), run.end());
-            } else {
-                if (commas != 1 || points != 0) return false;
+            const bool whole = first >= 1 && first <= 3 && run[0] != '0';  // could start a number with thousands
+            if (commas == 1) {
+                if (whole && run.size() - first == 4) return false;
                 run[first] = '.';
+            } else {
+                if (!whole || (run.size() - first) % 4 != 0) return false;
+                for (size_t k = first; k < run.size(); ++k)
+                    if ((run[k] == ',') != ((k - first) % 4 == 0)) return false;
+                run.erase(std::remove(run.begin(), run.end(), ','), run.end());
             }
         }
         std::istringstream in(run);
@@ -428,7 +430,8 @@ function quickAnswer(text){
  function num(){
   const at=i;while(i<s.length&&/[0-9.,]/.test(s[i]))i++;
   let r=s.slice(at,i);
-  if(/^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$/.test(r))r=r.replace(/,/g,'');
+  if(/^[1-9][0-9]{0,2}(,[0-9]{3}){2,}$/.test(r))r=r.replace(/,/g,'');
+  else if(/^[1-9][0-9]{0,2},[0-9]{3}$/.test(r))return null;
   else if(/^[0-9]*,[0-9]+$/.test(r))r=r.replace(',','.');
   else if(!/^([0-9]*\.)?[0-9]+$/.test(r))return null;
   return fin(Number(r));
