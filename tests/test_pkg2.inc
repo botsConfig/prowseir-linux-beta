@@ -682,6 +682,14 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "Sites with their own zoom") && pkg2_has(html, "href=\"horeyeus://site-settings\">Manage&hellip;</a>"), "B68: Default zoom has a link to the sites with their own zoom");
     }
 
+    // ---- B69: deep links into settings ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        for (const char* id : {"sec-general", "sec-appearance", "sec-privacy", "sec-browsing", "sec-advanced", "id=\"search\"", "id=\"downloads\"", "id=\"accessibility\""})
+            CHECK(pkg2_has(html, std::string(id).rfind("id=", 0) == 0 ? std::string(id) : "id=\"" + std::string(id) + "\""), std::string("B69: anchor present: ") + id);
+        CHECK(pkg2_has(html, "function gotoHash()") && pkg2_has(html, "window.addEventListener('hashchange',gotoHash)") && pkg2_has(html, " gotoHash();"), "B69: the script opens the section named in the address and flashes the heading");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

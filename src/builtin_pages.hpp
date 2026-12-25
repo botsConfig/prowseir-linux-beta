@@ -1790,7 +1790,7 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
                       std::string("<label class=\"btn file-btn\">Choose picture<input type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif\" onchange=\"homeBgImage(this)\"></label>") +
                           (cfg.home_background_image ? "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_bg_image:');setTimeout(()=>location.reload(),150)\">Remove</button>" : ""))
       << artwork_row_html(cfg.palette().is_light, cfg.home_art)
-      << "</div><div class=\"card\" id=\"text-motion\" data-keywords=\"font text size animations motion reduce\">" << card_title("type", "Text and motion") << ""
+      << "</div><div class=\"card\" id=\"text-motion\" data-keywords=\"font text size animations motion reduce\"><span id=\"accessibility\"></span>" << card_title("type", "Text and motion") << ""
       << settings_row("Page font", "Font of the built-in pages", "font typeface serif mono",
                       settings_choice("cfg_page_font", cfg.page_font,
                                       {{"default", "Prowseir (Inter)"}, {"system", "System"}, {"serif", "Serif"}, {"mono", "Monospace"}, {"rounded", "Rounded"}},
@@ -1983,6 +1983,14 @@ function csProblem(u){if(!u)return'';if(u.indexOf('https://')!==0)return'Must st
  const h=u.slice(8).search(/[\/?#]/);if(h===0||(h>0&&h+8>i)||i<9)return'%s cannot be in the website name';if(u.length>300)return'Address is too long';if(u.length<12||/[^\x21-\x7e]/.test(u)||/["'<>\\]/.test(u))return'Remove spaces and special characters';return'';}
 function csCheck(){const i=document.getElementById('cfg-search'),m=document.getElementById('cs-msg'),b=document.getElementById('cs-save');if(!i||!m)return;const v=i.value.trim(),p=csProblem(v);
  m.textContent=p||(v?'Example search for "test": '+v.replace('%s','test'):'');if(b)b.disabled=!!p;}
+// Deep links: horeyeus://settings#privacy opens that section; #search, #downloads and #accessibility open the card (and its section) and flash its heading.
+function gotoHash(){let h='';try{h=decodeURIComponent((location.hash||'').slice(1));}catch(_){return;}if(!h)return;
+ const sec=document.getElementById('sec-'+h),el=sec?null:document.getElementById(h);if(!sec&&!el)return;
+ const owner=sec||el.closest('.sec');if(!owner)return;setSection(owner.id.slice(4));
+ const head=sec?document.getElementById('sec-title'):(el.closest('.card')||el).querySelector('h2')||el;
+ if(el)(el.closest('.card')||el).scrollIntoView({block:'start'});
+ if(head){head.style.outline='2px solid var(--accent)';head.style.outlineOffset='4px';setTimeout(()=>{head.style.outline='';head.style.outlineOffset='';},1600);}}
+window.addEventListener('hashchange',gotoHash);
 function rsAsk(on){const c=document.getElementById('rs-confirm'),b=document.getElementById('rs-ask');if(c)c.hidden=!on;if(b)b.hidden=on;}
 function rsDo(){post('cfg_reset_defaults');setTimeout(()=>location.reload(),500);}
 function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
@@ -2007,6 +2015,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  try{const o=JSON.parse(sessionStorage.getItem('hy_sec')||'null');sessionStorage.removeItem('hy_sec');
   if(o&&Date.now()-o.t<5000&&document.getElementById('sec-'+o.s))setSection(o.s);}catch(_){}
  document.querySelectorAll('.navlink').forEach(b=>b.addEventListener('click',()=>setSection(b.dataset.sec)));
+ gotoHash();
  const q=document.getElementById('s-q');if(q){q.addEventListener('input',()=>filterSettings(q.value));q.addEventListener('keydown',e=>{if(e.key==='Escape'){q.value='';filterSettings('');}});}
  // "/" jumps to the settings search, unless a field is being typed in.
  document.addEventListener('keydown',e=>{if(e.key!=='/'||e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented)return;
@@ -2037,7 +2046,7 @@ document.addEventListener('DOMContentLoaded',()=>{
 
     // ==================== GENERAL ====================
     out << sec_open("general", "General")
-        << "<div class=\"card\">" << card_title("launch", "Search and startup") << "";
+        << "<div class=\"card\" id=\"search\">" << card_title("launch", "Search and startup") << "";
     {
         std::string seg = "<div class=\"segmented\" role=\"group\" aria-label=\"Search engine\">";
         for (const auto& [ek, el] : std::vector<std::pair<std::string, std::string>>{
@@ -2076,7 +2085,7 @@ document.addEventListener('DOMContentLoaded',()=>{
             << settings_row("Run setup again", "Go through the welcome steps once more: look, search engine and privacy.", "setup welcome onboarding first run again wizard tour",
                             "<a class=\"btn\" href=\"horeyeus://onboarding/\">Run setup again</a>");
     }
-    out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\">" << card_title("history", "Downloads and history") << ""
+    out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
         << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
         << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
                         "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +
