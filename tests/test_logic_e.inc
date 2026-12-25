@@ -76,5 +76,27 @@ static int run_logic_e_tests() {
         CHECK(horeyeus::fix3::chip_text("Work", false) == "Work", "fix3 chip: expanded group shows its name");
         CHECK(horeyeus::fix3::chip_text("Work", true) == "\xE2\x96\xB8 Work", "fix3 chip: a collapsed group is marked");
     }
+    // ==================== [fix3] 8: the AI page opens by itself once per revision ====================
+    {
+        namespace f3 = horeyeus::fix3;
+        CHECK(f3::ai_autoopen_due(true, "", 1), "fix3 ai auto-open: pending and never shown opens it");
+        CHECK(!f3::ai_autoopen_due(true, "1", 1), "fix3 ai auto-open: not again for the same revision");
+        CHECK(f3::ai_autoopen_due(true, "1", 2), "fix3 ai auto-open: a newer revision opens it once more");
+        CHECK(!f3::ai_autoopen_due(false, "", 1), "fix3 ai auto-open: answered onboarding never opens it");
+        CHECK(f3::ai_autoopen_due(true, "x", 1) && f3::ai_autoopen_due(true, "-1", 1) && f3::ai_autoopen_due(true, "99999999999", 1), "fix3 ai auto-open: junk counts as never shown");
+        CHECK(!f3::ai_autoopen_due(true, "7", 1), "fix3 ai auto-open: a newer stored revision is not shown again");
+        horeyeus::UserConfig c;
+        CHECK(c.ai_autoopen_shown.empty(), "fix3 ai auto-open: default is empty");
+        c.ai_autoopen_shown = "1";
+        const fs::path root = test_tmp_path("fix3-ai");
+        fs::create_directories(root);
+        const std::string ini = (root / "config.ini").string();
+        c.save(ini);
+        horeyeus::UserConfig d;
+        d.load(ini);
+        CHECK(d.ai_autoopen_shown == "1" && d.ai_onboarded_version.empty(), "fix3 ai auto-open: saved and loaded, separate from the page's own field");
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
     return 0;
 }

@@ -4576,9 +4576,14 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     // revision, never blocks the first tab, and not when one of the opened tabs is already the AI page.
     if (first_run) {
         open_tab("horeyeus://reskins/", initial_url.empty());
-    } else if (ai::needs_onboarding(config_.ai_onboarded_version) && !port::opens_page(reopen, "horeyeus://ai") &&
+    } else if (fix3::ai_autoopen_due(ai::needs_onboarding(config_.ai_onboarded_version), config_.ai_autoopen_shown, ai::kOnboardingRevision) &&
+               !port::opens_page(reopen, "horeyeus://ai") &&
                !port::opens_page(privacy_.restored_tabs(), "horeyeus://ai")) {
         open_tab("horeyeus://ai/", false);
+        // [fix3] 8: it opens by itself once per options revision (the page still shows its choices whenever it is opened, because
+        // it reads ai_onboarded_version, which stays as it is until the user answers).
+        config_.ai_autoopen_shown = ai::onboarding_done_value();
+        config_.save();
     }
     g_filter_loaded = [this](bool changed, const std::string& message) {
         if (changed) rebuild_user_scripts();
