@@ -7749,6 +7749,9 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast("CLEARED " + std::to_string(n) + " SAVED SITES");
+    } else if (trusted && msg.rfind("history-remove:", 0) == 0) {
+        const std::string url = extract_json_string_field(msg.substr(15), "url");
+        if (!url.empty()) app->privacy_.remove_history_entry(url);
     } else if (msg == "history_clear:") {
         app->privacy_.clear_history();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://history", 0) == 0)
@@ -8616,7 +8619,14 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         return;
     }
     if (host == "history") {
-        send_html(build_history_page_html(app->privacy_.history(), app->config_));
+        {
+            const auto& urls = app->privacy_.history();
+            std::vector<HistoryEntry> entries;
+            entries.reserve(urls.size());
+            for (size_t i = 0; i < urls.size(); ++i) entries.push_back({urls[i], app->privacy_.history_time(i)});
+            const long long now = static_cast<long long>(std::time(nullptr));
+            send_html(build_history_page_dated_html(entries, app->config_, now, history_local_utc_offset_sec(now)));
+        }
         return;
     }
     if (host == "account") {
