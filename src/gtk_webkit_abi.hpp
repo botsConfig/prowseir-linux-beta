@@ -46,6 +46,7 @@ typedef void (*GDestroyNotify)(gpointer data);
 struct GInputStream;
 
 void g_free(gpointer mem);
+const gchar* g_quark_to_string(uint32_t quark);
 gpointer g_malloc(gsize n_bytes);
 void g_error_free(GError* error);
 void g_list_free(GList* list);
@@ -333,6 +334,9 @@ void gtk_file_filter_set_name(GtkFileFilter* filter, const gchar* name);
 void gtk_file_filter_add_pattern(GtkFileFilter* filter, const gchar* pattern);
 void gtk_file_chooser_add_filter(GtkFileChooser* chooser, GtkFileFilter* filter);
 gchar* gtk_file_chooser_get_filename(GtkFileChooser* chooser);
+gboolean gtk_file_chooser_set_current_folder(GtkFileChooser* chooser, const gchar* filename);
+void gtk_file_chooser_set_current_name(GtkFileChooser* chooser, const gchar* name);
+void gtk_file_chooser_set_do_overwrite_confirmation(GtkFileChooser* chooser, gboolean do_overwrite_confirmation);
 void gtk_entry_set_max_length(GtkEntry* entry, gint max);
 void gtk_entry_set_width_chars(GtkEntry* entry, gint n_chars);
 void gtk_entry_set_max_width_chars(GtkEntry* entry, gint n_chars);
@@ -389,6 +393,8 @@ void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_halign(GtkWidget* widget, GtkAlign align);
 void gtk_widget_set_name(GtkWidget* widget, const gchar* name);
 void gtk_widget_add_events(GtkWidget* widget, gint events);
+GtkWidget* gtk_event_box_new(void);
+void gtk_event_box_set_visible_window(GtkWidget* event_box, gboolean visible_window);
 struct GtkAllocation { int x; int y; int width; int height; };
 gboolean gtk_widget_get_visible(GtkWidget* widget);
 GdkWindow* gtk_widget_get_window(GtkWidget* widget);
@@ -449,11 +455,16 @@ const char* soup_cookie_get_path(SoupCookie* cookie);
 gboolean soup_cookie_get_secure(SoupCookie* cookie);
 gboolean soup_cookie_get_http_only(SoupCookie* cookie);
 void soup_cookie_free(SoupCookie* cookie);
+struct GDateTime;
+GDateTime* soup_cookie_get_expires(SoupCookie* cookie);
+gint64 g_date_time_to_unix(GDateTime* datetime);
 
 // ==================== JAVASCRIPTCORE ====================
 struct JSCValue;
 struct JSCContext;
 gboolean jsc_value_is_string(JSCValue* value);
+gboolean jsc_value_is_boolean(JSCValue* value);
+gboolean jsc_value_to_boolean(JSCValue* value);
 gchar* jsc_value_to_string(JSCValue* value);
 JSCContext* jsc_value_get_context(JSCValue* value);
 JSCValue* jsc_value_new_string(JSCContext* context, const char* string);
@@ -532,8 +543,12 @@ enum WebKitUserScriptInjectionTime : int {
 };
 
 enum WebKitNavigationType : int {
+    WEBKIT_NAVIGATION_TYPE_LINK_CLICKED = 0,
+    WEBKIT_NAVIGATION_TYPE_FORM_SUBMITTED = 1,
     WEBKIT_NAVIGATION_TYPE_BACK_FORWARD = 2,
-    WEBKIT_NAVIGATION_TYPE_RELOAD = 3
+    WEBKIT_NAVIGATION_TYPE_RELOAD = 3,
+    WEBKIT_NAVIGATION_TYPE_FORM_RESUBMITTED = 4,
+    WEBKIT_NAVIGATION_TYPE_OTHER = 5
 };
 
 enum WebKitLoadEvent : int {
@@ -607,6 +622,8 @@ void webkit_web_context_set_cache_model(WebKitWebContext* context, WebKitCacheMo
 void webkit_web_context_clear_cache(WebKitWebContext* context);
 struct WebKitFaviconDatabase;
 void webkit_web_context_set_favicon_database_directory(WebKitWebContext* context, const gchar* path);
+void webkit_web_context_set_spell_checking_enabled(WebKitWebContext* context, gboolean enabled);
+void webkit_web_context_set_spell_checking_languages(WebKitWebContext* context, const gchar* const* languages);
 WebKitFaviconDatabase* webkit_web_context_get_favicon_database(WebKitWebContext* context);
 void webkit_favicon_database_clear(WebKitFaviconDatabase* database);
 WebKitCookieManager* webkit_web_context_get_cookie_manager(WebKitWebContext* context);
@@ -664,6 +681,19 @@ WebKitUserScript* webkit_user_script_new(const gchar* source,
 void webkit_user_script_unref(WebKitUserScript* user_script);
 void webkit_user_content_manager_add_script(WebKitUserContentManager* manager, WebKitUserScript* script);
 void webkit_user_content_manager_remove_all_scripts(WebKitUserContentManager* manager);
+struct GBytes;
+GBytes* g_bytes_new(const void* data, gsize size);
+void g_bytes_unref(GBytes* bytes);
+struct WebKitUserContentFilterStore;
+struct WebKitUserContentFilter;
+WebKitUserContentFilterStore* webkit_user_content_filter_store_new(const gchar* storage_path);
+void webkit_user_content_filter_store_save(WebKitUserContentFilterStore* store, const gchar* identifier, GBytes* source,
+                                           GCancellable* cancellable, GAsyncReadyCallback callback, gpointer user_data);
+WebKitUserContentFilter* webkit_user_content_filter_store_save_finish(WebKitUserContentFilterStore* store, GAsyncResult* result,
+                                                                      GError** error);
+void webkit_user_content_manager_add_filter(WebKitUserContentManager* manager, WebKitUserContentFilter* filter);
+void webkit_user_content_manager_remove_all_filters(WebKitUserContentManager* manager);
+void webkit_user_content_filter_unref(WebKitUserContentFilter* filter);
 gboolean webkit_user_content_manager_register_script_message_handler(WebKitUserContentManager* manager,
                                                                      const gchar* name);
 void webkit_user_content_manager_unregister_script_message_handler(WebKitUserContentManager* manager, const gchar* name);
@@ -687,6 +717,13 @@ void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, co
 void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
                                          const gchar* base_uri);
 const gchar* webkit_web_view_get_uri(WebKitWebView* web_view);
+struct WebKitWebResource;
+WebKitWebResource* webkit_web_view_get_main_resource(WebKitWebView* web_view);
+void webkit_web_resource_get_data(WebKitWebResource* resource, GCancellable* cancellable, GAsyncReadyCallback callback,
+                                  gpointer user_data);
+unsigned char* webkit_web_resource_get_data_finish(WebKitWebResource* resource, GAsyncResult* result, gsize* length, GError** error);
+struct GTlsCertificate;
+gboolean webkit_web_view_get_tls_info(WebKitWebView* web_view, GTlsCertificate** certificate, guint* errors);
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
 double webkit_web_view_get_estimated_load_progress(WebKitWebView* web_view);
 gboolean webkit_web_view_is_loading(WebKitWebView* web_view);
@@ -750,6 +787,7 @@ const gchar* webkit_uri_request_get_uri(WebKitURIRequest* request);
 WebKitURIResponse* webkit_response_policy_decision_get_response(WebKitResponsePolicyDecision* decision);
 gboolean webkit_response_policy_decision_is_mime_type_supported(WebKitResponsePolicyDecision* decision);
 const gchar* webkit_uri_response_get_suggested_filename(WebKitURIResponse* response);
+guint64 webkit_uri_response_get_content_length(WebKitURIResponse* response);
 void webkit_policy_decision_use(WebKitPolicyDecision* decision);
 void webkit_policy_decision_ignore(WebKitPolicyDecision* decision);
 void webkit_policy_decision_download(WebKitPolicyDecision* decision);
@@ -882,6 +920,7 @@ void gtk_style_context_get_color(GtkStyleContext* context, guint state, GdkRGBA*
 void g_object_get(gpointer object, const gchar* first_property_name, ...);
 void g_object_set_data(gpointer object, const gchar* key, gpointer data);
 gpointer g_object_get_data(gpointer object, const gchar* key);
+void g_object_set_data_full(gpointer object, const gchar* key, gpointer data, GDestroyNotify destroy);
 GtkSettings* gtk_settings_get_default(void);
 GtkWidget* gtk_switch_new(void);
 void gtk_switch_set_active(GtkSwitch* sw, gboolean is_active);

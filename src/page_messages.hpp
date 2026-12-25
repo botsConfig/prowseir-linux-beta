@@ -59,25 +59,25 @@ inline const std::vector<Message>& all() {
         {"import_run:", kAll}, {"import_csv:", kLinux},
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
-        {"reopen-closed", kPending}, {"reopen-closed:", kLinux},
-        {"site-pref-set:", kPending}, {"site-pref-clear:", kPending},
-        {"clear-data", kPending}, {"clear-data:", kPending}, {"clear-site-data", kPending}, {"clear-site-data:", kPending},
-        {"scroll-pos:", kPending}, {"top-site-hide:", kLinux},
-        {"bookmark-edit:", kPending}, {"bookmark-move:", kPending},
-        {"session-save", kPending}, {"session-save:", kPending}, {"session-open:", kPending}, {"session-delete:", kPending},
+        {"reopen-closed:", kLinux},
+        {"site-pref-set:", kLinux}, {"site-pref-clear:", kLinux},
+        {"clear-data", kPending}, {"clear-data:", kLinux}, {"clear-site-data", kPending}, {"clear-site-data:", kLinux},
+        {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},
+        {"bookmark-edit:", kLinux}, {"bookmark-move:", kLinux},
+        {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
         {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
-        {"cookie-delete:", kPending},
+        {"cookie-delete:", kLinux},
         {"password-generate", kPending}, {"password-generate:", kPending},
         {"history-remove:", kLinux},
         {"autofill-save:", kPending}, {"autofill-delete:", kPending}, {"autofill-delete", kPending},
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
-        {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kPending}, {"cfg_reset_defaults:", kPending},
-        {"totp-refresh", kPending}, {"totp-refresh:", kPending}, {"history-export:", kPending}, {"download-retry:", kPending},
+        {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
+        {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kPending}, {"download-retry:", kLinux},
         {"hide-element", kPending}, {"hide-element:", kPending}, {"gesture", kPending}, {"gesture:", kPending},
-        {"vault-export", kPending}, {"vault-export:", kPending}, {"import-bookmarks-html", kPending}, {"import-bookmarks-html:", kPending},
+        {"vault-export", kLinux}, {"import-bookmarks-html", kPending}, {"import-bookmarks-html:", kPending},
         {"set-default-browser", kPending}, {"set-default-browser:", kPending},
-        {"cfg_startup_url:", kPending}, {"cfg_spell_langs:", kPending}, {"cfg_filter_list:", kPending},
-        {"cfg_ask_download:", kPending}, {"cfg_adblock:", kPending}, {"cfg_spell:", kPending},
+        {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
+        {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
     };
     return list;
 }
