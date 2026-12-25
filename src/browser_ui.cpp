@@ -2712,6 +2712,82 @@ static void notice_window_if_unfocused(GtkWidget* window) {
     gtk_window_set_urgency_hint(reinterpret_cast<GtkWindow*>(window), 1);
 }
 
+// [save] A66/B91: a desktop notification through the freedesktop notification service on the session bus (GIO, no new library, no
+// GApplication). Everything is asynchronous. `on_click` runs when the user clicks the notice (the "default" action), `on_unavailable`
+// when there is no bus or no service (the caller then falls back to the toast and the window flag). Both run on the main thread and
+// only while the app is alive. The texts come from web_notice_text/download_notice_text (plain, capped, body escaped).
+static std::map<guint, std::function<void()>>& notice_click_map() {
+    static std::map<guint, std::function<void()>> m;
+    return m;
+}
+
+static void desktop_notify(const NoticeText& text, std::function<void()> on_click, std::function<void()> on_unavailable) {
+    struct Ctx {
+        std::shared_ptr<std::atomic<bool>> alive;
+        NoticeText text;
+        std::function<void()> click, unavailable;
+    };
+    auto* ctx = new Ctx{app_alive_flag(), text, std::move(on_click), std::move(on_unavailable)};
+    g_bus_get(2 /* G_BUS_TYPE_SESSION */, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
+        std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
+        GError* err = nullptr;
+        GDBusConnection* conn = g_bus_get_finish(res, &err);
+        if (err) g_error_free(err);
+        const bool alive = c->alive && c->alive->load();
+        if (!conn) { if (alive && c->unavailable) c->unavailable(); return; }
+        if (!alive) return;
+        static bool subscribed = false;
+        if (!subscribed) {
+            subscribed = true;  // one subscription for the whole run: a click on a notice, and a notice that went away
+            g_dbus_connection_signal_subscribe(conn, "org.freedesktop.Notifications", "org.freedesktop.Notifications", "ActionInvoked",
+                "/org/freedesktop/Notifications", nullptr, 0,
+                +[](GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*, GVariant* params, gpointer) {
+                    guint id = 0;
+                    const gchar* key = nullptr;
+                    g_variant_get(params, "(u&s)", &id, &key);
+                    auto it = notice_click_map().find(id);
+                    if (it == notice_click_map().end()) return;
+                    auto fn = std::move(it->second);
+                    notice_click_map().erase(it);
+                    if (key && std::string(key) == "default" && app_alive_flag() && app_alive_flag()->load() && fn) fn();
+                }, nullptr, nullptr);
+            g_dbus_connection_signal_subscribe(conn, "org.freedesktop.Notifications", "org.freedesktop.Notifications", "NotificationClosed",
+                "/org/freedesktop/Notifications", nullptr, 0,
+                +[](GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*, GVariant* params, gpointer) {
+                    guint id = 0, reason = 0;
+                    g_variant_get(params, "(uu)", &id, &reason);
+                    notice_click_map().erase(id);
+                }, nullptr, nullptr);
+        }
+        const gchar* const default_action[] = {"default", ""};
+        GVariantBuilder* hints = g_variant_builder_new(reinterpret_cast<const GVariantType*>("a{sv}"));
+        g_variant_builder_add(hints, "{sv}", "desktop-entry", g_variant_new_string("horeyeus-base"));
+        GVariant* hints_v = g_variant_builder_end(hints);
+        g_variant_builder_unref(hints);
+        GVariant* args = g_variant_new("(susss@as@a{sv}i)", "Prowseir", 0u, "horeyeus-base", c->text.summary.c_str(), c->text.body.c_str(),
+                                       g_variant_new_strv(c->click ? default_action : nullptr, c->click ? 2 : 0), hints_v, -1);
+        auto* keep = c.release();
+        g_dbus_connection_call(conn, "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+            "Notify", args, reinterpret_cast<const GVariantType*>("(u)"), 0, 5000, nullptr,
+            +[](GObject* src, GAsyncResult* r, gpointer d2) {
+                std::unique_ptr<Ctx> k(static_cast<Ctx*>(d2));
+                GError* e2 = nullptr;
+                GVariant* reply = g_dbus_connection_call_finish(reinterpret_cast<GDBusConnection*>(src), r, &e2);
+                if (e2) g_error_free(e2);
+                const bool alive2 = k->alive && k->alive->load();
+                if (!reply) { if (alive2 && k->unavailable) k->unavailable(); return; }
+                guint id = 0;
+                g_variant_get(reply, "(u)", &id);
+                g_variant_unref(reply);
+                if (alive2 && k->click && id) {
+                    auto& m = notice_click_map();
+                    if (m.size() >= 32) m.erase(m.begin());  // the oldest notice ids are the smallest
+                    m[id] = std::move(k->click);
+                }
+            }, keep);
+    }, ctx);
+}
+
 void BrowserApp::save_page_as() {
     if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;
     const std::string url = current_tab_->uri;
@@ -4951,12 +5027,25 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         const gchar* uri = webkit_web_view_get_uri(view);
         const std::string host = uri ? SitePrefs::host_of(uri) : std::string();
         if (host.empty() || g_site_prefs.permission(host, "notifications") != Perm::Allow) return 1;
-        // [save] A66: no desktop notification service is linked (no GApplication, no libnotify), so the in-window toast is the
-        // notice. Plain text, title cut at 80 and body at 200 characters (notification_line); no actions, no links.
-        const std::string clean = notification_line(host, title_fn && title_fn(notification) ? title_fn(notification) : "",
-                                                    body_fn && body_fn(notification) ? body_fn(notification) : "");
-        app->show_status_toast(clean, 7000);
-        notice_window_if_unfocused(app->window_);
+        // [save] A66: a desktop notification for a site set to Allow (title cut at 80, body at 200 characters, plain text, only the
+        // host, no links). A click presents the window and selects the tab. Isolated and Tor tabs get the toast only; so does
+        // everything when the notification service is not there.
+        const std::string ntitle = title_fn && title_fn(notification) ? title_fn(notification) : "";
+        const std::string nbody = body_fn && body_fn(notification) ? body_fn(notification) : "";
+        BrowserTab* ntab = nullptr;
+        for (const auto& t : app->tabs_) if (t->web_view == view) { ntab = t.get(); break; }
+        auto toast = [app, line = notification_line(host, ntitle, nbody)]() {
+            app->show_status_toast(line, 7000);
+            notice_window_if_unfocused(app->window_);
+        };
+        if (!ntab || ntab->isolated || ntab->tor_enabled || app->config_.tor_whole_browser) { toast(); return 1; }
+        desktop_notify(web_notice_text(host, ntitle, nbody),
+                       [app, ntab, view]() {
+                           if (!app->tab_alive(ntab) || ntab->web_view != view) return;
+                           app->select_tab(ntab);
+                           gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_));
+                       },
+                       toast);
         return 1;
     }), this);
     horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
@@ -8387,7 +8476,15 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
             c->app->update_downloads_button();
             if (g_downloads_push) g_downloads_push(true);
             if (completed) c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
-            if (completed) notice_window_if_unfocused(c->app->window_);  // [save] B91: flag the window when it is not the focused one
+            if (completed && c->app->window_ && !gtk_window_is_active(reinterpret_cast<GtkWindow*>(c->app->window_))) {
+                // [save] B91: a desktop notification (file name only) while the window is not focused. A download of an isolated or
+                // Tor tab only flags the window; so does a missing notification service. A click presents the window.
+                BrowserApp* app = c->app;
+                auto flag = [app]() { notice_window_if_unfocused(app->window_); };
+                if (g_download_private.count(c->id)) flag();
+                else desktop_notify(download_notice_text(name),
+                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag);
+            }
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 }

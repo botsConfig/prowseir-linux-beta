@@ -75,4 +75,43 @@ inline std::string notification_line(const std::string& host, const std::string&
     return out;
 }
 
+// [save] A66/B91: texts for a desktop notification sent over the freedesktop notification service. A server may
+// interpret simple markup in the BODY, so &, < and > are escaped there (the summary is plain text by the spec). Only the
+// host of a site is ever shown, never a path or a query, and only the file NAME of a download, never its folder.
+inline std::string escape_notification_body(const std::string& in) {
+    std::string out;
+    for (char c : in) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else out.push_back(c);
+    }
+    return out;
+}
+
+struct NoticeText { std::string summary, body; };
+
+// A web notification of a site set to Allow: summary = its title (at most 80 characters; the host when it has none), body =
+// its text (at most 200 characters) and, on a last line, the host.
+inline NoticeText web_notice_text(const std::string& host, const std::string& title, const std::string& body) {
+    const std::string h = clean_notification_text(host, 80);
+    NoticeText n;
+    n.summary = clean_notification_text(title, 80);
+    if (n.summary.empty()) n.summary = h;
+    const std::string b = clean_notification_text(body, 200);
+    n.body = escape_notification_body(b);
+    if (!h.empty()) n.body += (n.body.empty() ? "" : "\n") + escape_notification_body(h);
+    return n;
+}
+
+// "Download finished" for a file: the body is the file name only (the last path component, at most 200 characters).
+inline NoticeText download_notice_text(const std::string& file_name) {
+    const auto cut = file_name.find_last_of("/\\");
+    const std::string name = cut == std::string::npos ? file_name : file_name.substr(cut + 1);
+    NoticeText n;
+    n.summary = "Download finished";
+    n.body = escape_notification_body(clean_notification_text(name, 200));
+    return n;
+}
+
 }  // namespace horeyeus

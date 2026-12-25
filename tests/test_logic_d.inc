@@ -740,6 +740,26 @@ static int run_logic_d_tests() {
         CHECK(notification_line("a.example", std::string(300, 't'), std::string(300, 'b')).size() == 11 + 80 + 3 + 200, "notice: both parts capped");
     }
 
+    // ==================== [save] A66/B91: desktop notification texts ====================
+    {
+        using horeyeus::escape_notification_body;
+        using horeyeus::web_notice_text;
+        using horeyeus::download_notice_text;
+        CHECK(escape_notification_body("a & <b>c</b>") == "a &amp; &lt;b&gt;c&lt;/b&gt;", "notify body: markup characters escaped");
+        CHECK(escape_notification_body("&amp;") == "&amp;amp;", "notify body: an entity is not decoded twice");
+        const auto n = web_notice_text("shop.example", "Sale <now>", "Up to 50% & more\nlines");
+        CHECK(n.summary == "Sale <now>", "notify: the summary is the plain title");
+        CHECK(n.body == "Up to 50% &amp; more lines\nshop.example", "notify: body escaped, host on the last line");
+        CHECK(web_notice_text("a.example", "", "").summary == "a.example" && web_notice_text("a.example", "", "").body == "a.example", "notify: empty title and body show the host");
+        const auto big = web_notice_text("a.example", std::string(300, 't'), std::string(300, '<'));
+        CHECK(big.summary.size() == 80, "notify: summary capped at 80");
+        CHECK(big.body.size() == 200 * 4 + 1 + 9, "notify: body capped at 200 characters before escaping, then the host");
+        CHECK(web_notice_text("a.example", "t\x01\x1b[31m", "b\x07").summary == "t [31m" && web_notice_text("a.example", "t", "b\x07x").body == "b x\na.example", "notify: control characters stripped");
+        const auto d = download_notice_text("/home/u/Downloads/a & b.zip");
+        CHECK(d.summary == "Download finished" && d.body == "a &amp; b.zip", "notify: download shows the file name only");
+        CHECK(download_notice_text("x.zip").body == "x.zip", "notify: plain file name");
+    }
+
     // ==================== [save] whitelist entries for the handlers wired here ====================
     {
         namespace pm = horeyeus::page_messages;
