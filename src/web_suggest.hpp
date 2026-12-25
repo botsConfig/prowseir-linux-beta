@@ -275,6 +275,7 @@ inline bool web_suggest_wanted(const UserConfig& cfg, const std::string& typed, 
     const std::string t = suggest_normalize(typed);
     if (t.size() < 2 || t.size() > 256) return false;
     if (web_suggest_detail::blocked_prefix(t)) return false;
+    if (quick_answers::answer(typed)) return false;  // answered on this computer: nothing to ask
     return true;
 }
 
