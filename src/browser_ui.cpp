@@ -12,6 +12,7 @@
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
+#include "ui_keys.hpp"
 #include "site_prefs.hpp"
 #include "tools_pages.hpp"
 #include "browser_ui.hpp"
@@ -687,28 +688,38 @@ struct FindUi {
     guint last_flags = 0;
     WebKitWebView* last_view = nullptr;
     unsigned current = 0, total = 0;
+    bool counted = false;  // [keys] find fix: false until WebKit has reported the number of matches for the last search
 };
 FindUi g_find;
 
 void find_ui_refresh() {
     if (!g_find.count_label) return;
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_find.count_label),
-                       g_find.last_text.empty() ? "" : find_count_label(g_find.current, g_find.total).c_str());
+                       g_find.last_text.empty() ? "" : find_label_text(g_find.counted, g_find.current, g_find.total).c_str());
 }
 
 void ensure_find_signals(WebKitFindController* fc) {
     if (!fc || g_object_get_data(fc, "pw-find-signals")) return;
     g_object_set_data(fc, "pw-find-signals", reinterpret_cast<gpointer>(static_cast<intptr_t>(1)));
-    horeyeus_signal_connect(fc, "counted-matches", reinterpret_cast<GCallback>(+[](WebKitFindController*, guint n, gpointer) {
-        g_find.total = n;
-        if (n == 0) g_find.current = 0;
+    // [keys] find fix: webkit_find_controller_search reports its count with "found-text" (it never emits "counted-matches",
+    // which belongs to webkit_find_controller_count_matches), so both signals feed the same handler. An unknown count
+    // (G_MAXUINT) leaves the label as it is.
+    auto on_count = +[](WebKitFindController*, guint n, gpointer) {
+        unsigned total = g_find.total;
+        if (!find_total_from_webkit(n, &total)) return;
+        g_find.total = total;
+        g_find.counted = true;
+        if (total == 0) g_find.current = 0;
         else if (g_find.current < 1) g_find.current = 1;
-        else if (g_find.current > n) g_find.current = n;
+        else if (g_find.current > total) g_find.current = total;
         find_ui_refresh();
-    }), nullptr);
+    };
+    horeyeus_signal_connect(fc, "found-text", reinterpret_cast<GCallback>(on_count), nullptr);
+    horeyeus_signal_connect(fc, "counted-matches", reinterpret_cast<GCallback>(on_count), nullptr);
     horeyeus_signal_connect(fc, "failed-to-find-text", reinterpret_cast<GCallback>(+[](WebKitFindController*, gpointer) {
         g_find.total = 0;
         g_find.current = 0;
+        g_find.counted = true;
         find_ui_refresh();
     }), nullptr);
 }
@@ -6497,6 +6508,7 @@ void BrowserApp::close_find_bar() {
     gtk_widget_hide(find_bar_);
     g_find.last_text.clear();
     g_find.current = g_find.total = 0;
+    g_find.counted = false;
     find_ui_refresh();
     if (current_tab_ && current_tab_->web_view) {
         WebKitFindController* fc = webkit_web_view_get_find_controller(current_tab_->web_view);
@@ -6515,6 +6527,7 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
         webkit_find_controller_search_finish(fc);
         g_find.last_text.clear();
         g_find.current = g_find.total = 0;
+        g_find.counted = false;
         find_ui_refresh();
         return;
     }
@@ -6522,17 +6535,18 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
     const bool same = text == g_find.last_text && flags == g_find.last_flags && current_tab_->web_view == g_find.last_view;
     if (same && prev) {
         webkit_find_controller_search_previous(fc);
-        if (g_find.total > 0) g_find.current = g_find.current <= 1 ? g_find.total : g_find.current - 1;
+        g_find.current = find_step_index(g_find.current, g_find.total, false);
     } else if (same && next) {
         webkit_find_controller_search_next(fc);
-        if (g_find.total > 0) g_find.current = g_find.current >= g_find.total ? 1 : g_find.current + 1;
+        g_find.current = find_step_index(g_find.current, g_find.total, true);
     } else if (next || prev) {
         webkit_find_controller_search(fc, text.c_str(), flags, 1000);
         g_find.last_text = text;
         g_find.last_flags = flags;
         g_find.last_view = current_tab_->web_view;
         g_find.current = 1;
-        g_find.total = 0;  // counted-matches fills it in
+        g_find.total = 0;  // "found-text" fills it in
+        g_find.counted = false;
     }
     find_ui_refresh();
 }

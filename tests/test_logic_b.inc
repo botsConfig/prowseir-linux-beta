@@ -4,6 +4,7 @@
 #include "../src/search_keywords.hpp"
 #include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
+#include "../src/ui_keys.hpp"
 
 static int run_logic_b_site_prefs_tests() {
     using horeyeus::Perm;
@@ -653,6 +654,28 @@ static int run_logic_b_autosave_tests() {
     return 0;
 }
 
+// [keys] find bar counter: label text, wrap-around index, unknown counts
+static int run_logic_b_find_counter_tests() {
+    using namespace horeyeus;
+    CHECK(find_label_text(false, 1, 0) == "", "find counter: empty until counted");
+    CHECK(find_label_text(true, 0, 0) == "No matches", "find counter: counted zero is No matches");
+    CHECK(find_label_text(true, 1, 6) == "1 of 6", "find counter: 1 of 6");
+    CHECK(find_label_text(true, 3, 3) == "3 of 3", "find counter: 3 of 3");
+    CHECK(find_step_index(1, 6, true) == 2, "find step: next");
+    CHECK(find_step_index(6, 6, true) == 1, "find step: next wraps to 1");
+    CHECK(find_step_index(1, 6, false) == 6, "find step: previous wraps to last");
+    CHECK(find_step_index(4, 6, false) == 3, "find step: previous");
+    CHECK(find_step_index(0, 6, false) == 6, "find step: previous from 0 wraps");
+    CHECK(find_step_index(3, 0, true) == 0, "find step: no matches keeps 0");
+    CHECK(find_step_index(1, 1, true) == 1 && find_step_index(1, 1, false) == 1, "find step: single match");
+    unsigned t = 7;
+    CHECK(find_total_from_webkit(6, &t) && t == 6, "find total: reported count taken");
+    CHECK(find_total_from_webkit(0, &t) && t == 0, "find total: zero taken");
+    t = 9;
+    CHECK(!find_total_from_webkit(0xFFFFFFFFu, &t) && t == 9, "find total: unknown keeps the old total");
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
@@ -661,5 +684,6 @@ static int run_logic_b_tests() {
     if (run_logic_b_form_keyword_tests() != 0) return 1;
     if (run_logic_b_sessions_tests() != 0) return 1;
     if (run_logic_b_autosave_tests() != 0) return 1;
+    if (run_logic_b_find_counter_tests() != 0) return 1;
     return 0;
 }
