@@ -475,6 +475,80 @@ inline std::string download_failure_reason(const std::string& domain, int code, 
     return "Download failed";
 }
 
+// ==================== SAFE FILE NAMES ====================
+// A name a person or a web server suggested, made safe to create on Linux, macOS and Windows: only the last part
+// after any "/" or "\\" is kept; control characters are dropped; < > : " | ? * become "_"; leading dots and spaces and
+// trailing dots and spaces go; Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9) get a "_" in front; more
+// than 200 bytes are cut from the name part (never inside a UTF-8 character, the extension stays); nothing left
+// gives "download". Unlike platform::sanitize_filename this keeps letters of other alphabets and spaces.
+inline std::string sanitize_filename(const std::string& name) {
+    size_t from = name.find_last_of("/\\");
+    std::string base = from == std::string::npos ? name : name.substr(from + 1);
+    std::string out;
+    out.reserve(base.size());
+    for (unsigned char c : base) {
+        if (c < 0x20 || c == 0x7f) continue;
+        if (c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*') out.push_back('_');
+        else out.push_back(static_cast<char>(c));
+    }
+    auto trim = [&out]() {
+        const auto a = out.find_first_not_of(". ");
+        if (a == std::string::npos) { out.clear(); return; }
+        out.erase(0, a);
+        while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+    };
+    trim();
+    if (out.empty()) return "download";
+    {
+        std::string stem = out.substr(0, out.find('.'));
+        while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+        for (char& c : stem) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        const bool reserved = stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+                              ((stem.rfind("COM", 0) == 0 || stem.rfind("LPT", 0) == 0) && stem.size() == 4 && stem[3] >= '1' && stem[3] <= '9');
+        if (reserved) out.insert(out.begin(), '_');
+    }
+    constexpr size_t kMaxName = 200;
+    if (out.size() > kMaxName) {
+        const size_t dot = out.rfind('.');
+        const bool has_ext = dot != std::string::npos && dot > 0 && out.size() - dot <= 20;
+        const std::string ext = has_ext ? out.substr(dot) : std::string();
+        size_t keep = kMaxName - ext.size();
+        while (keep > 0 && (static_cast<unsigned char>(out[keep]) & 0xC0) == 0x80) --keep;
+        out = out.substr(0, keep);
+        while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+        out += ext;
+        if (out.empty()) return "download";
+    }
+    return out;
+}
+
+// ==================== MEMORY SAVER ====================
+// One open tab as the memory saver sees it. `last_active` is a unix time in seconds.
+struct TabActivity {
+    uint64_t id = 0;
+    int64_t last_active = 0;
+    bool pinned = false;
+    bool playing_audio = false;
+    bool loaded = true;
+    bool is_current = false;
+};
+
+// Ids of the tabs to unload now, longest idle first: loaded, not pinned, not playing sound, not the current tab,
+// and idle for at least `idle_minutes`. `idle_minutes <= 0` means the memory saver is off: none.
+inline std::vector<uint64_t> tabs_to_unload(const std::vector<TabActivity>& tabs, int64_t now, int idle_minutes) {
+    std::vector<uint64_t> out;
+    if (idle_minutes <= 0) return out;
+    const int64_t limit = static_cast<int64_t>(idle_minutes) * 60;
+    std::vector<const TabActivity*> due;
+    for (const TabActivity& t : tabs) {
+        if (t.pinned || t.playing_audio || t.is_current || !t.loaded) continue;
+        if (now - t.last_active >= limit) due.push_back(&t);
+    }
+    std::stable_sort(due.begin(), due.end(), [](const TabActivity* a, const TabActivity* b) { return a->last_active < b->last_active; });
+    for (const TabActivity* t : due) out.push_back(t->id);
+    return out;
+}
+
 // "Clear finished": running downloads stay in the list.
 inline void drop_finished_downloads(std::vector<DownloadItemInfo>& list) {
     list.erase(std::remove_if(list.begin(), list.end(), [](const DownloadItemInfo& d) { return d.status != "downloading"; }), list.end());

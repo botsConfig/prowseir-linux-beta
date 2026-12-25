@@ -295,5 +295,81 @@ static int run_logic_d_tests() {
               mgr.all()[0].css_code == "body{}\n", "pext: loading a file still works");
         std::filesystem::remove_all(d, ec);
     }
+
+    // ==================== B54: safe file names ====================
+    {
+        using horeyeus::port::sanitize_filename;
+        const std::vector<std::pair<std::string, std::string>> table = {
+            {"report.pdf", "report.pdf"},
+            {"my file (1).txt", "my file (1).txt"},
+            {"../../etc/passwd", "passwd"},
+            {"C:\\Users\\me\\a.txt", "a.txt"},
+            {"dir/", "download"},
+            {"a<b>c:d\"e|f?g*h.txt", "a_b_c_d_e_f_g_h.txt"},
+            {std::string("a\x01" "b\nc\x7f.txt"), "abc.txt"},
+            {std::string("nul\0byte.txt", 12), "nulbyte.txt"},
+            {".hidden", "hidden"},
+            {"...", "download"},
+            {"  . spaced.txt", "spaced.txt"},
+            {"name.txt. . ", "name.txt"},
+            {"trailing.", "trailing"},
+            {"", "download"},
+            {"/", "download"},
+            {"CON", "_CON"},
+            {"con.txt", "_con.txt"},
+            {"Nul.tar.gz", "_Nul.tar.gz"},
+            {"COM1", "_COM1"},
+            {"lpt9.log", "_lpt9.log"},
+            {"COM0", "COM0"},
+            {"COM10", "COM10"},
+            {"console.txt", "console.txt"},
+            {"caf\xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC.txt", "caf\xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC.txt"},
+        };
+        for (const auto& [in, want] : table)
+            CHECK(sanitize_filename(in) == want, "safe name of '" + in + "' gave '" + sanitize_filename(in) + "'");
+        const std::string longname = std::string(300, 'a') + ".pdf";
+        const std::string cut = sanitize_filename(longname);
+        CHECK(cut.size() == 200 && cut.substr(196) == ".pdf" && cut[0] == 'a', "safe name: long name keeps its extension");
+        const std::string utf = std::string(197, 'a') + "\xE6\x97\xA5\xE6\x97\xA5\xE6\x97\xA5.txt";  // multi-byte letters crossing the cap
+        const std::string cut2 = sanitize_filename(utf);
+        CHECK(cut2.size() <= 200 && cut2.substr(cut2.size() - 4) == ".txt", "safe name: cut keeps extension");
+        bool valid = true;
+        for (size_t i = 0; i + 4 < cut2.size(); ++i) {
+            const unsigned char c = static_cast<unsigned char>(cut2[i]);
+            if (c >= 0xE0 && c < 0xF0) { valid = i + 2 < cut2.size() && (static_cast<unsigned char>(cut2[i + 1]) & 0xC0) == 0x80 && (static_cast<unsigned char>(cut2[i + 2]) & 0xC0) == 0x80; i += 2; }
+            if (!valid) break;
+        }
+        CHECK(valid, "safe name: UTF-8 is never cut in the middle");
+        CHECK(sanitize_filename(std::string(500, 'b')).size() == 200, "safe name: no extension, capped");
+        CHECK(sanitize_filename(std::string(250, 'a') + "." + std::string(30, 'x')).size() == 200, "safe name: very long extension is cut as text");
+        CHECK(sanitize_filename(std::string(199, 'a') + " .txt") == std::string(196, 'a') + ".txt",
+              "safe name: a space before the extension is cut with the name part");
+    }
+
+    // ==================== A79: memory saver ====================
+    {
+        using horeyeus::port::TabActivity;
+        using horeyeus::port::tabs_to_unload;
+        const int64_t now = 100000;
+        auto tab = [&](uint64_t id, int64_t idle_s) { TabActivity t; t.id = id; t.last_active = now - idle_s; return t; };
+        std::vector<TabActivity> tabs = {tab(1, 3600), tab(2, 7200), tab(3, 1800), tab(4, 10)};
+        auto r = tabs_to_unload(tabs, now, 30);
+        CHECK(r.size() == 3 && r[0] == 2 && r[1] == 1 && r[2] == 3, "memory saver: idle tabs, oldest first");
+        CHECK(tabs_to_unload(tabs, now, 31).size() == 2, "memory saver: threshold in minutes");
+        CHECK(tabs_to_unload(tabs, now, 0).empty() && tabs_to_unload(tabs, now, -5).empty(), "memory saver: off when minutes <= 0");
+        tabs[1].pinned = true;
+        tabs[0].playing_audio = true;
+        tabs[2].is_current = true;
+        CHECK(tabs_to_unload(tabs, now, 1).empty(), "memory saver: pinned, playing and current tabs stay");
+        tabs[2].is_current = false;
+        tabs[2].loaded = false;
+        CHECK(tabs_to_unload(tabs, now, 1).empty(), "memory saver: already unloaded tabs are not listed again");
+        CHECK(tabs_to_unload({}, now, 10).empty(), "memory saver: no tabs");
+        std::vector<TabActivity> exact = {tab(7, 600)};
+        CHECK(tabs_to_unload(exact, now, 10).size() == 1 && tabs_to_unload(exact, now, 11).empty(), "memory saver: exactly at the limit counts");
+        std::vector<TabActivity> same = {tab(8, 900), tab(9, 900)};
+        auto tie = tabs_to_unload(same, now, 10);
+        CHECK(tie.size() == 2 && tie[0] == 8 && tie[1] == 9, "memory saver: equal idle keeps order");
+    }
     return 0;
 }
