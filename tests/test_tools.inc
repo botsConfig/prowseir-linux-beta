@@ -39,8 +39,11 @@ static int tools_test_recently_closed() {
     CHECK(html.find("just now") != std::string::npos, "recently closed: 10 s is just now");
     CHECK(html.find("data-index=\"0\"") != std::string::npos && html.find("data-index=\"2\"") != std::string::npos &&
           html.find("data-index=\"1\"") == std::string::npos, "recently closed: index is the position in the array");
-    CHECK(html.find("post('reopen_closed:'+JSON.stringify({index:") != std::string::npos, "recently closed: posts reopen_closed with the index");
+    CHECK(html.find("post('reopen-closed:'+JSON.stringify({index:") != std::string::npos, "recently closed: posts reopen-closed with the index");
     CHECK(html.find("Closed tabs (2)") != std::string::npos, "recently closed: count skips invalid items");
+    const std::string store = recently_closed_html("[{\"index\":7,\"url\":\"https://c.example/\",\"title\":\"C\",\"closed_at\":990},{\"index\":3,\"url\":\"https://d.example/\",\"title\":\"D\",\"closed_at\":900}]", 1000);
+    CHECK(store.find("data-index=\"7\"") != std::string::npos && store.find("data-index=\"3\"") != std::string::npos &&
+          store.find("data-index=\"0\"") == std::string::npos && store.find("data-index=\"1\"") == std::string::npos, "recently closed: the item's own index field is posted");
     return 0;
 }
 
@@ -66,7 +69,7 @@ static int tools_test_page_info() {
     CHECK(html.find("Camera: <strong>Allowed</strong>") != std::string::npos, "page info: permission shown");
     CHECK(html.find("User agent: <strong>&lt;i&gt;x&lt;/i&gt;</strong>") != std::string::npos, "page info: permission value escaped");
     CHECK(html.find("href=\"horeyeus://site-settings\"") != std::string::npos && html.find("Site settings") != std::string::npos, "page info: site settings link");
-    CHECK(html.find("Clear data for this site") != std::string::npos && html.find("post('clear_site_data:'+JSON.stringify({host:") != std::string::npos, "page info: clear data button posts the host");
+    CHECK(html.find("Clear data for this site") != std::string::npos && html.find("post('clear-site-data:'+JSON.stringify({host:") != std::string::npos, "page info: clear data button posts the host");
     d.secure = false;
     d.perms_json = "";
     d.cookie_count = 1;
@@ -93,14 +96,36 @@ static int tools_test_site_settings() {
     CHECK(html.find("<option value=\"150\" selected>150%</option>") != std::string::npos, "site settings: factor 1.5 read as 150%");
     CHECK(html.find("data-kind=\"camera\"") != std::string::npos && html.find("<option value=\"block\" selected>Block</option>") != std::string::npos, "site settings: camera blocked shown");
     CHECK(html.find("<option value=\"allow\" selected>Allow</option>") != std::string::npos, "site settings: location allowed shown");
-    CHECK(html.find("<option value=\"mobile\" selected>Mobile</option>") != std::string::npos, "site settings: user agent shown");
+    CHECK(html.find("data-kind=\"user_agent\"") == std::string::npos && html.find("<span class=\"muted\" style=\"word-break:break-all\">mobile</span>") != std::string::npos, "site settings: without presets the user agent is read-only text");
     CHECK(html.find("data-kind=\"microphone\"") != std::string::npos && html.find("data-kind=\"notifications\"") != std::string::npos &&
-          html.find("data-kind=\"popups\"") != std::string::npos && html.find("data-kind=\"autoplay\"") != std::string::npos &&
-          html.find("data-kind=\"user_agent\"") != std::string::npos, "site settings: all kinds present");
-    CHECK(html.find("post('site_pref_set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}))") != std::string::npos, "site settings: posts site_pref_set");
-    CHECK(html.find("post('site_pref_clear:'+JSON.stringify({host:") != std::string::npos && html.find(">Reset</button>") != std::string::npos, "site settings: reset posts site_pref_clear");
+          html.find("data-kind=\"popups\"") != std::string::npos && html.find("data-kind=\"autoplay\"") != std::string::npos, "site settings: all kinds present");
+    CHECK(html.find("post('site-pref-set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}))") != std::string::npos, "site settings: posts site-pref-set");
+    CHECK(html.find("post('site-pref-clear:'+JSON.stringify({host:") != std::string::npos && html.find(">Reset</button>") != std::string::npos, "site settings: reset posts site-pref-clear");
     const std::string arr = site_settings_html("[{\"host\":\"z.example\",\"autoplay\":\"block\"},{\"nohost\":1}]");
     CHECK(tools_count(arr, "<tr data-host=") == 1 && arr.find("id=\"no-sites\" hidden") != std::string::npos, "site settings: array form");
+    CHECK(html.find("Reader view") == std::string::npos && html.find("Hidden elements") == std::string::npos, "site settings: no reader/hidden columns without the keys");
+
+    // SitePrefs::to_json shape, with user-agent presets, reader view and hidden elements
+    const std::vector<std::array<std::string, 3>> presets = {{"default", "Default", ""}, {"mobile", "Mobile <phone>", "Mozilla/5.0 (Android)"}};
+    const std::string store =
+        "[{\"host\":\"a.example\",\"zoom\":null,\"camera\":\"ask\",\"user_agent\":\"Mozilla/5.0 (Android)\",\"reader\":true,\"hidden\":3},"
+        "{\"host\":\"b.example\",\"zoom\":110,\"user_agent\":\"\",\"reader\":false,\"hidden\":0},"
+        "{\"host\":\"c.example\",\"user_agent\":\"Weird/1.0 <x>\",\"reader\":false,\"hidden\":0}]";
+    const std::string pr = site_settings_html(store, presets);
+    CHECK(tools_count(pr, "<tr data-host=") == 3, "site settings: three rows from the store shape");
+    CHECK(pr.find("<option value=\"mobile\" selected>Mobile &lt;phone&gt;</option>") != std::string::npos, "site settings: preset with the stored ua is selected");
+    CHECK(tools_count(pr, "<option value=\"default\" selected>Default</option>") == 1, "site settings: empty ua selects the default preset");
+    CHECK(pr.find("<option value=\"\" selected disabled>Custom</option>") != std::string::npos, "site settings: unknown ua shows a Custom entry");
+    CHECK(tools_count(pr, "<option value=\"\" selected disabled>Custom</option>") == 1, "site settings: Custom only for the unmatched row");
+    CHECK(pr.find("Weird/1.0") == std::string::npos, "site settings: the custom ua string is not echoed into the page");
+    CHECK(pr.find("<th>Reader view</th>") != std::string::npos && pr.find("<th>Hidden elements</th>") != std::string::npos, "site settings: reader and hidden columns");
+    CHECK(tools_count(pr, "onchange=\"setReader(this)\" checked>") == 1 && tools_count(pr, "onchange=\"setReader(this)\">") == 2, "site settings: reader checkbox state");
+    CHECK(pr.find("kind:'reader',value:c.checked?'1':'0'") != std::string::npos, "site settings: reader posts 1 or 0");
+    CHECK(pr.find("<span class=\"h-n\">3</span> <button") != std::string::npos && tools_count(pr, "Show all again</button>") == 1, "site settings: hidden count and button only when above 0");
+    CHECK(pr.find("kind:'hidden',value:'clear'") != std::string::npos, "site settings: hidden posts clear");
+    // presets without a default entry get one
+    const std::string nodef = site_settings_html("[{\"host\":\"d.example\",\"user_agent\":\"\"}]", std::vector<std::array<std::string, 3>>{{"m", "M", "UA-M"}});
+    CHECK(nodef.find("<option value=\"default\" selected>Default</option>") != std::string::npos, "site settings: synthetic Default entry");
     return 0;
 }
 
@@ -118,7 +143,7 @@ static int tools_test_clear_data() {
     CHECK(html.find("Cookies and site data") != std::string::npos && html.find("Download list") != std::string::npos, "clear data: item labels");
     CHECK(html.find("id=\"clear-btn\" onclick=\"doClear()\" disabled>Clear</button>") != std::string::npos, "clear data: Clear starts disabled");
     CHECK(html.find("disabled=picked().length===0") != std::string::npos, "clear data: button enabled only with a ticked box");
-    CHECK(html.find("post('clear_data:'+JSON.stringify({items:items,range:") != std::string::npos, "clear data: posts clear_data");
+    CHECK(html.find("post('clear-data:'+JSON.stringify({items:items,range:") != std::string::npos, "clear data: posts clear_data");
     CHECK(valid_clear_data_payload("{\"items\":[\"history\",\"cache\"],\"range\":\"day\"}"), "clear data: good payload accepted");
     CHECK(valid_clear_data_payload("{\"range\":\"all\",\"items\":[\"closed_tabs\",\"cookies\",\"downloads\"]}"), "clear data: key order does not matter");
     CHECK(!valid_clear_data_payload(""), "clear data: empty rejected");
@@ -164,9 +189,9 @@ static int tools_test_sessions() {
     CHECK(html.find("data-name=\"Q&quot;uote\"") != std::string::npos, "sessions: attribute escaped");
     CHECK(tools_count(html, ">Open</button>") == 4, "sessions: Open per row (three rows plus the template)");
     CHECK(html.find("Save current tabs as&hellip;") != std::string::npos && html.find(">Save</button>") != std::string::npos, "sessions: save field and button");
-    CHECK(html.find("post('session_save:'+JSON.stringify({name:name}))") != std::string::npos, "sessions: posts session_save");
-    CHECK(html.find("post('session_open:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session_open");
-    CHECK(html.find("post('session_delete:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session_delete");
+    CHECK(html.find("post('session-save:'+JSON.stringify({name:name}))") != std::string::npos, "sessions: posts session-save");
+    CHECK(html.find("post('session-open:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session-open");
+    CHECK(html.find("post('session-delete:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session-delete");
     CHECK(html.find("Yes, delete") != std::string::npos && html.find("confirm(") == std::string::npos, "sessions: in-page confirm row");
     return 0;
 }
@@ -189,9 +214,342 @@ static int tools_test_cookies() {
     CHECK(html.find("<b>x") == std::string::npos && html.find("&lt;b&gt;x") != std::string::npos, "cookies: name escaped");
     CHECK(html.find("data-domain=\".b.example&quot;\"") != std::string::npos, "cookies: domain attribute escaped");
     CHECK(html.find("id=\"ck-q\"") != std::string::npos, "cookies: search box");
-    CHECK(html.find("post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}))") != std::string::npos, "cookies: posts per-cookie delete");
-    CHECK(html.find("post('cookie_delete:'+JSON.stringify({domain:s.dataset.domain}))") != std::string::npos, "cookies: posts per-site delete");
+    CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:r.dataset.domain||s.dataset.domain,name:r.dataset.name}))") != std::string::npos, "cookies: posts per-cookie delete");
+    CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain}))") != std::string::npos, "cookies: posts per-site delete");
     CHECK(html.find("Delete all") != std::string::npos && html.find("Yes, delete all") != std::string::npos, "cookies: delete all with confirmation");
+    // groups as cookies_to_json gives them, kept as given (also a site that appears twice and a group without cookies)
+    const std::string grouped =
+        "[{\"site\":\"z.example\",\"cookies\":[{\"domain\":\".z.example\",\"name\":\"a\",\"path\":\"/\",\"expires\":1767225600,\"secure\":true,\"httpOnly\":true}]},"
+        "{\"site\":\"<m>.example\",\"cookies\":[{\"domain\":\"sub.<m>.example\",\"name\":\"b\",\"expires\":0,\"secure\":false,\"httpOnly\":false},"
+        "{\"domain\":\"<m>.example\",\"name\":\"c\"}]},{\"site\":\"empty.example\",\"cookies\":[]}]";
+    const std::string g = cookies_html(grouped);
+    CHECK(tools_count(g, "<details class=\"ck\"") == 3, "cookies: grouped input keeps its groups");
+    CHECK(g.find("data-domain=\"z.example\"") != std::string::npos && g.find("data-domain=\".z.example\"") != std::string::npos, "cookies: site and cookie domains");
+    CHECK(g.find("z.example</strong>") < g.find("&lt;m&gt;.example</strong>"), "cookies: group order is kept");
+    CHECK(g.find("<m>") == std::string::npos && g.find("data-domain=\"sub.&lt;m&gt;.example\"") != std::string::npos, "cookies: grouped values escaped, own domain on the row");
+    CHECK(g.find("Flags: Secure, HttpOnly") != std::string::npos && g.find("Flags: none") != std::string::npos, "cookies: httpOnly flag read");
+    CHECK(g.find("3 sites &middot; 3 cookies") != std::string::npos, "cookies: grouped totals");
+    return 0;
+}
+
+static std::string tools_qr_text(int n) {
+    std::string s;
+    for (int i = 0; i < n; ++i) s.push_back(static_cast<char>(33 + (i * 37 + i / 3) % 90));
+    return s;
+}
+
+// Reference matrices made with libqrencode (byte mode, level M) for the same text.
+struct ToolsQrRef { const char* label; std::string text; int version; std::vector<std::string> rows; };
+static std::vector<ToolsQrRef> tools_qr_refs() {
+    std::vector<ToolsQrRef> v;
+    v.push_back({"HELLO", "HELLO", 1, {
+        "111111101001001111111",
+        "100000101111001000001",
+        "101110100010101011101",
+        "101110101010101011101",
+        "101110100001001011101",
+        "100000100001101000001",
+        "111111101010101111111",
+        "000000001001100000000",
+        "101101110101101001011",
+        "011011010111111001100",
+        "100010100101000000011",
+        "101100010001001111010",
+        "010111111000100100101",
+        "000000001111001000101",
+        "111111101001100100000",
+        "100000101010000111110",
+        "101110100000111111011",
+        "101110101011001011110",
+        "101110101100101100100",
+        "100000100010010110001",
+        "111111101010010100000",
+    }});
+    v.push_back({"https://prow", "https://prowseir.example/qr?x=1", 3, {
+        "11111110101100011111101111111",
+        "10000010101010110110101000001",
+        "10111010000001110001001011101",
+        "10111010101110001100101011101",
+        "10111010001111000101001011101",
+        "10000010001110100011101000001",
+        "11111110101010101010101111111",
+        "00000000111101100110000000000",
+        "10110111001111101100001001011",
+        "00011100101100011111101110001",
+        "00000110101110110010000010110",
+        "00010000100011110011010100001",
+        "11111010000100001100000101100",
+        "01010000110111000111001000111",
+        "11010011110100100001011110111",
+        "11001101001001010000000100010",
+        "10011110010110000011010111010",
+        "00010001110011000010100101110",
+        "10111110101110000110111000100",
+        "00110000000110011100010100100",
+        "01010111001011011101111111100",
+        "00000000100111110100100011111",
+        "11111110100111001011101011010",
+        "10000010110010001010100011010",
+        "10111010001100111100111110101",
+        "10111010111010110010010011010",
+        "10111010101001000000110100101",
+        "10000010011101011010110011010",
+        "11111110101110111000101101010",
+    }});
+    v.push_back({"!Fk7/'Mr=c.S", tools_qr_text(50), 4, {
+        "111111100010111111110010001111111",
+        "100000101101101100111011101000001",
+        "101110100101011011111000101011101",
+        "101110100100111011101110101011101",
+        "101110101011101010101001101011101",
+        "100000100000000111011111001000001",
+        "111111101010101010101010101111111",
+        "000000000001011101110101100000000",
+        "101010100110100001100101000010010",
+        "111001001111110111000000101000000",
+        "100110110000101000101000011110011",
+        "101110011010011001110110000010000",
+        "001100101100101010101110101000000",
+        "000111001001101110111000101000110",
+        "011010101110100110011010001011011",
+        "011010010011110011001110111101000",
+        "101100101110001100010110001010001",
+        "100100011000000000101011101001101",
+        "010101100100010001000010101101001",
+        "111011010011111010000100100001011",
+        "111110110011011000011001111011010",
+        "000111011110010101010101100001111",
+        "101011110101110000101000010110001",
+        "011011010010011101101111000000011",
+        "100110100101101011011000111110101",
+        "000000001101111011111011100010011",
+        "111111100011111010100001101011011",
+        "100000100011001001111111100010000",
+        "101110101110111010100100111111100",
+        "101110100010110111100010100110101",
+        "101110101000101111000110100011001",
+        "100000100000010011100101100100010",
+        "111111101001000110001110100101011",
+    }});
+    v.push_back({"!Fk7/'Mr=c.S", tools_qr_text(110), 7, {
+        "111111100010101011101010001010111100101111111",
+        "100000101010000110101101110000010001001000001",
+        "101110101011101011010001100111111101001011101",
+        "101110101000010110111000111111011101101011101",
+        "101110100100110011011111100111111011101011101",
+        "100000100110011111001000110111100100001000001",
+        "111111101010101010101010101010101010101111111",
+        "000000001110111000011000100110001111000000000",
+        "100000101010010001011111100001000000011001110",
+        "011010001000010110101001101101110110101011001",
+        "110111101111001100010100111111111111101010010",
+        "110011011001001010100101100000011000011110110",
+        "010011110110101101101011100001111010000110011",
+        "100010010111100010000111000011100100110110110",
+        "001010101100011000011110101010111001111111110",
+        "100101010011000101011101111100001111101010110",
+        "111001110111100111101101011101110101011000011",
+        "110010000100101001011100100010110100110111101",
+        "001101101011110000010000110010010111010010101",
+        "001000010000110011000101111111010000110001100",
+        "001111111010101001111111101101110000111111011",
+        "111010001111111100011000110100111010100011100",
+        "110010101010000010101010100100011011101010010",
+        "100110001011001011111000101000110000100011110",
+        "101011111011011001101111100011101000111111010",
+        "001111000110110101110000010101101001001100001",
+        "000011110101100011101111101001001110010111100",
+        "010011000111011011110001110010100110011001100",
+        "011011111110101110000100111101010110010001111",
+        "111100001111100000001111010001111001111101001",
+        "100101111101100100101001101011001101101000111",
+        "111011001001101111111101000011111011000101100",
+        "111001101011010100110100001001110000110111110",
+        "010110011100011000000001011111110110111110010",
+        "000010111110110000001100000101100110010000000",
+        "011110000011101010100101100110001111000101110",
+        "100110110000001101001111101011111011111111111",
+        "000000001010110010011000100101101101100010000",
+        "111111100010100011001010110010100110101011010",
+        "100000100101100111111000101001110101100010110",
+        "101110100010010001001111110101100111111111000",
+        "101110100110111010110001000011111100001111001",
+        "101110100000111010101010110101100011111010001",
+        "100000100100111011001001010110000001000010100",
+        "111111101111000111010111100101110000011100010",
+    }});
+    v.push_back({"!Fk7/'Mr=c.S", tools_qr_text(150), 8, {
+        "1111111001110100111001000100011100010100101111111",
+        "1000001000110100001110110110101000110111101000001",
+        "1011101010001101010011111001101110000001101011101",
+        "1011101011110001111100011110011000011001001011101",
+        "1011101011110001001001111110001110010100001011101",
+        "1000001011010000101101100010100010010010001000001",
+        "1111111010101010101010101010101010101010101111111",
+        "0000000010010100001000100010100001110111000000000",
+        "1011111000101101100011111110010100011101001111100",
+        "1111010001001001011101000101111010001100011101010",
+        "0101101011011100011010110101010101011110100001001",
+        "0010100001101110110010001100111010010011011100011",
+        "0011001011100010100001111111000101001000110100111",
+        "0100110110101000100111001100111111011101011101001",
+        "0000111101011011101010100000011011100100001001011",
+        "1011010111111111111110011001011010001010110011011",
+        "0101101100100000101000111010000001011001001101101",
+        "1000010001000111001101110000111101011100001110000",
+        "1100001100100101000100001010000100100011010101111",
+        "0010010010000101101100000000110011110111111010010",
+        "0110111110111010001100011011001101101011110001100",
+        "1000100110000101110100011000011101010100001001011",
+        "1010111110001001100011111111011101101100111110011",
+        "1010100011110000111011100010001010011001100010010",
+        "0100101011010011011111101010011000011110101010000",
+        "0010100010110110110100100010001110010000100010000",
+        "1010111111010101100111111110110011110111111110011",
+        "1110000001010110010110000111100110100110000110001",
+        "1110101100011001111001000010010000111101111001001",
+        "1101010011001000011001101001101000001000110101100",
+        "1001011000111101110100010001000000011011001010101",
+        "1000110111000110011010101011100100100110110100000",
+        "0111001010010001111011010001010100101101110110011",
+        "0010110111111000011001111111001000000000111001110",
+        "0010111011111000101101110100110001110111011010101",
+        "0111110000000111010010001010101000010000010101010",
+        "1010011001011101000110110110011100011111111000110",
+        "0010100111100000101001101101011010000101110100000",
+        "0100011111110111111110001100110011010110111101101",
+        "0111000010101100110110000101110101100110011001010",
+        "1110001100000001011001111111001101101011111111110",
+        "0000000010111000100101100010011101010101100011001",
+        "1111111000010110001010101011000100101010101010011",
+        "1000001011011000010011100011011110001011100010011",
+        "1011101011110101000010111110010100011101111111111",
+        "1011101011101111011101101110111110011100001101011",
+        "1011101011111100111000011100001010100000000100000",
+        "1000001001001111011101010100011110011011111110001",
+        "1111111011010000111100001010010000011101001100111",
+    }});
+    v.push_back({"!Fk7/'Mr=c.S", tools_qr_text(213), 10, {
+        "111111101001000110111010110001110101100111110011001111111",
+        "100000101010100011100110001101100011110010011101001000001",
+        "101110100010010110100101100010111001110011011011001011101",
+        "101110101111111110111100111000010010100001010001001011101",
+        "101110100000011010111010001111110101001100001001001011101",
+        "100000100000100101000010111000110100101000000110001000001",
+        "111111101010101010101010101010101010101010101010101111111",
+        "000000001000100011001001011000110111001101000110000000000",
+        "101101110100101100010111001111100011000110100110101001011",
+        "011100010111101000001011101111110001000000101001100000001",
+        "010000111010110001001100001010001010000110110011110101011",
+        "011100010010100111000110010010111011110000001101000101001",
+        "000101101101011000100101101001000110111001010011001101110",
+        "100011010011011000111000000000001100011001011100001111100",
+        "000110110001001111110101100111010000001100101111011011010",
+        "110111000100010100000000010001111100110010001111111101110",
+        "111100110010110100100000000100101110001100001011101101011",
+        "000111011100111110111011001101001111000100001110010011001",
+        "001111100100101000100101111100111001101111001101001111110",
+        "100011011111111110010011111011101100011011110011010100010",
+        "000010111110001111101010101110000111000111110101100110001",
+        "000011000011111101001001100000111000110000101100110010101",
+        "001110110101001100001011011000101000011101100111110100001",
+        "111110011100110011001000100101110010111101110100001111011",
+        "010101111110101000011110001000010101111000110001011000111",
+        "100010010100011101010111001001010000111110011001011100110",
+        "011011111001011101001111101111100100011011111000111110010",
+        "101110001011110000010111101000110101011111011100100010110",
+        "011110101000111100010000101010111100011000001110101010110",
+        "110110001001101110001100001000110011000001001011100011110",
+        "000011111010111001011101101111111110110100000110111111110",
+        "001001010101011010101010000000100100100110101101100001011",
+        "100110111000110110101100100001100101010011100010110000110",
+        "110100001100011100000110101101011101010001111000100001010",
+        "000100100110000111001100100111000111101000011111111110110",
+        "010001000001010101101101100100111000111011000110100101010",
+        "011000110101111000100101011110110000110001110000000011000",
+        "011001000011010111100101000000011001101100000100111101001",
+        "100000101001100001100010100111011000101111000001000000000",
+        "111010011111111101010011001111001111001101101001000011101",
+        "000001110101100010001101000111001011010101111111011011100",
+        "110100001010100111001111011010110111010111000111101011000",
+        "100110111111000001110101001011101110001110110001010000010",
+        "001111010000011101001101001101110011001101010010101110011",
+        "101001101110010010110101001010000101000111000010110100111",
+        "100010000101100001000011100001001001000110111000011101101",
+        "101001111100000010001110011010001010000110101000001110111",
+        "111110011100001110101010011111011101010000001101101001001",
+        "000000110111100100001110011111100001101001010110111111110",
+        "000000001110001011110100011000111101011101011100100011100",
+        "111111101010110100101110001010110111101100101111101011010",
+        "100000101001101011001100101000111100100011101111100011101",
+        "101110100111000111001100001111101110010101001101111111011",
+        "101110101111100111010101011110101110100101010110100101010",
+        "101110101111100001000110001001111001101111011100100100100",
+        "100000100011010111010001111110001100011011110010001101001",
+        "111111101110110001111110100001000011000010110101011111100",
+    }});
+    return v;
+}
+
+static int tools_test_qr() {
+    using namespace horeyeus;
+    namespace q = qr_detail;
+    // format information for level M, masks 0-7 (ISO/IEC 18004 table C.1)
+    const unsigned fmt[8] = {0x5412, 0x5125, 0x5E7C, 0x5B4B, 0x45F9, 0x40CE, 0x4F97, 0x4AA0};
+    for (int m = 0; m < 8; ++m) CHECK(q::format_bits(m) == fmt[m], "qr: format bits for mask " + std::to_string(m));
+    // version information (table D.1)
+    CHECK(q::version_bits(7) == 0x07C94 && q::version_bits(8) == 0x085BC && q::version_bits(9) == 0x09A99 && q::version_bits(10) == 0x0A4D3, "qr: version bits 7-10");
+    // version selection by byte length at level M
+    const int caps[10] = {14, 26, 42, 62, 84, 106, 122, 152, 180, 213};
+    for (int v = 1; v <= 10; ++v) {
+        CHECK(q::byte_capacity(v) == caps[v - 1], "qr: capacity of version " + std::to_string(v));
+        CHECK(q::version_for_length(static_cast<size_t>(caps[v - 1])) == v, "qr: longest text of version " + std::to_string(v));
+        if (v < 10) CHECK(q::version_for_length(static_cast<size_t>(caps[v - 1]) + 1) == v + 1, "qr: one byte more moves to the next version");
+    }
+    CHECK(q::version_for_length(214) == 0 && qr_svg(std::string(214, 'a')).empty(), "qr: too long text gives no code");
+    CHECK(qr_svg("").empty(), "qr: empty text gives no code");
+    // Reed-Solomon: the "HELLO WORLD" 1-M example (data codewords, then ten check bytes)
+    const std::vector<unsigned char> hello = {32, 91, 11, 120, 209, 114, 220, 77, 67, 64, 236, 17, 236, 17, 236, 17};
+    const std::vector<unsigned char> hello_ec = {196, 35, 39, 119, 235, 215, 231, 226, 93, 23};
+    CHECK(q::rs_remainder(hello, 10) == hello_ec, "qr: Reed-Solomon check bytes of the HELLO WORLD example");
+    // the whole module matrix against libqrencode for six texts (versions 1, 3, 4, 7, 8, 10; blocks of equal and unequal size)
+    for (const auto& ref : tools_qr_refs()) {
+        int ver = 0, mask = 0;
+        const auto m = qr_matrix(ref.text, &ver, &mask);
+        CHECK(ver == ref.version, std::string("qr: version of ") + ref.label);
+        CHECK(m.size() == ref.rows.size(), std::string("qr: size of ") + ref.label);
+        bool same = true;
+        for (size_t y = 0; y < m.size() && same; ++y)
+            for (size_t x = 0; x < m.size(); ++x)
+                if ((ref.rows[y][x] == '1') != m[y][x]) { same = false; break; }
+        CHECK(same, std::string("qr: module matrix equals the reference for ") + ref.label + " (version " + std::to_string(ver) + ", mask " + std::to_string(mask) + ")");
+    }
+    // function patterns: finder corners, timing, dark module
+    const auto m1 = qr_matrix("HELLO");
+    CHECK(m1.size() == 21 && m1[0][0] && m1[0][6] && !m1[1][1] && m1[2][2] && m1[0][20] && m1[20][0] && m1[13][8], "qr: finder patterns and the dark module");
+    // svg
+    const std::string svg = qr_svg("HELLO");
+    CHECK(svg.rfind("<svg ", 0) == 0 && svg.find("viewBox=\"0 0 29 29\"") != std::string::npos && svg.find("<path") != std::string::npos && svg.find("</svg>") != std::string::npos, "qr: svg shape and quiet zone");
+    CHECK(svg.find("<script") == std::string::npos, "qr: svg has no script");
+    return 0;
+}
+
+static int tools_test_privacy_report() {
+    using namespace horeyeus;
+    const std::string empty = privacy_report_html("{\"blocked_total\":0,\"top_blocked\":[],\"cookie_sites\":0,\"cookies_total\":0}");
+    CHECK(empty.find("Nothing has been blocked yet this session.") != std::string::npos, "privacy report: empty state");
+    CHECK(privacy_report_html("garbage").find("Nothing has been blocked yet this session.") != std::string::npos, "privacy report: bad json is the empty state");
+    const std::string json = "{\"blocked_total\":42,\"top_blocked\":[[\"track.example\",30],[\"<b>ads.example\",12],{\"domain\":\"obj.example\",\"count\":2},5],\"cookie_sites\":4,\"cookies_total\":17}";
+    const std::string html = privacy_report_html(json);
+    CHECK(html.find("Nothing has been blocked") == std::string::npos, "privacy report: no empty state with data");
+    CHECK(html.find(">42</strong>") != std::string::npos, "privacy report: blocked total");
+    CHECK(html.find("<tr><td style=\"word-break:break-all\">track.example</td><td>30</td></tr>") != std::string::npos, "privacy report: top domain row");
+    CHECK(html.find("<b>ads.example") == std::string::npos && html.find("&lt;b&gt;ads.example</td><td>12</td>") != std::string::npos, "privacy report: domain escaped");
+    CHECK(html.find("obj.example</td><td>2</td>") != std::string::npos, "privacy report: object entries accepted");
+    CHECK(tools_count(html, "<tr><td") == 3, "privacy report: invalid entries skipped");
+    CHECK(html.find("17 cookies from 4 sites") != std::string::npos, "privacy report: cookie summary");
+    CHECK(html.find("href=\"horeyeus://site-settings\"") != std::string::npos && html.find("href=\"horeyeus://cookies\"") != std::string::npos &&
+          html.find("href=\"horeyeus://clear-data\"") != std::string::npos, "privacy report: links");
     return 0;
 }
 
@@ -204,5 +562,7 @@ static int run_tools_tests() {
     if (int r = tools_test_shortcuts_help()) return r;
     if (int r = tools_test_sessions()) return r;
     if (int r = tools_test_cookies()) return r;
+    if (int r = tools_test_qr()) return r;
+    if (int r = tools_test_privacy_report()) return r;
     return 0;
 }
