@@ -362,5 +362,20 @@ static int r2_import_tests() {
         CHECK(st.find("Imported 3 &lt;b&gt;bookmarks&lt;/b&gt;") != std::string::npos && st.find("Imported 3 <b>") == std::string::npos,
               "import page: the status text is shown escaped");
     }
+
+    // ---- a query string on the import and setup pages (Linux routing: the scheme handler cuts at ? and #, the
+    // source check is a prefix check, and horeyeus://act/ gives the page back its full URL) ----
+    {
+        const auto act = horeyeus::page_actions::parse_act(
+            "horeyeus://act/?t=tok&m=import_run%3A0%26bh&n=x&back=horeyeus%3A%2F%2Fimport%2F%3Ffrom%3Dsetup", "tok");
+        CHECK(act.ok && act.back == "horeyeus://import/?from=setup" && act.back.rfind("horeyeus://import", 0) == 0,
+              "import act: the page URL with ?from=setup comes back whole and still passes the import source check");
+        const auto act2 = horeyeus::page_actions::parse_act("horeyeus://act/?t=tok&m=x&back=horeyeus%3A%2F%2Fonboarding%2F%3Fstep%3Dlook", "tok");
+        CHECK(act2.ok && act2.back == "horeyeus://onboarding/?step=look", "onboarding act: ?step=look is kept");
+        horeyeus::UserConfig cfg;
+        const std::string imp = horeyeus::build_import_page_html({}, cfg, true, true);
+        CHECK(imp.find("new URLSearchParams") == std::string::npos && imp.find("location.search") != std::string::npos,
+              "import page reads ?from=setup from location.search");
+    }
     return 0;
 }
