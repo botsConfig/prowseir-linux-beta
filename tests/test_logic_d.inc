@@ -371,5 +371,89 @@ static int run_logic_d_tests() {
         auto tie = tabs_to_unload(same, now, 10);
         CHECK(tie.size() == 2 && tie[0] == 8 && tie[1] == 9, "memory saver: equal idle keeps order");
     }
+
+    // ==================== B53: https first and the http fallback ====================
+    {
+        using namespace horeyeus;
+        const std::vector<std::pair<std::string, std::string>> first = {
+            {"example.org", "https://example.org"},
+            {"example.org/a?b=1", "https://example.org/a?b=1"},
+            {"  example.org:8443/x ", "https://example.org:8443/x"},
+            {"http://example.org", "http://example.org"},
+            {"https://example.org", "https://example.org"},
+            {"HTTP://Example.org/A", "HTTP://Example.org/A"},
+            {"localhost:3000", "http://localhost:3000"},
+            {"192.168.0.2", "http://192.168.0.2"},
+            {"[::1]:8080", "http://[::1]:8080"},
+            {"printer.local", "http://printer.local"},
+            {"intranet/", "http://intranet/"},
+            {"hello world", "hello world"},
+            {"intranet", "intranet"},
+            {"3.14", "3.14"},
+            {"file:///tmp/a.html", "file:///tmp/a.html"},
+            {"about:blank", "about:blank"},
+            {"horeyeus://settings", "horeyeus://settings"},
+            {"javascript:alert(1)", "javascript:alert(1)"},
+            {"", ""},
+            {"?example.org", "?example.org"},
+        };
+        for (const auto& [in, want] : first)
+            CHECK(https_first(in) == want, "https_first('" + in + "') gave '" + https_first(in) + "'");
+        // normalize_browser_input agrees for scheme-less web addresses: nothing changes for them.
+        UserConfig cfg;
+        for (const char* in : {"example.org", "example.org:8443/x", "localhost", "10.0.0.1:80", "nas.local"})
+            CHECK(https_first(in) == normalize_browser_input(in, cfg), std::string("https_first matches the address bar for ") + in);
+
+        const std::string gio = "g-io-error-quark";
+        CHECK(http_fallback_for("https://example.org/a?b=1#f", gio, 39, false) == std::optional<std::string>("http://example.org/a?b=1#f"), "fallback: refused");
+        CHECK(http_fallback_for("https://example.org", gio, 24, false) == std::optional<std::string>("http://example.org"), "fallback: timed out");
+        CHECK(http_fallback_for("https://example.org/", gio, 37, false).has_value() && http_fallback_for("https://example.org/", gio, 38, false).has_value(),
+              "fallback: host and network unreachable");
+        CHECK(!http_fallback_for("https://example.org/", gio, 39, true).has_value(), "fallback: never after a TLS error");
+        CHECK(!http_fallback_for("https://example.org/", "other", 0, true, "Connection refused").has_value(), "fallback: tls_error wins over a refused message");
+        CHECK(!http_fallback_for("https://example.org/", gio, 28, false).has_value(), "fallback: host not found is not connection-level");
+        CHECK(!http_fallback_for("https://example.org/", gio, 0, false).has_value() && !http_fallback_for("https://example.org/", gio, 19, false).has_value(),
+              "fallback: other errors");
+        CHECK(!http_fallback_for("https://example.org:8443/", gio, 39, false).has_value(), "fallback: never for another port");
+        CHECK(http_fallback_for("https://example.org:443/x", gio, 39, false) == std::optional<std::string>("http://example.org/x"), "fallback: port 443 is dropped");
+        CHECK(!http_fallback_for("http://example.org/", gio, 39, false).has_value(), "fallback: never twice (http input)");
+        CHECK(!http_fallback_for("ftp://example.org/", gio, 39, false).has_value() && !http_fallback_for("https://", gio, 39, false).has_value() &&
+              !http_fallback_for("https://exa mple.org/", gio, 39, false).has_value(), "fallback: only web addresses");
+        CHECK(http_fallback_for("https://example.org/", "webkit-network-error-quark", 399, false, "Could not connect to host: Connection refused").has_value(),
+              "fallback: message says refused");
+        CHECK(!http_fallback_for("https://example.org/", "webkit-network-error-quark", 399, false, "TLS handshake failed: connection refused").has_value(),
+              "fallback: message mentions TLS");
+        CHECK(!http_fallback_for("https://example.org/", "webkit-network-error-quark", 399, false, "The certificate is not trusted").has_value() &&
+              !http_fallback_for("https://example.org/", "webkit-network-error-quark", 399, false).has_value(), "fallback: unknown failure");
+    }
+
+    // ==================== B83: intranet candidate ====================
+    {
+        using horeyeus::intranet_candidate;
+        const std::vector<std::pair<std::string, std::optional<std::string>>> table = {
+            {"router", "http://router/"}, {"nas-2", "http://nas-2/"}, {"a1", "http://a1/"}, {"  intranet ", "http://intranet/"},
+            {std::string(63, 'a'), "http://" + std::string(63, 'a') + "/"},
+            {std::string(64, 'a'), std::nullopt}, {"a", std::nullopt}, {"", std::nullopt}, {"   ", std::nullopt},
+            {"Router", std::nullopt}, {"1router", std::nullopt}, {"-router", std::nullopt}, {"router-", std::nullopt},
+            {"my.router", std::nullopt}, {"two words", std::nullopt}, {"router/", std::nullopt}, {"router:80", std::nullopt},
+            {"r\xC3\xA9seau", std::nullopt}, {"under_score", std::nullopt}, {"http://x", std::nullopt},
+        };
+        for (const auto& [in, want] : table) CHECK(intranet_candidate(in) == want, "intranet candidate for '" + in + "'");
+        // It only suggests: the address bar still searches for the word.
+        horeyeus::UserConfig cfg;
+        CHECK(horeyeus::normalize_browser_input("router", cfg) == cfg.search_url_for("router"), "intranet candidate does not change the route");
+    }
+
+    // ==================== B74: what goes into the history ====================
+    {
+        using horeyeus::should_record_history;
+        for (const char* u : {"http://example.org/", "https://example.org/a?b#c", "file:///home/u/a.html", "HTTPS://Example.org", "http://localhost:3000/"})
+            CHECK(should_record_history(u, false), std::string("recorded: ") + u);
+        for (const char* u : {"", "horeyeus://settings/", "prowseir://settings/", "goudp://127.0.0.1:1/x", "go://example.org/app.wasm", "about:blank",
+                              "data:text/html,hi", "blob:https://example.org/uuid", "javascript:alert(1)", "view-source:https://example.org/",
+                              "ftp://example.org/", "example.org", "mailto:a@b.c"})
+            CHECK(!should_record_history(u, false), std::string("not recorded: ") + u);
+        CHECK(!should_record_history("https://example.org/", true) && !should_record_history("file:///a", true), "isolated and Tor tabs record nothing");
+    }
     return 0;
 }

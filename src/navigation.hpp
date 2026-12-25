@@ -8,6 +8,7 @@
 #include <array>
 #include <cctype>
 #include <filesystem>
+#include <optional>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -418,6 +419,94 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
 
     // Unknown protocols (including javascript:/data:) are search text, never executable URLs.
     return cfg.search_url_for(url_encode(s));
+}
+
+// ==================== HTTPS FIRST, FALLBACK, INTRANET HINT, HISTORY RULE ====================
+// What the address bar does today with input that has no scheme (unchanged by these helpers): a web address
+// ("example.org", "example.org:8443/x") becomes https://...; localhost, [::1], 127.0.0.1, any IPv4 literal and
+// names ending in .local, .localhost or .lan become http://...; "word/" becomes http://word/; everything else
+// is a search. An explicit http:// or https:// typed by the user is kept as typed.
+//
+// https_first(typed): the address a scheme-less web address opens, per those rules, and nothing else: input that
+// already has a scheme (http://, https://, file://, ...), searches, and internal pages come back exactly as typed.
+inline std::string https_first(const std::string& typed_url) {
+    const auto first = typed_url.find_first_not_of(" \t\r\n\f\v");
+    if (first == std::string::npos) return typed_url;
+    const std::string t = typed_url.substr(first, typed_url.find_last_not_of(" \t\r\n\f\v") - first + 1);
+    const auto scheme_end = t.find("://");
+    if (scheme_end != std::string::npos && t.find_first_of("/?#") >= scheme_end) return typed_url;  // explicit scheme
+    if (t.find_first_of(" \t\r\n\f\v<>\"'\\") != std::string::npos) return typed_url;
+    if (t.front() == '?') return typed_url;
+    const UserConfig cfg;  // the default configuration: tracking parameters untouched
+    const std::string resolved = normalize_browser_input(t, cfg);
+    if (resolved == cfg.search_url_for(url_encode(t))) return typed_url;  // it would be a search
+    if (resolved.rfind("https://", 0) == 0 || resolved.rfind("http://", 0) == 0) return resolved;
+    return typed_url;
+}
+
+// http_fallback_for(https_url, error_domain, error_code, tls_error, message): when an https:// address that the
+// browser chose by itself (a scheme-less address, see https_first) could not be reached, the http:// address to
+// offer instead; nullopt when no fallback is allowed. Allowed only for connection-level failures:
+//   GIO errors (domain "g-io-error-quark"): CONNECTION_REFUSED 39, TIMED_OUT 24, HOST_UNREACHABLE 37,
+//   NETWORK_UNREACHABLE 38. Any other domain counts only when `message` says refused / timed out / unreachable
+//   (WebKitGTK reports libsoup failures that way) and says nothing about TLS, SSL, certificates or handshakes.
+// Never when `tls_error` is true, never for an address with a port other than 443, never for a name that does not
+// parse as a web address. The caller must call this only for the original https:// address of a navigation and only
+// once: the result is an http:// address, and an http:// address gives nullopt, so a fallback is never repeated.
+// The caller must not use it for an https:// address the user typed explicitly.
+inline std::optional<std::string> http_fallback_for(const std::string& https_url, const std::string& error_domain,
+                                                    int error_code, bool tls_error, const std::string& message = {}) {
+    if (tls_error) return std::nullopt;
+    if (https_url.size() < 9 || !std::equal(https_url.begin(), https_url.begin() + 8, "https://",
+            [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; })) return std::nullopt;
+    const WebAddress a = parse_web_address(https_url);
+    if (!a.valid || !a.port.empty()) return std::nullopt;  // the parser drops :443; any other port stays
+    auto lower = [](std::string x) {
+        for (char& c : x) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return x;
+    };
+    const std::string d = lower(error_domain), m = lower(message);
+    auto has = [&](const char* needle) { return m.find(needle) != std::string::npos; };
+    const bool tls_words = has("tls") || has("ssl") || has("certificate") || has("handshake") || has("secure connection");
+    if (tls_words) return std::nullopt;
+    bool connection_level = false;
+    if (d.find("g-io") != std::string::npos || d.find("gio") != std::string::npos) {
+        connection_level = error_code == 39 || error_code == 24 || error_code == 37 || error_code == 38;
+    } else {
+        connection_level = has("connection refused") || has("timed out") || has("timeout") || has("unreachable");
+    }
+    if (!connection_level) return std::nullopt;
+    // Same address with http://, without a ":443" that would now point at the wrong port.
+    std::string rest = https_url.substr(8);
+    const auto auth_end = rest.find_first_of("/?#");
+    std::string authority = rest.substr(0, auth_end);
+    const std::string tail = auth_end == std::string::npos ? std::string() : rest.substr(auth_end);
+    if (authority.size() > 4 && authority.compare(authority.size() - 4, 4, ":443") == 0) authority.resize(authority.size() - 4);
+    return "http://" + authority + tail;
+}
+
+// intranet_candidate(input): for a single lowercase word (letters, digits, hyphens; 2 to 63 characters; starts with
+// a letter, does not end with a hyphen; no dots, no spaces) the address "http://<word>/", so that a results page can
+// offer "Did you mean http://router/?". It only suggests: it never changes where the input goes.
+inline std::optional<std::string> intranet_candidate(const std::string& input) {
+    const auto a = input.find_first_not_of(" \t\r\n\f\v");
+    if (a == std::string::npos) return std::nullopt;
+    const std::string w = input.substr(a, input.find_last_not_of(" \t\r\n\f\v") - a + 1);
+    if (w.size() < 2 || w.size() > 63 || !(w.front() >= 'a' && w.front() <= 'z') || w.back() == '-') return std::nullopt;
+    for (char c : w) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return std::nullopt;
+    }
+    return "http://" + w + "/";
+}
+
+// should_record_history(url, is_isolated_or_tor): pages of normal tabs on the web (http, https) and local files
+// (file) are written to the history; isolated and Tor tabs, internal pages (horeyeus://, the old prowseir://),
+// goudp://, go://, about:, data:, blob:, javascript:, view-source:, empty addresses and unknown schemes are not.
+inline bool should_record_history(const std::string& url, bool is_isolated_or_tor) {
+    if (is_isolated_or_tor || url.empty()) return false;
+    std::string lower;
+    for (size_t i = 0; i < url.size() && i < 16; ++i) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(url[i])));
+    return lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0 || lower.rfind("file://", 0) == 0;
 }
 
 } // namespace horeyeus
