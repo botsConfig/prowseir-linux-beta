@@ -6,6 +6,7 @@
 #include "../src/site_prefs.hpp"
 #include "../src/ui_keys.hpp"
 #include "../src/keybinds.hpp"
+#include "../src/ui_gaps.hpp"
 
 static int run_logic_b_site_prefs_tests() {
     using horeyeus::Perm;
@@ -763,6 +764,90 @@ static int run_logic_b_chip_hover_tests() {
     return 0;
 }
 
+// [gaps] A59 / A77 / B51 (and the later gaps items): pure helpers of src/ui_gaps.hpp and the autosave files they rely on.
+static int run_logic_b_gaps_tests() {
+    namespace gp = horeyeus::ui_gaps;
+    using namespace horeyeus;
+    // A77: the question differs by reason; nothing to ask for an ordinary tab
+    CHECK(gp::unload_ask_text(false, false).empty(), "A77: nothing to ask for a plain tab");
+    CHECK(gp::unload_ask_text(true, false).find("pinned") != std::string::npos, "A77: pinned wording");
+    CHECK(gp::unload_ask_text(false, true).find("sound") != std::string::npos, "A77: audio wording");
+    CHECK(gp::unload_ask_text(true, true).find("pinned") != std::string::npos && gp::unload_ask_text(true, true).find("sound") != std::string::npos,
+          "A77: both reasons named");
+    // B51: address line
+    CHECK(gp::tab_address_line("https://example.com/a?b=1") == "https://example.com/a?b=1", "B51: short address unchanged");
+    CHECK(gp::tab_address_line("https://user:secret@example.com/x") == "https://example.com/x", "B51: user and password dropped");
+    CHECK(gp::tab_address_line("https://user@example.com") == "https://example.com", "B51: user dropped");
+    CHECK(gp::tab_address_line("https://example.com/a@b") == "https://example.com/a@b", "B51: an @ in the path stays");
+    CHECK(gp::tab_address_line("horeyeus://passwords/?token=abc#x") == "horeyeus://passwords", "B51: built-in page only by its name");
+    CHECK(gp::tab_address_line("HOREYEUS://home/") == "horeyeus://home", "B51: built-in name, any case");
+    CHECK(gp::tab_address_line("data:text/html;base64,AAAA") == "data:", "B51: data: only the scheme");
+    CHECK(gp::tab_address_line("javascript:alert(1)") == "javascript:", "B51: javascript: only the scheme");
+    CHECK(gp::tab_address_line("").empty(), "B51: empty address");
+    {
+        const std::string long_url = "https://example.com/" + std::string(200, 'a') + "/END";
+        const std::string cut = gp::tab_address_line(long_url);
+        CHECK(cut.find("\xE2\x80\xA6") != std::string::npos, "B51: long address is cut with an ellipsis");
+        CHECK(cut.rfind("https://example.com", 0) == 0 && cut.size() >= 4 && cut.compare(cut.size() - 4, 4, "/END") == 0,
+              "B51: both ends of a long address stay visible");
+        CHECK(cut.size() <= 3 * horeyeus::ui_gaps::kTabAddressChars, "B51: bounded length");
+    }
+    CHECK(gp::tab_address_line("https://a.example/\x01\xE2\x80\xAE" "evil") == "https://a.example/evil", "B51: control and direction characters dropped");
+    // B51: plain tooltip
+    CHECK(gp::tab_tooltip_dash("Example", "https://example.com/") == "Example \xE2\x80\x94 https://example.com/", "B51: tooltip is 'title - address'");
+    CHECK(gp::tab_tooltip_dash("", "https://example.com/") == "https://example.com/", "B51: tooltip without a title is the address");
+    CHECK(gp::tab_tooltip_dash("https://example.com/", "https://example.com/") == "https://example.com/", "B51: title equal to the address once");
+    CHECK(gp::tab_tooltip_dash("Passwords", "horeyeus://passwords/?x=1") == "Passwords \xE2\x80\x94 horeyeus://passwords", "B51: built-in page tooltip by name");
+    CHECK(gp::tab_tooltip_dash("", "").empty(), "B51: nothing at all");
+    // A86: the Ask choice of the autoplay select goes away; other selects keep theirs
+    {
+        const std::string sel_ask =
+            "<select data-host=\"a.example\" data-kind=\"camera\"><option value=\"ask\" selected>Ask</option><option value=\"allow\">Allow</option><option value=\"block\">Block</option></select>"
+            "<select data-host=\"a.example\" data-kind=\"autoplay\" onchange=\"x\"><option value=\"ask\" selected>Ask</option><option value=\"allow\">Allow</option><option value=\"block\">Block</option></select>"
+            "<select data-host=\"b.example\" data-kind=\"autoplay\"><option value=\"ask\">Ask</option><option value=\"allow\">Allow</option><option value=\"block\" selected>Block</option></select>";
+        const std::string out = gp::autoplay_without_ask(sel_ask);
+        CHECK(out.find("data-kind=\"camera\"><option value=\"ask\" selected>Ask</option>") != std::string::npos, "A86: other selects keep Ask");
+        CHECK(out.find("data-kind=\"autoplay\" onchange=\"x\"><option value=\"allow\" selected>Allow</option><option value=\"block\">Block</option></select>") != std::string::npos,
+              "A86: a selected Ask becomes a selected Allow");
+        CHECK(out.find("data-host=\"b.example\" data-kind=\"autoplay\"><option value=\"allow\">Allow</option><option value=\"block\" selected>Block</option>") != std::string::npos,
+              "A86: Block stays selected");
+        size_t asks = 0;
+        for (size_t at = out.find("value=\"ask\""); at != std::string::npos; at = out.find("value=\"ask\"", at + 1)) ++asks;
+        CHECK(asks == 1, "A86: exactly the camera Ask is left");
+        CHECK(gp::autoplay_without_ask("<p>none</p>") == "<p>none</p>", "A86: unrelated html unchanged");
+    }
+    // B91: which downloads "Open" will start, and which notification keys are ours
+    CHECK(gp::download_openable("report.pdf") && gp::download_openable("archive") && gp::download_openable("photo.JPG"), "B91: ordinary files open");
+    CHECK(!gp::download_openable("run.sh") && !gp::download_openable("SETUP.EXE") && !gp::download_openable("app.AppImage") && !gp::download_openable("x.desktop"),
+          "B91: programs and scripts do not open");
+    CHECK(gp::notice_action_kind("open") == 1 && gp::notice_action_kind("folder") == 2, "B91: our two action keys");
+    CHECK(gp::notice_action_kind("default") == 0 && gp::notice_action_kind("") == 0 && gp::notice_action_kind("OPEN") == 0 && gp::notice_action_kind("rm -rf") == 0,
+          "B91: any other key is ignored");
+    // A48: the privacy panel rows
+    {
+        const std::vector<std::pair<std::string, int>> top = {{"ads.example", 12}, {"t.example", 1}, {"", 5}, {"x.example", 0}, {"y.example", 3}, {"z.example", 2}};
+        const auto rows = gp::top_blocked_rows(top, 3);
+        CHECK(rows.size() == 3 && rows[0] == "ads.example \xE2\x80\x94 12 blocks" && rows[1] == "t.example \xE2\x80\x94 1 block" && rows[2] == "y.example \xE2\x80\x94 3 blocks",
+              "A48: three rows, singular and plural, empty host and zero count skipped");
+        CHECK(gp::top_blocked_rows({}, 3).empty(), "A48: no rows when nothing was blocked");
+        CHECK(gp::top_blocked_rows({{"a\nb.example", 2}}, 3)[0].find('\n') == std::string::npos, "A48: a host is one line");
+    }
+    // A59: the autosave the menu entry reads. Newest first, and clearing removes every file.
+    {
+        const fs::path dir = test_tmp_path("gaps-autosave");
+        const std::string d = dir.string();
+        CHECK(!last_autosave(d).has_value(), "A59: no autosave in an empty directory (entry not shown)");
+        CHECK(autosave_session(d, {{"https://one.example/", "One", false}}), "A59: first autosave written");
+        CHECK(autosave_session(d, {{"https://two.example/", "Two", true}, {"https://three.example/", "Three", false}}), "A59: second autosave");
+        const auto last = last_autosave(d);
+        CHECK(last.has_value() && last->size() == 2 && (*last)[0].url == "https://two.example/" && (*last)[0].pinned, "A59: the newest autosave comes back");
+        CHECK(clear_autosaves(d) && !last_autosave(d).has_value(), "A59: clearing data removes the autosaves");
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
@@ -775,5 +860,6 @@ static int run_logic_b_tests() {
     if (run_logic_b_keys_tests() != 0) return 1;
     if (run_logic_b_wheel_markdown_tests() != 0) return 1;
     if (run_logic_b_chip_hover_tests() != 0) return 1;
+    if (run_logic_b_gaps_tests() != 0) return 1;
     return 0;
 }

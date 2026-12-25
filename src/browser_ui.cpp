@@ -10,6 +10,7 @@
 #include "password_gen.hpp"
 #include "sessions_store.hpp"
 #include "ui_life.hpp"
+#include "ui_gaps.hpp"  // [gaps] pure helpers of the gaps wiring (A77, B51, ...)
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
@@ -268,6 +269,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".tab-item { background-color: " << tc.fill << "; background-image: none; border: 1px solid " << tc.line << "; border-radius: " << px(8)
         << "px; margin: 0px " << px(2) << "px 0px 0px; min-height: " << px(36) << "px; }\n"
         << ".tab-item:hover { background-color: " << tc.hover << "; }\n"
+        << ".tab-item.tab-asleep .tab-btn { opacity: 0.6; }\n"  // [gaps] A77: an unloaded tab's label is dimmed (opacity only, no new colour)
         << ".tab-item.tab-grouped { border-top-color: " << accent << "; }\n"  // [tabs] A55: tab group marker, existing accent
         << ".tab-item.tab-active { background-color: " << tc.active << "; border-color: " << accent << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
         // Status dot instead of a coloured border: isolated (info), Tor, split screen (ok).
@@ -873,6 +875,7 @@ void memory_saver_wake(BrowserTab* tab) {
     TabExtra& ex = tab_extra(tab->web_view);
     if (!ex.sleeping) return;
     ex.sleeping = false;
+    if (tab->tab_box) gtk_style_context_remove_class(gtk_widget_get_style_context(tab->tab_box), "tab-asleep");  // [gaps] A77
     ex.last_active = memory_saver_now();
     ex.back_forward = true;  // the scroll position of the page comes back as after Back
     if (ex.state) {
@@ -896,6 +899,7 @@ void memory_saver_put_to_sleep(BrowserTab* tab) {
     if (ex.sleeping) return;
     ex.state = webkit_web_view_get_session_state(tab->web_view);
     ex.sleeping = true;
+    if (tab->tab_box) gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-asleep");  // [gaps] A77: dimmed label
     webkit_web_view_load_uri(tab->web_view, "about:blank");  // frees the page; tab->uri and the title stay for the strip and sessions
 }
 // [fix3] 4: true while a session is restored with a selected tab other than the first: no tab counts as the shown one yet.
@@ -2922,13 +2926,37 @@ static std::map<guint, std::function<void()>>& notice_click_map() {
     return m;
 }
 
-static void desktop_notify(const NoticeText& text, std::function<void()> on_click, std::function<void()> on_unavailable) {
+// [gaps] B91: labelled buttons of a notice (the D-Bus `actions` array): key (what ActionInvoked reports), label, what to run.
+struct NoticeAction { std::string key, label; std::function<void()> run; };
+static std::map<guint, std::vector<NoticeAction>>& notice_action_map() {
+    static std::map<guint, std::vector<NoticeAction>> m;
+    return m;
+}
+
+// [gaps] B91: "Open" / "Show in folder" of a finished download, from its own saved path (never from page input). Programs and
+// scripts are not opened (the Downloads page rule); a file that is gone says so.
+static void gaps_open_download(BrowserApp* app, const std::string& dest_path, bool show_folder) {
+    if (!app || dest_path.empty()) return;
+    std::error_code ec;
+    const fs::path dest(dest_path);
+    if (!fs::exists(dest, ec)) { app->show_status_toast("The file is gone: " + dest.filename().string(), 5000); return; }
+    if (show_folder) { open_path_detached(dest.parent_path().string()); return; }
+    if (!ui_gaps::download_openable(dest.filename().string())) {
+        app->show_status_toast("Programs are not opened from here; use Show in folder.", 6000);
+        return;
+    }
+    open_path_detached(dest.string());
+}
+
+static void desktop_notify(const NoticeText& text, std::function<void()> on_click, std::function<void()> on_unavailable,
+                           std::vector<NoticeAction> actions = {}) {
     struct Ctx {
         std::shared_ptr<std::atomic<bool>> alive;
         NoticeText text;
         std::function<void()> click, unavailable;
+        std::vector<NoticeAction> actions;  // [gaps] B91
     };
-    auto* ctx = new Ctx{app_alive_flag(), text, std::move(on_click), std::move(on_unavailable)};
+    auto* ctx = new Ctx{app_alive_flag(), text, std::move(on_click), std::move(on_unavailable), std::move(actions)};
     g_bus_get(2 /* G_BUS_TYPE_SESSION */, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
         std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
         GError* err = nullptr;
@@ -2946,6 +2974,16 @@ static void desktop_notify(const NoticeText& text, std::function<void()> on_clic
                     guint id = 0;
                     const gchar* key = nullptr;
                     g_variant_get(params, "(u&s)", &id, &key);
+                    // [gaps] B91: "Open" / "Show in folder" buttons: only ids and keys we handed out are acted on, once
+                    auto ait = notice_action_map().find(id);
+                    if (ait != notice_action_map().end() && key && ui_gaps::notice_action_kind(key) != 0) {
+                        std::function<void()> run;
+                        for (const auto& a : ait->second) if (a.key == key) run = a.run;
+                        notice_action_map().erase(ait);
+                        notice_click_map().erase(id);
+                        if (run && app_alive_flag() && app_alive_flag()->load()) run();
+                        return;
+                    }
                     auto it = notice_click_map().find(id);
                     if (it == notice_click_map().end()) return;
                     auto fn = std::move(it->second);
@@ -2958,15 +2996,20 @@ static void desktop_notify(const NoticeText& text, std::function<void()> on_clic
                     guint id = 0, reason = 0;
                     g_variant_get(params, "(uu)", &id, &reason);
                     notice_click_map().erase(id);
+                    notice_action_map().erase(id);  // [gaps] B91
                 }, nullptr, nullptr);
         }
-        const gchar* const default_action[] = {"default", ""};
+        // [gaps] B91: "default" (a click on the notice) first, then key/label pairs of the buttons
+        std::vector<const gchar*> action_strv;
+        if (c->click) { action_strv.push_back("default"); action_strv.push_back(""); }
+        for (const auto& a : c->actions) { action_strv.push_back(a.key.c_str()); action_strv.push_back(a.label.c_str()); }
+        action_strv.push_back(nullptr);
         GVariantBuilder* hints = g_variant_builder_new(reinterpret_cast<const GVariantType*>("a{sv}"));
         g_variant_builder_add(hints, "{sv}", "desktop-entry", g_variant_new_string("horeyeus-base"));
         GVariant* hints_v = g_variant_builder_end(hints);
         g_variant_builder_unref(hints);
         GVariant* args = g_variant_new("(susss@as@a{sv}i)", "Prowseir", 0u, "horeyeus-base", c->text.summary.c_str(), c->text.body.c_str(),
-                                       g_variant_new_strv(c->click ? default_action : nullptr, c->click ? 2 : 0), hints_v, -1);
+                                       g_variant_new_strv(action_strv.data(), static_cast<gssize>(action_strv.size() - 1)), hints_v, -1);
         auto* keep = c.release();
         g_dbus_connection_call(conn, "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
             "Notify", args, reinterpret_cast<const GVariantType*>("(u)"), 0, 5000, nullptr,
@@ -2984,6 +3027,11 @@ static void desktop_notify(const NoticeText& text, std::function<void()> on_clic
                     auto& m = notice_click_map();
                     if (m.size() >= 32) m.erase(m.begin());  // the oldest notice ids are the smallest
                     m[id] = std::move(k->click);
+                }
+                if (alive2 && !k->actions.empty() && id) {  // [gaps] B91
+                    auto& am = notice_action_map();
+                    if (am.size() >= 32) am.erase(am.begin());
+                    am[id] = std::move(k->actions);
                 }
             }, keep);
     }, ctx);
@@ -3057,6 +3105,8 @@ void BrowserApp::save_page_pdf() {
         webkit_print_operation_print(op);
     } else {
         // Without the file printer: the print dialog, with the file name already filled in (the user picks Print to File there).
+        // [gaps] A65: say why the dialog appears; sending the job without it could reach a real printer (GTK falls back to one).
+        show_status_toast("No \"Print to File\" printer found: choose it in the print dialog to save the PDF.", 7000);
         if (webkit_print_operation_run_dialog(op, reinterpret_cast<GtkWindow*>(window_)) == 1 /* RESPONSE_CANCEL */) g_object_unref(op);
     }
 }
@@ -3485,7 +3535,7 @@ void BrowserApp::rebuild_three_dots_menu() {
         const std::string host = SitePrefs::host_of(current_tab_->uri);
         const bool blocked = g_site_prefs.permission(host, "autoplay") == Perm::Block;
         add(menu_entry(blocked ? "Allow autoplay on this site" : "Block autoplay on this site"), false, [this, host, blocked]() {
-            g_site_prefs.set_permission(host, "autoplay", blocked ? Perm::Ask : Perm::Block);
+            g_site_prefs.set_permission(host, "autoplay", blocked ? Perm::Allow : Perm::Block);  // [gaps] A86: Allow, not Ask: autoplay has no Ask
             site_prefs_save();
             for (const auto& t : tabs_) {
                 if (!t->web_view || t->udp || t->isolated || t->tor_enabled || SitePrefs::host_of(t->uri) != host) continue;
@@ -3575,6 +3625,25 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Extensions (.pext)"), false, [this]() { open_settings("extensions"); });
     add(menu_entry("Check for updates", "", "rotate-cw"), false, [this]() { check_for_updates_now(); });
     add(menu_entry("Saved sessions"), false, [this]() { open_tab("horeyeus://sessions/", true); });
+    // [gaps] A59: "Restore previous session" opens the newest autosave (written only while "Reopen tabs from last time" is on).
+    if (last_autosave(sessions_dir())) {
+        add(menu_entry("Restore previous session"), false, [this]() {
+            const auto prev = last_autosave(sessions_dir());
+            if (!prev) { show_status_toast("No previous session saved.", 3500); return; }
+            size_t opened = 0;
+            life_lazy_open_ = true;  // [life] A76: opened in the background, each tab loads when first selected
+            for (const auto& st : *prev) {
+                if (opened >= 100) break;
+                if (!session_url_ok(st.url)) continue;
+                BrowserTab* nt = open_tab(st.url, false);
+                if (nt && st.pinned) set_tab_pinned(nt, true, false);
+                ++opened;
+            }
+            life_lazy_open_ = false;
+            if (opened) show_status_toast("Restored previous session (" + std::to_string(opened) + " tabs)", 4000);
+            else show_status_toast("The previous session has no tabs to open.", 3500);
+        });
+    }
     add(menu_entry("Keyboard shortcuts"), false, [this]() { open_tab("horeyeus://shortcuts/", true); });
     add(menu_entry("Documentation", "", "circle-help"), false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
     add(menu_entry("Contact and support"), false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
@@ -5827,7 +5896,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         if (!app_alive_flag() || !app_alive_flag()->load() || !tc->app->tab_alive(tc->tab)) return 0;
         if (animations_enabled()) return 0;  // [tabs] A75: the hover card replaces this tooltip (with animations off it stays)
         const BrowserTab* t = tc->tab;
-        const std::string text = uitabs::tab_tooltip(!t->custom_title.empty() ? t->custom_title : t->title, t->uri);
+        const std::string text = ui_gaps::tab_tooltip_dash(!t->custom_title.empty() ? t->custom_title : t->title, t->uri);  // [gaps] B51: "title - address"
         if (text.empty()) return 0;
         gtk_tooltip_set_text(tip, text.c_str());
         return 1;
@@ -5971,17 +6040,43 @@ void BrowserApp::close_tab(BrowserTab* tab) {
     }
 }
 
+// [gaps] A77: one modal question with a Cancel button (default) and one action button, the pattern of "Forget this site".
+// true = the user pressed the action button. Plain label text (no markup).
+static bool gaps_confirm(GtkWidget* window, const char* title, const std::string& text, const char* action) {
+    static bool asking = false;
+    if (asking || !window) return false;
+    asking = true;
+    GtkWidget* dlg = gtk_dialog_new();
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), title);
+    gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window));
+    gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
+    gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
+    GtkWidget* box = gtk_dialog_get_content_area(reinterpret_cast<GtkDialog*>(dlg));
+    GtkWidget* lbl = gtk_label_new(text.c_str());
+    gtk_label_set_line_wrap(reinterpret_cast<GtkLabel*>(lbl), 1);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), lbl, 0, 0, 12);
+    gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), "Cancel", 1);
+    gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), action, 2);
+    gtk_dialog_set_default_response(reinterpret_cast<GtkDialog*>(dlg), 1);
+    gtk_widget_show_all(box);
+    const gint answer = gtk_dialog_run(reinterpret_cast<GtkDialog*>(dlg));
+    gtk_widget_destroy(dlg);
+    asking = false;
+    return answer == 2;
+}
+
 // [life] A77: "Unload tab" in the tab menu. Same rules and the same unload as the memory saver (memory_saver_put_to_sleep):
-// never pinned, audio-playing, private, loading or split tabs, nor a page with typed-in text; the current tab only when
+// never private, loading or split tabs, nor a page with typed-in text; a pinned or audio-playing tab only after a question [gaps]; the current tab only when
 // another tab can be shown first.
 void BrowserApp::unload_tab(BrowserTab* tab) {
     if (!tab || !tab->web_view) return;
-    auto facts_for = [this](BrowserTab* t) {
+    // [gaps] A77: `asked` = the user confirmed unloading a pinned tab or one that plays sound (those two rules are then waived)
+    auto facts_for = [this](BrowserTab* t, bool asked) {
         ui_life::UnloadFacts f;
         f.web_page = is_web_uri(t->uri);
         f.private_tab = t->isolated || t->tor_enabled || t->udp || config_.tor_whole_browser;
-        f.pinned = t->pinned;
-        f.playing_audio = webkit_web_view_is_playing_audio(t->web_view) != 0;
+        f.pinned = t->pinned && !asked;
+        f.playing_audio = webkit_web_view_is_playing_audio(t->web_view) != 0 && !asked;
         f.loading = webkit_web_view_is_loading(t->web_view) != 0;
         f.already_unloaded = tab_extra(t->web_view).sleeping;
         f.split_pane = t == split_tab_;
@@ -5989,14 +6084,23 @@ void BrowserApp::unload_tab(BrowserTab* tab) {
         f.tab_count = tabs_.size();
         return f;
     };
-    const ui_life::UnloadVerdict v = ui_life::unload_verdict(facts_for(tab));
+    bool asked = false;
+    ui_life::UnloadVerdict v = ui_life::unload_verdict(facts_for(tab, false));
+    if (v == ui_life::UnloadVerdict::Pinned || v == ui_life::UnloadVerdict::PlayingAudio) {
+        // [gaps] A77: a pinned tab or one that plays sound is not refused: the user is asked first (the same modal dialog as
+        // "Forget this site"); the other rules (private, loading, split pane, only tab, unsaved input) still apply.
+        const std::string ask = ui_gaps::unload_ask_text(tab->pinned, webkit_web_view_is_playing_audio(tab->web_view) != 0);
+        if (!gaps_confirm(window_, "Unload tab", ask, "Unload tab") || !tab_alive(tab) || !tab->web_view) return;
+        asked = true;
+        v = ui_life::unload_verdict(facts_for(tab, true));
+    }
     if (v != ui_life::UnloadVerdict::Ok) { show_status_toast(ui_life::unload_refusal_text(v), 4000); return; }
-    eval_js_bool(tab->web_view, memory_saver_unsaved_js(), [this, facts_for](WebKitWebView* view, bool unsaved) {
+    eval_js_bool(tab->web_view, memory_saver_unsaved_js(), [this, facts_for, asked](WebKitWebView* view, bool unsaved) {
         BrowserTab* t = nullptr;
         for (const auto& x : tabs_) if (x->web_view == view) { t = x.get(); break; }
         if (!t) return;
         if (unsaved) { show_status_toast(ui_life::unsaved_input_refusal_text(), 5000); return; }
-        const ui_life::UnloadVerdict again = ui_life::unload_verdict(facts_for(t));  // the page may have changed meanwhile
+        const ui_life::UnloadVerdict again = ui_life::unload_verdict(facts_for(t, asked));  // the page may have changed meanwhile
         if (again != ui_life::UnloadVerdict::Ok) { show_status_toast(ui_life::unload_refusal_text(again), 4000); return; }
         if (t == current_tab_) {
             std::vector<bool> sleeping;
@@ -7118,13 +7222,15 @@ void BrowserApp::hover_card_show(BrowserTab* tab) {
     gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(tl), 3);
     gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tl), 36);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(hover_box_), tl, 0, 0, 0);
-    const std::string host = tab->uri.rfind("file://", 0) == 0 ? std::string("Local file") : uitabs::hover_host(tab->uri);
+    // [gaps] B51: the second line is the address (middle-ellipsised; a built-in page only by its name), else the host as before
+    std::string host = tab->uri.rfind("file://", 0) == 0 ? std::string("Local file") : uitabs::hover_host(tab->uri);
+    if (tab->uri.rfind("file://", 0) != 0) { const std::string addr = ui_gaps::tab_address_line(tab->uri); if (!addr.empty()) host = addr; }
     if (!host.empty()) {
         GtkWidget* hl = gtk_label_new(host.c_str());
         gtk_style_context_add_class(gtk_widget_get_style_context(hl), "menu-key");
         gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(hl), 0.0f);
         gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(hl), 3);
-        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(hl), 36);
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(hl), static_cast<gint>(ui_gaps::kTabAddressChars));  // [gaps] B51
         gtk_box_pack_start(reinterpret_cast<GtkBox*>(hover_box_), hl, 0, 0, 0);
     }
     if (tab->web_view && uitabs::hover_snapshot_allowed(tab->uri, tab->isolated, tab->tor_enabled || config_.tor_whole_browser)) {
@@ -7259,6 +7365,8 @@ void BrowserApp::update_tab_styles() {
         else gtk_style_context_remove_class(sc, "tab-split");
         if (t->pinned) gtk_style_context_add_class(sc, "tab-pinned");
         else gtk_style_context_remove_class(sc, "tab-pinned");
+        if (t->web_view && tab_extra(t->web_view).sleeping) gtk_style_context_add_class(sc, "tab-asleep");  // [gaps] A77: unloaded = dimmed label
+        else gtk_style_context_remove_class(sc, "tab-asleep");
         if (t->tor_enabled || config_.tor_whole_browser) {
             gtk_style_context_add_class(sc, "tab-tor");
             gtk_style_context_remove_class(sc, "tab-iso");
@@ -8865,6 +8973,15 @@ void BrowserApp::render_privacy_panel() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_body_box_),
                        make_wrapped_lbl("All settings & site data controls are built into Settings (Ctrl+,).", "panel-meta"), 0, 1, 4);
 
+    {   // [gaps] A48: the top 3 blocked trackers of this session (memory only) as plain rows, and a link row to the full page
+        const std::vector<std::string> rows = ui_gaps::top_blocked_rows(privacy_.top_blocked(3), 3);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_body_box_),
+                           make_wrapped_lbl("TOP BLOCKED TRACKERS (THIS SESSION):", "panel-title"), 0, 1, 4);
+        if (rows.empty()) gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_body_box_), make_wrapped_lbl("Nothing blocked yet.", "panel-meta"), 0, 1, 2);
+        for (const auto& r : rows) gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_body_box_), make_wrapped_lbl(r, "panel-meta"), 0, 1, 2);
+        add_btn("PRIVACY REPORT", "", [this]() { open_tab("horeyeus://privacy-report/", true); });
+    }
+
     if (!privacy_.observed_trackers().empty()) {
         std::ostringstream tl;
         tl << "Observed Tracker Hosts (" << privacy_.observed_trackers().size() << "):\n";
@@ -9777,7 +9894,12 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
             if (g_downloads_push) g_downloads_push(true);
-            if (completed) c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
+            // [gaps] B91: the toast gets an "Open" button; the same safe open as the notification button (see gaps_open_download)
+            if (completed && !dest.empty()) {
+                BrowserApp* tapp = c->app;
+                const std::string tdest = dest;
+                tapp->show_status_toast_action("DOWNLOADED: " + tdest, "Open", [tapp, tdest]() { gaps_open_download(tapp, tdest, false); }, 7000);
+            } else if (completed) c->app->show_status_toast("DOWNLOADED: " + name, 7000);
             if (completed && c->app->window_ && !gtk_window_is_active(reinterpret_cast<GtkWindow*>(c->app->window_))) {
                 // [save] B91: a desktop notification (file name only) while the window is not focused. A download of an isolated or
                 // Tor tab only flags the window; so does a missing notification service. A click presents the window.
@@ -9785,7 +9907,10 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 auto flag = [app]() { notice_window_if_unfocused(app->window_); };
                 if (g_download_private.count(c->id)) flag();
                 else desktop_notify(download_notice_text(name),
-                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag);
+                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag,
+                                    dest.empty() ? std::vector<NoticeAction>() : std::vector<NoticeAction>{
+                                        {"open", "Open", [app, dest]() { gaps_open_download(app, dest, false); }},  // [gaps] B91
+                                        {"folder", "Show in folder", [app, dest]() { gaps_open_download(app, dest, true); }}});
             }
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -11360,6 +11485,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             std::error_code gec;
             fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
         }
+        if (what.count("history")) clear_autosaves(sessions_dir());  // [gaps] A59: the autosaves hold open-tab addresses: they go with history
         if (what.count("closed_tabs")) {
             if (span_s > 0) g_closed_tabs.clear_since(since); else g_closed_tabs.clear();
             closed_tabs_save();
@@ -12812,7 +12938,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
             d.perms_json = "{";
             for (size_t i = 0; i < 6; ++i) {
                 const Perm p = g_site_prefs.permission(d.host, kKinds[i]);
-                d.perms_json += std::string(i ? "," : "") + "\"" + kKinds[i] + "\":\"" + (p == Perm::Allow ? "allow" : p == Perm::Block ? "block" : "ask") + "\"";
+                d.perms_json += std::string(i ? "," : "") + "\"" + kKinds[i] + "\":\"" + (p == Perm::Allow ? "allow" : p == Perm::Block ? "block" : i == 5 ? "allow" : "ask") + "\"";  // [gaps] A86: autoplay is allowed unless blocked
             }
             d.perms_json += "}";
         }
@@ -12822,7 +12948,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     if (host == "site-settings") {
         std::vector<std::array<std::string, 3>> presets;
         for (const auto& u : ua_presets()) presets.push_back({u.id, u.label, u.ua});
-        send_html(site_settings_html(g_site_prefs.to_json(), presets, &app->config_));
+        send_html(ui_gaps::autoplay_without_ask(site_settings_html(g_site_prefs.to_json(), presets, &app->config_)));  // [gaps] A86: no dead "Ask" for autoplay
         return;
     }
     if (host == "clear-data") { send_html(clear_data_html(&app->config_)); return; }
