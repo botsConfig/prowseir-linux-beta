@@ -377,6 +377,9 @@ try{
       .join(' ').toLowerCase().replace(/\s+/g,' ');
     if(SKIP_HINT.test(hint)) return '';
     for(var i=0;i<HINTS.length;i++){ if(HINTS[i][1].test(hint)) return HINTS[i][0]; }
+    var ty=(el.getAttribute('type')||'').toLowerCase();
+    if(ty==='email') return 'email';
+    if(ty==='tel') return 'phone';
     return '';
   }
   var proto={INPUT:W.HTMLInputElement&&W.HTMLInputElement.prototype,TEXTAREA:W.HTMLTextAreaElement&&W.HTMLTextAreaElement.prototype};
