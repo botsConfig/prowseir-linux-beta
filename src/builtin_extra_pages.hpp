@@ -512,6 +512,7 @@ function filterHist(){
  document.getElementById('hist-empty').hidden=total>0;
  var nm=document.getElementById('hist-nomatch');nm.hidden=!(total>0&&n===0);
  if(!nm.hidden)document.getElementById('hist-nomatch-t').textContent='No matches for \u201c'+q+'\u201d';}
+function histSite(a){var i=document.getElementById('hist-q');i.value=a.dataset.host;filterHist();i.focus();window.scrollTo(0,0);}
 function clearHistSearch(){var i=document.getElementById('hist-q');i.value='';filterHist();i.focus();}
 function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post('history-remove:'+JSON.stringify({url:row.dataset.url}));row.parentNode.removeChild(row);filterHist();}
 )HJS"
@@ -538,8 +539,13 @@ function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post(
         const std::string safe_u = normalize_browser_input(it->url, cfg);
         out << "<div class=\"row\" data-hist data-url=\"" << extra_html_escape(it->url) << "\">"
             << "<a href=\"" << extra_html_escape(safe_u) << "\" style=\"color:inherit;text-decoration:none;word-break:break-all;flex:1;\">"
-            << extra_html_escape(it->url) << "</a>"
-            << "<a class=\"btn btn-sm\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
+            << extra_html_escape(it->url) << "</a>";
+        // "More from this site": the host fills the search box and filters the list.
+        const std::string host = site_modes::host_of_url(it->url);
+        if (!host.empty())
+            out << "<a class=\"muted\" href=\"#\" data-host=\"" << extra_html_escape(host) << "\" title=\"More from this site\" "
+                << "onclick=\"histSite(this);return false\">" << extra_html_escape(host) << "</a>";
+        out << "<a class=\"btn btn-sm\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
             << "<button type=\"button\" class=\"btn btn-sm btn-ghost\" aria-label=\"Remove from history\" title=\"Remove from history\" "
             << "onclick=\"histRemove(this)\">&times;</button>"
             << "</div>";

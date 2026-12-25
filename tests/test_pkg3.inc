@@ -117,6 +117,15 @@ static int run_pkg3_tests() {
         CHECK(has(page, "data-url=\"https://a.example/?q=&quot;1&quot;\""), "row url is escaped");
     }
 
+    // ---- B26 more from this site ----
+    {
+        const std::string page = hy::build_history_page_dated_html({{"https://www.example.org/a?b=1", 50}, {"horeyeus://home/", 40}}, cfg, 100, 0);
+        CHECK(has(page, "data-host=\"") && has(page, "onclick=\"histSite(this);return false\"") && has(page, "title=\"More from this site\""), "history row has the site filter link");
+        CHECK(has(page, "function histSite(a){var i=document.getElementById('hist-q');i.value=a.dataset.host;filterHist();"), "the link fills the search box and applies the filter");
+        const std::string host = hy::site_modes::host_of_url("https://www.example.org/a?b=1");
+        CHECK(!host.empty() && has(page, "data-host=\"" + host + "\""), "the link carries the row's host");
+    }
+
     // ---- B28 downloads row actions per state ----
     {
         hy::DownloadItemInfo done{7, "a.zip", "https://e.org/a.zip", "/d/a.zip", "completed", 1.0, 2048};
