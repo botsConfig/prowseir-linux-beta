@@ -148,15 +148,10 @@ static fs::path use_throwaway_profile() {
 // gap is visible; each entry names the page that posts it. Remove an entry as soon as the name is whitelisted: the test below
 // also fails when an entry here is no longer a gap, so this list cannot go stale.
 static const std::pair<const char*, const char*> kPageMessageKnownGaps[] = {
-    // Reading list page (src/builtin_extra_pages.hpp:840-843). Handled in browser_ui.cpp (reading_ block, internal page only)
-    // and browser_ui_windows.cpp, but never added to page_messages.hpp.
-    {"reading_toggle:", "horeyeus://reading (builtin_extra_pages.hpp:840)"},
-    {"reading_remove:", "horeyeus://reading (builtin_extra_pages.hpp:841)"},
-    {"reading_open:", "horeyeus://reading (builtin_extra_pages.hpp:843)"},
-    // Bridge helper injected into internal pages (src/js_payloads.hpp:32); browser_ui.cpp handles it next to theme_import:.
-    {"theme_install:", "horeyeus bridge script window.horeyeusBridge.installTheme (js_payloads.hpp:32)"},
     // Auto-fullscreen script injected into ordinary web pages, not a built-in page (src/js_payloads.hpp:213/240); it is
-    // accepted before the trusted-page check in browser_ui.cpp (media_fs:enter / media_fs:exit).
+    // accepted before the trusted-page check in browser_ui.cpp (media_fs:enter / media_fs:exit). Deliberately NOT on the
+    // whitelist, which lists what built-in pages may post. Reviewed: enter is ignored unless auto_fullscreen_videos is on
+    // (default off), and only for the visible, unsplit, non-horeyeus tab; exit only ends a fullscreen this script started.
     {"media_fs:", "auto-fullscreen content script (js_payloads.hpp:213, :240)"},
 };
 static bool horeyeus_test_known_gap(const std::string& name) {
