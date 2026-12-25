@@ -41,6 +41,9 @@ static int tools_test_recently_closed() {
           html.find("data-index=\"1\"") == std::string::npos, "recently closed: index is the position in the array");
     CHECK(html.find("post('reopen-closed:'+JSON.stringify({index:") != std::string::npos, "recently closed: posts reopen-closed with the index");
     CHECK(html.find("Closed tabs (2)") != std::string::npos, "recently closed: count skips invalid items");
+    const std::string store = recently_closed_html("[{\"index\":7,\"url\":\"https://c.example/\",\"title\":\"C\",\"closed_at\":990},{\"index\":3,\"url\":\"https://d.example/\",\"title\":\"D\",\"closed_at\":900}]", 1000);
+    CHECK(store.find("data-index=\"7\"") != std::string::npos && store.find("data-index=\"3\"") != std::string::npos &&
+          store.find("data-index=\"0\"") == std::string::npos && store.find("data-index=\"1\"") == std::string::npos, "recently closed: the item's own index field is posted");
     return 0;
 }
 
@@ -93,14 +96,36 @@ static int tools_test_site_settings() {
     CHECK(html.find("<option value=\"150\" selected>150%</option>") != std::string::npos, "site settings: factor 1.5 read as 150%");
     CHECK(html.find("data-kind=\"camera\"") != std::string::npos && html.find("<option value=\"block\" selected>Block</option>") != std::string::npos, "site settings: camera blocked shown");
     CHECK(html.find("<option value=\"allow\" selected>Allow</option>") != std::string::npos, "site settings: location allowed shown");
-    CHECK(html.find("<option value=\"mobile\" selected>Mobile</option>") != std::string::npos, "site settings: user agent shown");
+    CHECK(html.find("data-kind=\"user_agent\"") == std::string::npos && html.find("<span class=\"muted\" style=\"word-break:break-all\">mobile</span>") != std::string::npos, "site settings: without presets the user agent is read-only text");
     CHECK(html.find("data-kind=\"microphone\"") != std::string::npos && html.find("data-kind=\"notifications\"") != std::string::npos &&
-          html.find("data-kind=\"popups\"") != std::string::npos && html.find("data-kind=\"autoplay\"") != std::string::npos &&
-          html.find("data-kind=\"user_agent\"") != std::string::npos, "site settings: all kinds present");
+          html.find("data-kind=\"popups\"") != std::string::npos && html.find("data-kind=\"autoplay\"") != std::string::npos, "site settings: all kinds present");
     CHECK(html.find("post('site-pref-set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}))") != std::string::npos, "site settings: posts site-pref-set");
     CHECK(html.find("post('site-pref-clear:'+JSON.stringify({host:") != std::string::npos && html.find(">Reset</button>") != std::string::npos, "site settings: reset posts site-pref-clear");
     const std::string arr = site_settings_html("[{\"host\":\"z.example\",\"autoplay\":\"block\"},{\"nohost\":1}]");
     CHECK(tools_count(arr, "<tr data-host=") == 1 && arr.find("id=\"no-sites\" hidden") != std::string::npos, "site settings: array form");
+    CHECK(html.find("Reader view") == std::string::npos && html.find("Hidden elements") == std::string::npos, "site settings: no reader/hidden columns without the keys");
+
+    // SitePrefs::to_json shape, with user-agent presets, reader view and hidden elements
+    const std::vector<std::array<std::string, 3>> presets = {{"default", "Default", ""}, {"mobile", "Mobile <phone>", "Mozilla/5.0 (Android)"}};
+    const std::string store =
+        "[{\"host\":\"a.example\",\"zoom\":null,\"camera\":\"ask\",\"user_agent\":\"Mozilla/5.0 (Android)\",\"reader\":true,\"hidden\":3},"
+        "{\"host\":\"b.example\",\"zoom\":110,\"user_agent\":\"\",\"reader\":false,\"hidden\":0},"
+        "{\"host\":\"c.example\",\"user_agent\":\"Weird/1.0 <x>\",\"reader\":false,\"hidden\":0}]";
+    const std::string pr = site_settings_html(store, presets);
+    CHECK(tools_count(pr, "<tr data-host=") == 3, "site settings: three rows from the store shape");
+    CHECK(pr.find("<option value=\"mobile\" selected>Mobile &lt;phone&gt;</option>") != std::string::npos, "site settings: preset with the stored ua is selected");
+    CHECK(tools_count(pr, "<option value=\"default\" selected>Default</option>") == 1, "site settings: empty ua selects the default preset");
+    CHECK(pr.find("<option value=\"\" selected disabled>Custom</option>") != std::string::npos, "site settings: unknown ua shows a Custom entry");
+    CHECK(tools_count(pr, "<option value=\"\" selected disabled>Custom</option>") == 1, "site settings: Custom only for the unmatched row");
+    CHECK(pr.find("Weird/1.0") == std::string::npos, "site settings: the custom ua string is not echoed into the page");
+    CHECK(pr.find("<th>Reader view</th>") != std::string::npos && pr.find("<th>Hidden elements</th>") != std::string::npos, "site settings: reader and hidden columns");
+    CHECK(tools_count(pr, "onchange=\"setReader(this)\" checked>") == 1 && tools_count(pr, "onchange=\"setReader(this)\">") == 2, "site settings: reader checkbox state");
+    CHECK(pr.find("kind:'reader',value:c.checked?'1':'0'") != std::string::npos, "site settings: reader posts 1 or 0");
+    CHECK(pr.find("<span class=\"h-n\">3</span> <button") != std::string::npos && tools_count(pr, "Show all again</button>") == 1, "site settings: hidden count and button only when above 0");
+    CHECK(pr.find("kind:'hidden',value:'clear'") != std::string::npos, "site settings: hidden posts clear");
+    // presets without a default entry get one
+    const std::string nodef = site_settings_html("[{\"host\":\"d.example\",\"user_agent\":\"\"}]", std::vector<std::array<std::string, 3>>{{"m", "M", "UA-M"}});
+    CHECK(nodef.find("<option value=\"default\" selected>Default</option>") != std::string::npos, "site settings: synthetic Default entry");
     return 0;
 }
 
@@ -189,9 +214,21 @@ static int tools_test_cookies() {
     CHECK(html.find("<b>x") == std::string::npos && html.find("&lt;b&gt;x") != std::string::npos, "cookies: name escaped");
     CHECK(html.find("data-domain=\".b.example&quot;\"") != std::string::npos, "cookies: domain attribute escaped");
     CHECK(html.find("id=\"ck-q\"") != std::string::npos, "cookies: search box");
-    CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}))") != std::string::npos, "cookies: posts per-cookie delete");
+    CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:r.dataset.domain||s.dataset.domain,name:r.dataset.name}))") != std::string::npos, "cookies: posts per-cookie delete");
     CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain}))") != std::string::npos, "cookies: posts per-site delete");
     CHECK(html.find("Delete all") != std::string::npos && html.find("Yes, delete all") != std::string::npos, "cookies: delete all with confirmation");
+    // groups as cookies_to_json gives them, kept as given (also a site that appears twice and a group without cookies)
+    const std::string grouped =
+        "[{\"site\":\"z.example\",\"cookies\":[{\"domain\":\".z.example\",\"name\":\"a\",\"path\":\"/\",\"expires\":1767225600,\"secure\":true,\"httpOnly\":true}]},"
+        "{\"site\":\"<m>.example\",\"cookies\":[{\"domain\":\"sub.<m>.example\",\"name\":\"b\",\"expires\":0,\"secure\":false,\"httpOnly\":false},"
+        "{\"domain\":\"<m>.example\",\"name\":\"c\"}]},{\"site\":\"empty.example\",\"cookies\":[]}]";
+    const std::string g = cookies_html(grouped);
+    CHECK(tools_count(g, "<details class=\"ck\"") == 3, "cookies: grouped input keeps its groups");
+    CHECK(g.find("data-domain=\"z.example\"") != std::string::npos && g.find("data-domain=\".z.example\"") != std::string::npos, "cookies: site and cookie domains");
+    CHECK(g.find("z.example</strong>") < g.find("&lt;m&gt;.example</strong>"), "cookies: group order is kept");
+    CHECK(g.find("<m>") == std::string::npos && g.find("data-domain=\"sub.&lt;m&gt;.example\"") != std::string::npos, "cookies: grouped values escaped, own domain on the row");
+    CHECK(g.find("Flags: Secure, HttpOnly") != std::string::npos && g.find("Flags: none") != std::string::npos, "cookies: httpOnly flag read");
+    CHECK(g.find("3 sites &middot; 3 cookies") != std::string::npos, "cookies: grouped totals");
     return 0;
 }
 
@@ -497,6 +534,25 @@ static int tools_test_qr() {
     return 0;
 }
 
+static int tools_test_privacy_report() {
+    using namespace horeyeus;
+    const std::string empty = privacy_report_html("{\"blocked_total\":0,\"top_blocked\":[],\"cookie_sites\":0,\"cookies_total\":0}");
+    CHECK(empty.find("Nothing has been blocked yet this session.") != std::string::npos, "privacy report: empty state");
+    CHECK(privacy_report_html("garbage").find("Nothing has been blocked yet this session.") != std::string::npos, "privacy report: bad json is the empty state");
+    const std::string json = "{\"blocked_total\":42,\"top_blocked\":[[\"track.example\",30],[\"<b>ads.example\",12],{\"domain\":\"obj.example\",\"count\":2},5],\"cookie_sites\":4,\"cookies_total\":17}";
+    const std::string html = privacy_report_html(json);
+    CHECK(html.find("Nothing has been blocked") == std::string::npos, "privacy report: no empty state with data");
+    CHECK(html.find(">42</strong>") != std::string::npos, "privacy report: blocked total");
+    CHECK(html.find("<tr><td style=\"word-break:break-all\">track.example</td><td>30</td></tr>") != std::string::npos, "privacy report: top domain row");
+    CHECK(html.find("<b>ads.example") == std::string::npos && html.find("&lt;b&gt;ads.example</td><td>12</td>") != std::string::npos, "privacy report: domain escaped");
+    CHECK(html.find("obj.example</td><td>2</td>") != std::string::npos, "privacy report: object entries accepted");
+    CHECK(tools_count(html, "<tr><td") == 3, "privacy report: invalid entries skipped");
+    CHECK(html.find("17 cookies from 4 sites") != std::string::npos, "privacy report: cookie summary");
+    CHECK(html.find("href=\"horeyeus://site-settings\"") != std::string::npos && html.find("href=\"horeyeus://cookies\"") != std::string::npos &&
+          html.find("href=\"horeyeus://clear-data\"") != std::string::npos, "privacy report: links");
+    return 0;
+}
+
 static int run_tools_tests() {
     if (int r = tools_test_source_view()) return r;
     if (int r = tools_test_recently_closed()) return r;
@@ -507,5 +563,6 @@ static int run_tools_tests() {
     if (int r = tools_test_sessions()) return r;
     if (int r = tools_test_cookies()) return r;
     if (int r = tools_test_qr()) return r;
+    if (int r = tools_test_privacy_report()) return r;
     return 0;
 }

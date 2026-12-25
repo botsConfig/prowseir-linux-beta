@@ -17,6 +17,7 @@
 #include "passkeys.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <ctime>
 #include <map>
@@ -147,9 +148,10 @@ inline std::string source_view_html(const std::string& url, const std::string& s
 }
 
 // ==================== A8: RECENTLY CLOSED TABS ====================
-// items_json: array of {title, url, closed_at (unix seconds)}. "Reopen" posts reopen-closed:{index} where index is the
-// position in this array (as rendered; the button then turns into "Reopened", so indexes stay valid until the page is
-// drawn again). `now` (unix seconds, 0 = current time) only decides the "5 min ago" text.
+// items_json: array of {index, url, title, closed_at (unix seconds)}, newest first (ClosedTabsStore::to_json()). "Reopen"
+// posts reopen-closed:{index} with the item's own `index` field, or its position in the array when it has none (the button
+// then turns into "Reopened", so the numbers stay valid until the page is drawn again). `now` (unix seconds, 0 = current
+// time) only decides the "5 min ago" text.
 inline std::string recently_closed_html(const std::string& items_json, long long now = 0,
                                         const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
@@ -174,10 +176,12 @@ inline std::string recently_closed_html(const std::string& items_json, long long
             if (title.empty()) title = url;
             if (title.empty() && url.empty()) continue;
             const std::string age = d::age_text(now, static_cast<long long>(it.get_number("closed_at")));
+            const long long index = (it.find("index") && it.find("index")->is_number() && it.find("index")->number >= 0)
+                                        ? static_cast<long long>(it.find("index")->number) : static_cast<long long>(i);
             rows << "<div class=\"row\" data-closed><div><strong>" << d::esc(title) << "</strong>"
                  << "<div class=\"muted\" style=\"word-break:break-all;margin-top:4px;\">" << d::esc(url);
             if (!age.empty()) rows << " &middot; " << d::esc(age);
-            rows << "</div></div><div class=\"actions\"><button type=\"button\" class=\"btn btn-sm\" data-index=\"" << i
+            rows << "</div></div><div class=\"actions\"><button type=\"button\" class=\"btn btn-sm\" data-index=\"" << index
                  << "\" onclick=\"reopenClosed(this)\">Reopen</button></div></div>";
             ++shown;
         }
@@ -275,11 +279,19 @@ inline std::string page_info_html(const PageInfoData& info, const UserConfig* cf
 }
 
 // ==================== A17: SITE SETTINGS ====================
-// prefs_json: object {host: {...}} or array [{host, ...}]. Each entry may hold zoom (percent, 100 = normal; values of
-// 5 or less are read as a factor), camera, microphone, location, notifications, popups, autoplay ("ask" | "allow" |
-// "block"; missing or unknown shows Ask) and user_agent ("default" | "desktop" | "mobile").
-// Sends: site-pref-set:{host,kind,value} (value is always a string; zoom is the percent) and site-pref-clear:{host}.
-inline std::string site_settings_html(const std::string& prefs_json, const UserConfig* cfg = nullptr) {
+// prefs_json: array of {host, zoom (number or null; percent, values of 5 or less are read as a factor), camera, microphone,
+// location, notifications, popups, autoplay ("ask" | "allow" | "block"; missing or unknown shows Ask), user_agent (the full
+// user-agent string, "" = default), reader (bool), hidden (count of hidden elements)} as SitePrefs::to_json() gives it; an
+// object {host: {...}} is accepted too. The "Reader view" and "Hidden elements" columns appear when an entry has those keys.
+// ua_presets: {id, label, ua} choices for the user-agent select. The selected one is the preset whose ua equals the stored
+// string; a stored string that matches none shows an extra "Custom" entry that cannot be chosen again; with no preset that
+// has an empty ua, a leading "Default" entry with id "default" stands for the empty string. With no presets at all the
+// user agent is shown as read-only text.
+// Sends: site-pref-set:{host,kind,value} (value is always a string) with kind zoom (percent), camera, microphone, location,
+// notifications, popups, autoplay (ask|allow|block), user_agent (the preset id), reader ("1" or "0"), hidden ("clear");
+// and site-pref-clear:{host}.
+inline std::string site_settings_html(const std::string& prefs_json, const std::vector<std::array<std::string, 3>>& ua_presets,
+                                      const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
     struct Entry { std::string host; passkeys::Json prefs; };
     std::vector<Entry> entries;
@@ -295,6 +307,11 @@ inline std::string site_settings_html(const std::string& prefs_json, const UserC
             }
         }
     }
+    bool any_reader = false, any_hidden = false;
+    for (const auto& e : entries) {
+        if (e.prefs.is_object() && e.prefs.find("reader")) any_reader = true;
+        if (e.prefs.is_object() && e.prefs.find("hidden")) any_hidden = true;
+    }
     static const char* const kPermKinds[] = {"camera", "microphone", "location", "notifications", "popups", "autoplay"};
     static const char* const kPermLabels[] = {"Camera", "Microphone", "Location", "Notifications", "Pop-ups", "Autoplay"};
     static const int kZooms[] = {50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300};
@@ -306,6 +323,8 @@ inline std::string site_settings_html(const std::string& prefs_json, const UserC
     auto option = [](const std::string& value, const std::string& text, bool on) {
         return "<option value=\"" + d::esc(value) + "\"" + (on ? " selected" : "") + ">" + d::esc(text) + "</option>";
     };
+    bool has_default_preset = false;
+    for (const auto& p : ua_presets) if (p[2].empty()) has_default_preset = true;
 
     std::ostringstream body;
     body << "<section class=\"card\">";
@@ -314,10 +333,14 @@ inline std::string site_settings_html(const std::string& prefs_json, const UserC
             "<p class=\"muted\">Zoom levels and permissions you choose for a single site are listed here.</p></div>";
     body << "<div class=\"tablewrap\"" << (entries.empty() ? " hidden" : "") << " id=\"sites-wrap\"><table class=\"sitegrid\"><thead><tr><th>Site</th><th>Zoom</th>";
     for (const char* l : kPermLabels) body << "<th>" << l << "</th>";
-    body << "<th>User agent</th><th></th></tr></thead><tbody id=\"sites\">";
+    body << "<th>User agent</th>";
+    if (any_reader) body << "<th>Reader view</th>";
+    if (any_hidden) body << "<th>Hidden elements</th>";
+    body << "<th></th></tr></thead><tbody id=\"sites\">";
     for (const auto& e : entries) {
+        const bool obj = e.prefs.is_object();
         body << "<tr data-host=\"" << d::esc(e.host) << "\"><td><strong style=\"word-break:break-all\">" << d::esc(e.host) << "</strong></td>";
-        double z = e.prefs.is_object() ? e.prefs.get_number("zoom", 100.0) : 100.0;
+        double z = obj ? e.prefs.get_number("zoom", 100.0) : 100.0;
         if (z <= 5.0) z *= 100.0;
         int zoom = static_cast<int>(z + 0.5);
         if (zoom < 25 || zoom > 500) zoom = 100;
@@ -331,27 +354,56 @@ inline std::string site_settings_html(const std::string& prefs_json, const UserC
         if (!zoom_listed) body << option(std::to_string(zoom), std::to_string(zoom) + "%", true);
         body << "</select></td>";
         for (size_t i = 0; i < 6; ++i) {
-            std::string v = e.prefs.is_object() ? e.prefs.get_string(kPermKinds[i]) : std::string();
+            std::string v = obj ? e.prefs.get_string(kPermKinds[i]) : std::string();
             if (v != "allow" && v != "block") v = "ask";
             body << "<td>" << select_open(e.host, kPermKinds[i], kPermLabels[i])
                  << option("ask", "Ask", v == "ask") << option("allow", "Allow", v == "allow") << option("block", "Block", v == "block")
                  << "</select></td>";
         }
-        std::string ua = e.prefs.is_object() ? e.prefs.get_string("user_agent") : std::string();
-        if (ua != "desktop" && ua != "mobile") ua = "default";
-        body << "<td>" << select_open(e.host, "user_agent", "User agent")
-             << option("default", "Default", ua == "default") << option("desktop", "Desktop", ua == "desktop")
-             << option("mobile", "Mobile", ua == "mobile") << "</select></td>"
-             << "<td><button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"resetSite(this)\">Reset</button></td></tr>";
+        const std::string ua = obj ? e.prefs.get_string("user_agent") : std::string();
+        body << "<td>";
+        if (ua_presets.empty()) {
+            body << "<span class=\"muted\" style=\"word-break:break-all\">" << (ua.empty() ? "Default" : d::esc(ua)) << "</span>";
+        } else {
+            body << select_open(e.host, "user_agent", "User agent");
+            bool matched = false;
+            if (!has_default_preset) { body << option("default", "Default", ua.empty()); matched = ua.empty(); }
+            for (const auto& p : ua_presets) {
+                const bool on = !matched && p[2] == ua;
+                if (on) matched = true;
+                body << option(p[0], p[1], on);
+            }
+            if (!matched) body << "<option value=\"\" selected disabled>Custom</option>";
+            body << "</select>";
+        }
+        body << "</td>";
+        if (any_reader) {
+            body << "<td><input type=\"checkbox\" data-host=\"" << d::esc(e.host) << "\" aria-label=\"Reader view for " << d::esc(e.host)
+                 << "\" onchange=\"setReader(this)\"" << (obj && e.prefs.get_bool("reader") ? " checked" : "") << "></td>";
+        }
+        if (any_hidden) {
+            const long long n = obj ? static_cast<long long>(e.prefs.get_number("hidden", 0)) : 0;
+            body << "<td><span class=\"h-n\">" << (n > 0 ? n : 0) << "</span>";
+            if (n > 0) body << " <button type=\"button\" class=\"btn btn-sm\" onclick=\"showHidden(this)\">Show all again</button>";
+            body << "</td>";
+        }
+        body << "<td><button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"resetSite(this)\">Reset</button></td></tr>";
     }
     body << "</tbody></table></div></section>";
     const std::string actions = "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>";
     const std::string script =
         "function setPref(s){post('site-pref-set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}));}"
+        "function setReader(c){post('site-pref-set:'+JSON.stringify({host:c.dataset.host,kind:'reader',value:c.checked?'1':'0'}));}"
+        "function showHidden(b){const r=b.closest('tr');post('site-pref-set:'+JSON.stringify({host:r.dataset.host,kind:'hidden',value:'clear'}));"
+        "r.querySelector('.h-n').textContent='0';b.remove();}"
         "function resetSite(b){const r=b.closest('tr');post('site-pref-clear:'+JSON.stringify({host:r.dataset.host}));r.remove();"
         "if(!document.querySelector('#sites tr')){document.getElementById('sites-wrap').hidden=true;document.getElementById('no-sites').hidden=false;}}";
     return d::page("Site settings", "Zoom, permissions and user agent for individual sites", actions, body.str(), script,
                    "Site settings", cfg);
+}
+inline std::string site_settings_html(const std::string& prefs_json, const UserConfig* cfg = nullptr,
+                                      const std::vector<std::array<std::string, 3>>& ua_presets = {}) {
+    return site_settings_html(prefs_json, ua_presets, cfg);
 }
 
 // ==================== A18: CLEAR BROWSING DATA ====================
@@ -510,34 +562,57 @@ inline std::string sessions_html(const std::vector<std::string>& names, const Us
 }
 
 // ==================== A37: COOKIE MANAGER ====================
-// rows_json: array of {domain, name, expires (unix seconds, 0 or missing = session), secure, http_only, same_site, path}.
-// Cookie values are never shown. Sends cookie-delete:{domain} (whole site), cookie-delete:{domain,name} (one cookie) and,
-// after an in-page confirmation, clear_cookies (all cookies; the message the privacy page already uses).
+// rows_json: groups as cookies_to_json gives them, [{"site":S,"cookies":[{domain,name,path,expires (unix seconds, 0 or
+// missing = session),secure,httpOnly}]}], rendered as given. A flat array of cookies {domain,name,expires,secure,
+// http_only|httpOnly,same_site} is accepted too and grouped by domain. Cookie values are never shown.
+// Sends cookie-delete:{domain} (whole site: the group's site), cookie-delete:{domain,name} (one cookie: its own domain,
+// else the site) and, after an in-page confirmation, clear_cookies (all cookies; the message the privacy page already uses).
 inline std::string cookies_html(const std::string& rows_json, const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
-    struct Cookie { std::string name, expires, flags; };
-    std::map<std::string, std::vector<Cookie>> sites;
+    struct Cookie { std::string name, domain, expires, flags; };
+    struct Site { std::string key; std::vector<Cookie> cookies; };
+    std::vector<Site> sites;
     passkeys::Json root;
     size_t total = 0;
+    auto make_cookie = [&](const passkeys::Json& it) {
+        Cookie c;
+        c.name = it.get_string("name");
+        c.domain = it.get_string("domain");
+        const passkeys::Json* ex = it.find("expires");
+        if (ex && ex->is_number() && ex->number > 0) c.expires = d::utc_text(static_cast<long long>(ex->number));
+        else if (ex && ex->is_string() && !ex->string.empty()) c.expires = ex->string;
+        if (c.expires.empty()) c.expires = "Session";
+        std::string flags;
+        auto add = [&](const std::string& f) { flags += (flags.empty() ? "" : ", ") + f; };
+        if (it.get_bool("secure")) add("Secure");
+        if (it.get_bool("http_only", it.get_bool("httpOnly"))) add("HttpOnly");
+        const std::string ss = it.get_string("same_site", it.get_string("sameSite"));
+        if (!ss.empty()) add("SameSite=" + ss);
+        c.flags = flags.empty() ? "none" : flags;
+        return c;
+    };
     if (d::parse(rows_json, root) && root.is_array()) {
         for (const auto& it : root.items) {
             if (!it.is_object()) continue;
+            const passkeys::Json* group = it.find("cookies");
+            if (group && group->is_array()) {  // already grouped: keep the groups as given
+                const std::string site = it.get_string("site");
+                if (site.empty()) continue;
+                Site s;
+                s.key = site;
+                for (const auto& c : group->items) {
+                    if (!c.is_object()) continue;
+                    s.cookies.push_back(make_cookie(c));
+                    ++total;
+                }
+                sites.push_back(std::move(s));
+                continue;
+            }
             const std::string domain = it.get_string("domain");
             if (domain.empty()) continue;
-            Cookie c;
-            c.name = it.get_string("name");
-            const passkeys::Json* ex = it.find("expires");
-            if (ex && ex->is_number() && ex->number > 0) c.expires = d::utc_text(static_cast<long long>(ex->number));
-            else if (ex && ex->is_string() && !ex->string.empty()) c.expires = ex->string;
-            if (c.expires.empty()) c.expires = "Session";
-            std::string flags;
-            auto add = [&](const std::string& f) { flags += (flags.empty() ? "" : ", ") + f; };
-            if (it.get_bool("secure")) add("Secure");
-            if (it.get_bool("http_only", it.get_bool("httpOnly"))) add("HttpOnly");
-            const std::string ss = it.get_string("same_site", it.get_string("sameSite"));
-            if (!ss.empty()) add("SameSite=" + ss);
-            c.flags = flags.empty() ? "none" : flags;
-            sites[domain].push_back(std::move(c));
+            auto at = std::find_if(sites.begin(), sites.end(), [&](const Site& s) { return s.key == domain; });
+            if (at == sites.end()) { sites.push_back({domain, {}}); at = sites.end() - 1; }
+            at->cookies.push_back(make_cookie(it));
             ++total;
         }
     }
@@ -551,15 +626,16 @@ inline std::string cookies_html(const std::string& rows_json, const UserConfig* 
     } else {
         body << "<div id=\"ck-list\">";
         for (const auto& s : sites) {
-            std::string q = lower(s.first);
-            for (const auto& c : s.second) q += " " + lower(c.name);
-            body << "<details class=\"ck\" data-site data-domain=\"" << d::esc(s.first) << "\" data-q=\"" << d::esc(q) << "\">"
-                 << "<summary><span><strong style=\"word-break:break-all\">" << d::esc(s.first) << "</strong> <span class=\"muted ck-n\">"
-                 << s.second.size() << (s.second.size() == 1 ? " cookie" : " cookies") << "</span></span>"
+            std::string q = lower(s.key);
+            for (const auto& c : s.cookies) q += " " + lower(c.name);
+            body << "<details class=\"ck\" data-site data-domain=\"" << d::esc(s.key) << "\" data-q=\"" << d::esc(q) << "\">"
+                 << "<summary><span><strong style=\"word-break:break-all\">" << d::esc(s.key) << "</strong> <span class=\"muted ck-n\">"
+                 << s.cookies.size() << (s.cookies.size() == 1 ? " cookie" : " cookies") << "</span></span>"
                  << "<button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"event.preventDefault();delSite(this)\">Delete</button></summary>"
                  << "<div class=\"ck-list\">";
-            for (const auto& c : s.second) {
-                body << "<div class=\"row\" data-cookie data-name=\"" << d::esc(c.name) << "\"><div><strong>" << d::esc(c.name.empty() ? "(no name)" : c.name)
+            for (const auto& c : s.cookies) {
+                body << "<div class=\"row\" data-cookie data-name=\"" << d::esc(c.name) << "\" data-domain=\"" << d::esc(c.domain.empty() ? s.key : c.domain)
+                     << "\"><div><strong>" << d::esc(c.name.empty() ? "(no name)" : c.name)
                      << "</strong><div class=\"muted\">Expires: " << d::esc(c.expires) << " &middot; Flags: " << d::esc(c.flags) << "</div></div>"
                      << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"delCookie(this)\">Delete</button></div></div>";
             }
@@ -582,11 +658,64 @@ inline std::string cookies_html(const std::string& rows_json, const UserConfig* 
         "document.querySelectorAll('#ck-list [data-site]').forEach(function(e){e.hidden=!!q&&e.dataset.q.indexOf(q)<0;});}"
         "function delSite(b){const s=b.closest('[data-site]');post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain}));s.remove();counts();}"
         "function delCookie(b){const r=b.closest('[data-cookie]');const s=r.closest('[data-site]');"
-        "post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain,name:r.dataset.name}));r.remove();"
+        "post('cookie-delete:'+JSON.stringify({domain:r.dataset.domain||s.dataset.domain,name:r.dataset.name}));r.remove();"
         "if(!s.querySelector('[data-cookie]'))s.remove();counts();}"
         "function askAll(on){document.getElementById('all-confirm').classList.toggle('show',on);document.getElementById('all-ask').hidden=on;}"
         "function confirmAll(){post('clear_cookies');document.querySelectorAll('#ck-list [data-site]').forEach(function(e){e.remove();});askAll(false);counts();}";
     return d::page("Cookies", "Sites that stored cookies in this browser", actions, body.str(), script, "Cookies", cfg);
+}
+
+// ==================== A61: PRIVACY REPORT ====================
+// json: {"blocked_total":N,"top_blocked":[["domain",count],...],"cookie_sites":N,"cookies_total":N}. A top_blocked entry may
+// also be {"domain":..,"count":..}. Plain numbers and a two-column table, no charts. Links: horeyeus://site-settings,
+// horeyeus://cookies and horeyeus://clear-data (nothing is posted).
+inline std::string privacy_report_html(const std::string& json, const UserConfig* cfg = nullptr) {
+    namespace d = tools_pages_detail;
+    passkeys::Json root;
+    const bool ok = d::parse(json, root) && root.is_object();
+    auto num = [&](const char* key) {
+        const long long n = ok ? static_cast<long long>(root.get_number(key, 0)) : 0;
+        return n < 0 ? 0LL : n;
+    };
+    std::vector<std::pair<std::string, long long>> top;
+    if (ok) {
+        if (const passkeys::Json* t = root.find("top_blocked"); t && t->is_array()) {
+            for (const auto& it : t->items) {
+                std::string dom;
+                long long n = 0;
+                if (it.is_array() && it.items.size() >= 2 && it.items[0].is_string() && it.items[1].is_number()) {
+                    dom = it.items[0].string;
+                    n = static_cast<long long>(it.items[1].number);
+                } else if (it.is_object()) {
+                    dom = it.get_string("domain");
+                    n = static_cast<long long>(it.get_number("count"));
+                }
+                if (!dom.empty()) top.emplace_back(dom, n < 0 ? 0 : n);
+            }
+        }
+    }
+    const long long blocked = num("blocked_total");
+    const long long cookie_sites = num("cookie_sites");
+    const long long cookies_total = num("cookies_total");
+    std::ostringstream body;
+    body << "<section class=\"card\"><h2>Trackers blocked this session</h2>";
+    if (blocked == 0 && top.empty()) {
+        body << "<div class=\"empty\"><p class=\"empty-title\">Nothing has been blocked yet this session.</p></div>";
+    } else {
+        body << "<p><strong style=\"font-size:24px\">" << blocked << "</strong> <span class=\"muted\">blocked</span></p>";
+        if (!top.empty()) {
+            body << "<div class=\"tablewrap\"><table class=\"sitegrid\"><thead><tr><th>Domain</th><th>Blocked</th></tr></thead><tbody>";
+            for (const auto& t : top) body << "<tr><td style=\"word-break:break-all\">" << d::esc(t.first) << "</td><td>" << t.second << "</td></tr>";
+            body << "</tbody></table></div>";
+        }
+    }
+    body << "</section><section class=\"card\"><h2>Cookies</h2><p>" << cookies_total << (cookies_total == 1 ? " cookie" : " cookies")
+         << " from " << cookie_sites << (cookie_sites == 1 ? " site" : " sites") << "</p></section>"
+         << "<section class=\"card\"><div class=\"actions\">"
+         << "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings</a>"
+         << "<a class=\"btn\" href=\"horeyeus://cookies\">Cookies</a>"
+         << "<a class=\"btn btn-del\" href=\"horeyeus://clear-data\">Clear browsing data</a></div></section>";
+    return d::page("Privacy report", "What Prowseir kept out and what it stored", "", body.str(), "", "Privacy report", cfg);
 }
 
 // ==================== A52: QR CODE (SVG) ====================
