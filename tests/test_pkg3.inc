@@ -262,6 +262,42 @@ static int run_pkg3_tests() {
         CHECK(has(missing, "There is no such page") && !has(missing, "Try again") && has(missing, "data-cause=\"missing-page\""), "missing Prowseir page keeps no retry");
     }
 
+    // ---- A71 history export ----
+    {
+        const std::string page = hy::build_history_page_html({"https://a.example/"}, cfg);
+        CHECK(has(page, "onclick=\"post('history-export:csv')\">Export as CSV</button>") && has(page, "onclick=\"post('history-export:html')\">Export as HTML</button>"),
+              "history page has both export buttons");
+        CHECK(hy::page_messages::find("history-export:") != nullptr, "history-export is whitelisted");
+    }
+
+    // ---- B86 search from the error page ----
+    {
+        const std::string nf = "Error resolving 'x': Name or service not known";
+        const std::string page = hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "exmple <b>\"com\"", "Duck & Co", "https://s.example/?q=exmple%20com&x=1");
+        CHECK(has(page, "<a id=\"err-search\" href=\"https://s.example/?q=exmple%20com&amp;x=1\">Search for exmple &lt;b&gt;&quot;com&quot; with Duck &amp; Co</a>"),
+              "search link names the text and engine, escaped");
+        CHECK(has(page, "with Duck &amp; Co</a>") && !has(page, "<b>") && !has(page, "Duck & Co"), "engine name escaped");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf), "err-search"), "no link without typed text");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "E", ""), "err-search") &&
+                  !has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "E", "javascript:alert(1)"), "err-search"),
+              "no link without an http(s) search address");
+        CHECK(!has(hy::build_load_error_page_html(cfg, "https://a.example/", "Connection refused", "x", "E", "https://s.example/?q=x"), "err-search"),
+              "the link is only for the address-not-found cause");
+        CHECK(has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "", "https://s.example/?q=x"), ">Search for x</a>"), "without an engine name it says just Search for");
+    }
+
+    // ---- B95 auto-retry when back online ----
+    {
+        const std::string off = hy::build_load_error_page_html(cfg, "https://a.example/p?q=</script>", "Network is unreachable");
+        CHECK(has(off, "Waiting for the connection\xE2\x80\xA6") && has(off, "addEventListener('online'") && has(off, "{once:true}"), "offline page waits and reloads once");
+        CHECK(has(off, "location.href=\"https://a.example/p?q=\\u003c/script\\u003e\""), "the address in the script is escaped: " + off.substr(off.find("addEventListener")));
+        for (const char* r : {"Error resolving 'x': Name or service not known", "Connection refused", "TLS error: certificate", "Operation timed out", "weird"})
+            CHECK(!has(hy::build_load_error_page_html(cfg, "https://a.example/", r), "addEventListener('online'") &&
+                      !has(hy::build_load_error_page_html(cfg, "https://a.example/", r), "Waiting for the connection"),
+                  std::string("no auto-retry for ") + r);
+        CHECK(!has(hy::build_load_error_page_html(cfg, "javascript:alert(1)", "Network is unreachable"), "addEventListener('online'"), "never for an address that gets no retry");
+    }
+
     // ---- B46 slash focuses search ----
     {
         const std::vector<hy::VaultEntry> vault = {hy::VaultEntry{}};

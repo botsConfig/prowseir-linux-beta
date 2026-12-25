@@ -46,6 +46,8 @@ inline std::string extra_html_escape(const std::string& s) {
     return out;
 }
 
+inline std::string extra_json_string(const std::string& s);  // defined below, with the other page script helpers
+
 // Brand mark drawn on built-in pages (start page header, Settings side header, Settings logo tiles). `logo` is one of
 // UserConfig::brand_logos(): "classic" (purple square, yellow eye; also the answer for anything unknown), "eye" (black and
 // gold eye and key on a white rounded square), "pirate" and "pirate_deluxe" (pirate octopus drawn on its own, no square).
@@ -170,7 +172,11 @@ inline LoadErrorInfo classify_load_error(const std::string& reason) {
 }
 
 // Shown in place of a page that failed to load (on_load_failed in browser_ui.cpp). The reason text picks the artwork and wording.
-inline std::string build_load_error_page_html(const UserConfig& cfg, const std::string& url, const std::string& reason) {
+// typed_text / engine_name / search_url (all optional): what the user typed, the name of their search engine and the finished
+// search address for it. With the "address not found" cause they add a "Search for ... with ..." link. search_url must be http(s).
+inline std::string build_load_error_page_html(const UserConfig& cfg, const std::string& url, const std::string& reason,
+                                              const std::string& typed_text = "", const std::string& engine_name = "",
+                                              const std::string& search_url = "") {
     const auto pal = cfg.palette();
     const LoadErrorInfo err = classify_load_error(reason);
     const bool no_retry = err.cause == "missing-page";
@@ -198,7 +204,15 @@ inline std::string build_load_error_page_html(const UserConfig& cfg, const std::
         out << "<button type=\"button\" class=\"btn btn-primary\" id=\"err-back\" "
             << "onclick=\"if(history.length>1)history.back();else location.href='horeyeus://home/'\">Go back</button>";
     if (retry_ok) out << "<a class=\"" << (cert ? "btn" : "btn btn-primary") << "\" id=\"err-retry\" href=\"" << esc_url << "\">Try again</a>";
-    out << "<a class=\"" << (no_retry ? "btn btn-primary" : "btn") << "\" href=\"horeyeus://home/\">Start page</a></div>"
+    out << "<a class=\"" << (no_retry ? "btn btn-primary" : "btn") << "\" href=\"horeyeus://home/\">Start page</a></div>";
+    if (err.cause == "not-found" && !typed_text.empty() && (search_url.rfind("https://", 0) == 0 || search_url.rfind("http://", 0) == 0))
+        out << "<p><a id=\"err-search\" href=\"" << extra_html_escape(search_url) << "\">Search for " << extra_html_escape(typed_text)
+            << (engine_name.empty() ? std::string() : " with " + extra_html_escape(engine_name)) << "</a></p>";
+    // Offline: say so and load the page again once, as soon as the system reports that the connection is back.
+    if (err.cause == "offline" && retry_ok)
+        out << "<p class=\"muted\" id=\"err-wait\" role=\"status\">Waiting for the connection\xE2\x80\xA6</p>"
+            << "<script>window.addEventListener('online',function(){location.href=" << extra_json_string(url) << ";},{once:true});</script>";
+    out
         << "<details><summary>Technical details</summary><p>" << extra_html_escape(reason) << "</p></details>"
         << "</main></body></html>";
     return out.str();
@@ -610,6 +624,8 @@ function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post(
         << "<div class=\"muted\">Isolated and Tor tabs are never recorded. The cache is deleted when you close the browser.</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"post('history-export:csv')\">Export as CSV</button>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"post('history-export:html')\">Export as HTML</button>"
         << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('history_clear:')\">Clear history</button></div></header>"
         << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"hist-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search history\" aria-label=\"Search history\" oninput=\"filterHist()\">"
