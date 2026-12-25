@@ -1,6 +1,76 @@
 // Tests for ideas package 1. Included by tests/test_suite.cpp after the CHECK macro.
 // Include the headers under test here, the same way test_suite.cpp does.
+#include "../src/command_palette.hpp"
+#include "../src/keybinds.hpp"
+
+static bool pkg1_default_has(const char* action, const char* combo) {
+    const auto* a = horeyeus::keybinds::find_action(action);
+    if (!a) return false;
+    for (const auto& c : a->defaults) if (c == combo) return true;
+    return false;
+}
 
 static int run_pkg1_tests() {
+    namespace kb = horeyeus::keybinds;
+    namespace ab = horeyeus::addrbar;
+
+    // B8: New Window, Ctrl+N
+    CHECK(kb::find_action("new_window") != nullptr, "new_window action exists");
+    CHECK(pkg1_default_has("new_window", "ctrl+n"), "new_window defaults to Ctrl+N");
+    {
+        kb::Keymap km;
+        CHECK(km.match(true, false, false, false, "n") == "new_window", "Ctrl+N resolves to new_window");
+    }
+
+    // B10: address bar focus aliases
+    CHECK(pkg1_default_has("focus_url", "ctrl+l"), "focus_url keeps Ctrl+L");
+    CHECK(pkg1_default_has("focus_url", "alt+d"), "focus_url has Alt+D");
+    CHECK(pkg1_default_has("focus_url", "f6"), "focus_url has F6");
+    CHECK(pkg1_default_has("focus_url", "ctrl+e"), "focus_url has Ctrl+E");
+    {
+        kb::Keymap km;
+        CHECK(km.match(false, true, false, false, "d") == "focus_url", "Alt+D resolves to focus_url");
+        CHECK(km.match(false, false, false, false, "F6") == "focus_url", "F6 resolves to focus_url");
+        CHECK(km.match(true, false, false, false, "e") == "focus_url", "Ctrl+E resolves to focus_url");
+    }
+
+    // B11: tab keys
+    CHECK(pkg1_default_has("next_tab", "ctrl+tab"), "next_tab keeps Ctrl+Tab");
+    CHECK(pkg1_default_has("next_tab", "ctrl+page_down"), "next_tab has Ctrl+PageDown");
+    CHECK(pkg1_default_has("prev_tab", "ctrl+shift+tab"), "prev_tab keeps Ctrl+Shift+Tab");
+    CHECK(pkg1_default_has("prev_tab", "ctrl+page_up"), "prev_tab has Ctrl+PageUp");
+    CHECK(pkg1_default_has("move_tab_right", "ctrl+shift+page_down"), "move_tab_right has Ctrl+Shift+PageDown");
+    CHECK(pkg1_default_has("move_tab_left", "ctrl+shift+page_up"), "move_tab_left has Ctrl+Shift+PageUp");
+    {
+        kb::Keymap km;
+        CHECK(km.match(true, false, false, false, "Page_Down") == "next_tab", "Ctrl+PageDown resolves to next_tab");
+        CHECK(km.match(true, false, false, false, "Page_Up") == "prev_tab", "Ctrl+PageUp resolves to prev_tab");
+        CHECK(km.match(true, false, true, false, "Page_Down") == "move_tab_right", "Ctrl+Shift+PageDown moves right");
+        CHECK(km.match(true, false, true, false, "Page_Up") == "move_tab_left", "Ctrl+Shift+PageUp moves left");
+    }
+
+    // No two actions share a default binding; every default is canonical and safe.
+    {
+        std::vector<std::pair<std::string, std::string>> seen;  // combo, action
+        for (const auto& a : kb::actions()) {
+            for (const auto& c : a.defaults) {
+                CHECK(kb::canonical(c) == c, std::string("default is canonical: ") + c);
+                CHECK(kb::is_safe(c), std::string("default is safe: ") + c);
+                for (const auto& [sc, sa] : seen)
+                    CHECK(sc != c, std::string("default ") + c + " is bound to both " + sa + " and " + a.id);
+                seen.emplace_back(c, a.id);
+            }
+        }
+    }
+
+    // FIX-3: a failed load is never "Secure"
+    CHECK(ab::security_state("https://example.com/", false) == ab::Security::Secure, "https page is Secure");
+    CHECK(ab::security_state("https://example.com/", true) == ab::Security::NotSecure, "failed https load is not Secure");
+    CHECK(ab::security_state("horeyeus://home/", true) == ab::Security::NotSecure, "failed local load is not Local");
+    CHECK(ab::security_state("horeyeus://home/", false) == ab::Security::Local, "built-in page is Local");
+    CHECK(ab::security_state("http://example.com/", false) == ab::Security::NotSecure, "http is Not secure");
+    CHECK(ab::security_state("goudp://x", false) == ab::Security::Driftline, "goudp is Driftline");
+    CHECK(ab::security_state("goudp://x", true) == ab::Security::NotSecure, "failed goudp is not Driftline");
+    CHECK(ab::security_state("", false) == ab::Security::NotSecure, "empty address is Not secure");
     return 0;
 }
