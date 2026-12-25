@@ -1122,7 +1122,7 @@ static int run_pkg2_round2_tests() {
         namespace port = horeyeus::port;
         horeyeus::keybinds::Keymap km;
         horeyeus::site_modes::Rules sr;
-        const std::string root = (horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_clean3").string();
+        const std::string root = test_tmp_path("horeyeus_test_pkg2_clean3").string();
         fs::remove_all(root, ec);
         fs::create_directories(root, ec);
         horeyeus::UserConfig c;

@@ -282,7 +282,7 @@ static int run_notes_tests() {
         namespace port = horeyeus::port;
         horeyeus::keybinds::Keymap km;
         horeyeus::site_modes::Rules sr;
-        const std::string root = (horeyeus::platform::temp_root_dir() / "horeyeus-fix-home-show").string();
+        const std::string root = test_tmp_path("horeyeus-fix-home-show").string();
         fs::remove_all(root, ec);
         fs::create_directories(root, ec);
         horeyeus::UserConfig c;
