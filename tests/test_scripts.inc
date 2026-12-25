@@ -1,6 +1,121 @@
 // Tests for ideas unit "scripts". Included by tests/test_suite.cpp after the CHECK macro.
 // Include the headers under test here, the same way test_suite.cpp does.
+#include "../src/content_scripts.hpp"
 
 static int run_scripts_tests() {
+    using namespace horeyeus;
+    // ---- js_literal ----
+    {
+        const std::string lit = content_scripts_detail::js_literal(std::string("a\"b\\c\n</script>\xE2\x80\xA8\xFF"));
+        CHECK(lit.front() == '"' && lit.back() == '"', "js_literal quotes the value");
+        CHECK(lit.find('<') == std::string::npos && lit.find('>') == std::string::npos, "js_literal escapes angle brackets");
+        CHECK(lit.find('\n') == std::string::npos, "js_literal escapes newlines");
+        CHECK(lit.find("\\u2028") != std::string::npos, "js_literal escapes U+2028");
+        CHECK(lit.find("\\ufffd") != std::string::npos, "js_literal turns invalid UTF-8 into U+FFFD");
+        for (unsigned char c : lit) CHECK(c < 0x80, "js_literal output is ASCII only");
+    }
+    // ---- A6 forced dark mode ----
+    {
+        const std::string css = force_dark_css();
+        CHECK(css.find("html{filter:invert(1) hue-rotate(180deg)") != std::string::npos, "dark css inverts html");
+        for (const char* sel : {"img", "video", "picture", "canvas", "svg image", "iframe", "[style*=\"background-image\"]"})
+            CHECK(css.find(sel) != std::string::npos, std::string("dark css re-inverts ") + sel);
+        const std::string g = force_dark_guard_js();
+        CHECK(g.find("meta[name=\"color-scheme\"]") != std::string::npos, "dark guard checks the color-scheme meta");
+        CHECK(g.find("colorScheme") != std::string::npos, "dark guard checks CSS color-scheme");
+        CHECK(g.find("backgroundColor") != std::string::npos, "dark guard checks the computed background");
+        CHECK(g.find("catch(_){ return false; }") != std::string::npos, "dark guard fails safe");
+        CHECK(g.rfind("(function(){", 0) == 0, "dark guard is an IIFE");
+    }
+    // ---- A20 scroll position restore ----
+    {
+        const std::string sv = scroll_save_js();
+        CHECK(sv.rfind("(function(){", 0) == 0, "scroll save is an IIFE");
+        CHECK(sv.find("addEventListener('pagehide'") != std::string::npos, "scroll save listens for pagehide");
+        CHECK(sv.find("visibilitychange") != std::string::npos && sv.find("visibilityState==='hidden'") != std::string::npos,
+              "scroll save listens for visibility hidden");
+        CHECK(sv.find("scroll-pos:") != std::string::npos && sv.find("JSON.stringify({y:y})") != std::string::npos,
+              "scroll save posts scroll-pos with y");
+        CHECK(sv.find("messageHandlers.horeyeus") != std::string::npos, "scroll save uses the horeyeus message handler");
+        CHECK(sv.find("__horeyeusScrollSave") != std::string::npos, "scroll save guards double injection");
+        const std::string r = scroll_restore_js(1234);
+        CHECK(r.find("var Y=1234;") != std::string::npos, "scroll restore embeds y as a number");
+        CHECK(scroll_restore_js(-50).find("var Y=0;") != std::string::npos, "negative y is treated as 0");
+        CHECK(scroll_restore_js(0).find("var Y=0;") != std::string::npos, "zero y");
+        CHECK(r.find("deadline=start+2000") != std::string::npos, "scroll restore retries for 2 s");
+        CHECK(r.find("'wheel'") != std::string::npos && r.find("'touchstart'") != std::string::npos &&
+                  r.find("'keydown'") != std::string::npos, "scroll restore gives up on user input");
+        CHECK(r.find("Math.abs(cur()-origin)>2") != std::string::npos, "scroll restore gives up when the user scrolled");
+        CHECK(r.find("__horeyeusScrollRestore") != std::string::npos, "scroll restore guards double injection");
+        CHECK(r.find("scrollHeight") != std::string::npos, "scroll restore waits for the document to be tall enough");
+    }
+    // ---- A28 vim-style keys ----
+    {
+        const std::string v = vim_scroll_js();
+        CHECK(v.rfind("(function(){", 0) == 0, "vim script is an IIFE");
+        CHECK(v.find("__horeyeusVimScroll") != std::string::npos, "vim script guards double injection");
+        for (const char* k : {"case 'j'", "case 'k'", "case 'd'", "case 'u'", "case 'G'", "case 'H'", "case 'L'", "k==='g'"})
+            CHECK(v.find(k) != std::string::npos, std::string("vim script handles ") + k);
+        CHECK(v.find("history.back()") != std::string::npos && v.find("history.forward()") != std::string::npos,
+              "vim script navigates history");
+        CHECK(v.find("'INPUT'") != std::string::npos && v.find("'TEXTAREA'") != std::string::npos &&
+                  v.find("'SELECT'") != std::string::npos && v.find("isContentEditable") != std::string::npos,
+              "vim script is inactive in editable elements");
+        CHECK(v.find("e.ctrlKey||e.altKey||e.metaKey") != std::string::npos, "vim script ignores modified keys");
+        CHECK(v.find("default: break;") != std::string::npos, "vim script leaves other keys alone");
+        CHECK(v.find("e.defaultPrevented") != std::string::npos, "vim script yields to pages that handle the key");
+    }
+    // ---- A50 address autofill ----
+    {
+        const std::string hostile =
+            "{\"name\":\"Ann \\\"Q\\\" O'Neil\",\"street\":\"1 </script><script>alert(1)</script>\\n\xE2\x80\xA8x\","
+            "\"email\":\"a@b.c\",\"city\":\"\\\\\"}";
+        const std::string a = autofill_fill_js(hostile);
+        CHECK(a.find("JSON.parse(\"") != std::string::npos, "autofill embeds the profile as an escaped string literal");
+        CHECK(a.find("</script>") == std::string::npos && a.find("<script") == std::string::npos,
+              "autofill output cannot close or open a script element");
+        CHECK(a.find("\\u003c/script\\u003e") != std::string::npos, "hostile angle brackets are escaped");
+        CHECK(a.find("\xE2\x80\xA8") == std::string::npos && a.find("\\u2028") != std::string::npos, "U+2028 is escaped");
+        CHECK(a.find("alert(1)</") == std::string::npos, "no raw markup in the payload");
+        CHECK(autofill_fill_js("").find("JSON.parse(\"\")") != std::string::npos, "an empty profile is embedded as an empty string");
+        for (const char* k : {"autocomplete", "given-name", "family-name", "street-address", "postal-code", "address-level2",
+                              "country", "'tel'", "email"})
+            CHECK(a.find(k) != std::string::npos, std::string("autofill matches ") + k);
+        for (const char* x : {"password", "hidden", "cc-", "checkbox", "radio", "file", "one-time-code", "readOnly", "disabled"})
+            CHECK(a.find(x) != std::string::npos, std::string("autofill excludes ") + x);
+        CHECK(a.find("dispatchEvent(ev)") != std::string::npos && a.find("new Event('change'") != std::string::npos,
+              "autofill fires input and change events");
+        CHECK(a.find("String(el.value||'').trim()!==''") != std::string::npos, "autofill fills empty fields only");
+        CHECK(a.find(".submit(") == std::string::npos && a.find("requestSubmit") == std::string::npos &&
+                  a.find("'submit'") == std::string::npos, "autofill never submits the form");
+    }
+    // ---- A27 reader view ----
+    {
+        const std::string r = reader_extract_js();
+        CHECK(r.rfind("(function(){", 0) == 0, "reader is an IIFE");
+        CHECK(r.find("__horeyeus_reader_root") != std::string::npos, "reader guards double injection and names its layer");
+        CHECK(r.find("return false") != std::string::npos && r.find("<500") != std::string::npos, "reader evaluates to false without an article");
+        for (const char* skip : {"nav:1", "aside:1", "footer:1", "header:1", "form:1", "comments?", "aria-hidden", "script:1", "style:1", "iframe:1"})
+            CHECK(r.find(skip) != std::string::npos, std::string("reader skips ") + skip);
+        for (const char* el : {"createElement('p')", "createElement('figure')", "createElement('blockquote')", "createElement('pre')",
+                               "createElement('figcaption')", "createElement(tag)", "createElement('h'+", "createElement('hr')", "createElement('img')",
+                               "createElement('a')", "'Back to page'"})
+            CHECK(r.find(el) != std::string::npos, std::string("reader builds ") + el);
+        CHECK(r.find("byline") != std::string::npos && r.find("[rel=\"author\"]") != std::string::npos, "reader finds a byline");
+        CHECK(r.find("prefers-color-scheme:dark") != std::string::npos, "reader respects prefers-color-scheme");
+        CHECK(r.find("attachShadow({mode:'closed'})") != std::string::npos, "reader isolates its styles in a shadow root");
+        CHECK(r.find("RE_LINK=/^(https?:|mailto:)/i") != std::string::npos, "reader limits link schemes");
+        CHECK(r.find("data:image") != std::string::npos, "reader limits image sources");
+        CHECK(r.find("innerHTML") == std::string::npos && r.find("outerHTML") == std::string::npos && r.find("insertAdjacentHTML") == std::string::npos &&
+                  r.find("cloneNode") == std::string::npos && r.find("eval(") == std::string::npos && r.find("document.write") == std::string::npos,
+              "reader never copies page markup (no innerHTML, cloneNode, eval)");
+        CHECK(r.find("setAttribute('on") == std::string::npos && r.find("createElement('script')") == std::string::npos,
+              "reader creates no script or event-handler attributes");
+        CHECK(r.find("fetch(") == std::string::npos && r.find("XMLHttpRequest") == std::string::npos && r.find("postMessage") == std::string::npos &&
+                  r.find("sendBeacon") == std::string::npos, "reader sends nothing anywhere");
+        CHECK(r.find("e.key==='Escape'") != std::string::npos && r.find("btn.addEventListener('click'") != std::string::npos,
+              "reader has a Back to page control and Escape");
+        for (unsigned char c : r) CHECK(c < 0x80, "reader script is ASCII only");
+    }
     return 0;
 }
