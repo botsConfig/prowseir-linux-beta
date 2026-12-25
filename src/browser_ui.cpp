@@ -47,6 +47,7 @@
 #include "port_common.hpp"
 #include "ui_save.hpp"
 #include "ui_fix.hpp"  // [fix]
+#include "ui_fix4.hpp"  // [fix4]
 #include "tab_drag.hpp"
 #include "ui_tabs.hpp"
 #include "community_api.hpp"
@@ -5269,45 +5270,22 @@ struct LifeMenuAct {
     std::shared_ptr<std::atomic<bool>> alive;
     int kind;  // 0 link in tab, 1 link isolated, 2 search, 3 source, 4 page info
     std::string text;
+    std::shared_ptr<std::string> pre;  // [fix4] 1: kind 2 only, the selection asked for (async) when the menu opened
 };
 std::vector<GSimpleAction*> g_life_menu_actions;  // one menu at a time; released when the next menu opens
-
-// The selected text of the page, asked of the page itself. The menu is built at once, so this waits (at most 250 ms) for the
-// answer while the main loop keeps running.
-std::string life_selected_text(WebKitWebView* view) {
-    struct Wait { bool done = false; std::string text; };
-    auto st = std::make_shared<Wait>();
-    eval_js_text(view, "(function(){try{var s=window.getSelection();return s?String(s).slice(0,2000):''}catch(_){return ''}})()",
-                 [st](WebKitWebView*, bool has, std::string text) { st->done = true; if (has) st->text = std::move(text); });
-    struct Tick { std::shared_ptr<Wait> st; bool* fired; };
-    bool fired = false;
-    auto* tick = new Tick{st, &fired};
-    const guint id = g_timeout_add(250, +[](gpointer p) -> gboolean {
-        auto* t = static_cast<Tick*>(p);
-        *t->fired = true;
-        t->st->done = true;
-        delete t;
-        return 0;
-    }, tick);
-    g_object_ref(view);
-    while (!st->done) g_main_context_iteration(nullptr, 1);
-    g_object_unref(view);
-    if (!fired) { g_source_remove(id); delete tick; }
-    return st->text;
-}
 
 }  // namespace
 
 void BrowserApp::life_extend_context_menu(WebKitWebView* view, WebKitContextMenu* menu, WebKitHitTestResult* hit) {
     BrowserApp* app = this;
     if (!menu || !hit || !view) return;
-    auto life_menu_add = [&](const std::string& label, int kind, const std::string& text) {
+    auto life_menu_add = [&](const std::string& label, int kind, const std::string& text, std::shared_ptr<std::string> pre = nullptr) {
         // [fix2] 1: WebKit resolves a GAction menu item by its NAME, so every entry needs its own name
         // (one shared name made every entry run the last one registered).
         static unsigned life_menu_seq = 0;
         const std::string action_name = "prowseir-life-" + std::to_string(++life_menu_seq);
         GSimpleAction* action = g_simple_action_new(action_name.c_str(), nullptr);
-        auto* act = new LifeMenuAct{app, view, app_alive_flag(), kind, text};
+        auto* act = new LifeMenuAct{app, view, app_alive_flag(), kind, text, std::move(pre)};
         g_signal_connect_data(action, "activate", reinterpret_cast<GCallback>(+[](GSimpleAction*, GVariant*, gpointer d) {
             auto* a = static_cast<LifeMenuAct*>(d);
             if (!a->alive || !a->alive->load()) return;
@@ -5326,9 +5304,17 @@ void BrowserApp::life_extend_context_menu(WebKitWebView* view, WebKitContextMenu
                 app->open_tab(a->text, false, m.isolated || a->kind == 1, m.tor);
                 app->show_status_toast(a->kind == 1 ? "Link opened in an isolated tab." : "Link opened in a new tab.", 2500);
             } else if (a->kind == 2) {
-                const std::string q = ui_life::clean_selection(a->text);
-                if (q.empty()) return;
-                app->open_tab(app->config_.search_url_for(url_encode(q)), true, m.isolated, m.tor);
+                // [fix4] 1: the selection is read now (async, no nested main loop); the new tab takes the mode of the source tab.
+                BrowserTab* st = src;
+                WebKitWebView* sv = a->view;
+                auto pre = a->pre;
+                eval_js_text(sv, ui_fix4::selection_js(), [app, st, sv, pre](WebKitWebView*, bool has, std::string text) {
+                    if (!app->tab_alive(st) || st->web_view != sv) return;
+                    const std::string q = ui_fix4::pick_search_phrase(has, text, pre ? *pre : std::string());
+                    if (q.empty()) return;
+                    const ui_life::TabMode mm = ui_life::inherited_tab_mode(st->isolated, st->tor_enabled, app->config_.tor_whole_browser);
+                    app->open_tab(app->config_.search_url_for(url_encode(q)), true, mm.isolated, mm.tor);
+                });
             }
         }), act, +[](gpointer d, void*) { delete static_cast<LifeMenuAct*>(d); }, 0);
         webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(reinterpret_cast<GAction*>(action), label.c_str(), nullptr));
@@ -5347,13 +5333,9 @@ void BrowserApp::life_extend_context_menu(WebKitWebView* view, WebKitContextMenu
         const gchar* lu = webkit_hit_test_result_get_link_uri(hit);
         if (lu && std::strlen(lu) <= 4096 && is_web_uri(lu)) link_uri = lu;
     }
-    std::string selected;
-    if (selection) selected = ui_life::clean_selection(life_selected_text(view));
-    // The wait above ran the main loop: the tab may be gone.
-    bool still = false;
-    for (const auto& t : app->tabs_) if (t->web_view == view) { still = true; break; }
-    if (!still) return;
-    const bool search = !selected.empty();
+    // [fix4] 1: no nested main loop here (it ate the button release and the menu never showed on a quick click). The entry is
+    // added whenever the hit test says "selection"; the text is read when the entry is used.
+    const bool search = selection;
     const bool bare = !link && !editable && !search && !selection;
     if (link_uri.empty() && !search && !bare) return;
     webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
@@ -5361,7 +5343,12 @@ void BrowserApp::life_extend_context_menu(WebKitWebView* view, WebKitContextMenu
         life_menu_add("Open Link in New Tab", 0, link_uri);
         life_menu_add("Open Link in Isolated Tab", 1, link_uri);
     }
-    if (search) life_menu_add(ui_life::search_selection_label(app->config_.search_engine, selected), 2, selected);
+    if (search) {
+        auto pre = std::make_shared<std::string>();
+        life_menu_add(ui_fix4::search_selection_generic_label(app->config_.search_engine), 2, "", pre);
+        // A copy of the selection, asked for without waiting, in case the page clears it before the entry is used.
+        eval_js_text(view, ui_fix4::selection_js(), [pre](WebKitWebView*, bool has, std::string text) { if (has) *pre = ui_life::clean_selection(text); });
+    }
     if (bare) {
         life_menu_add("View Page Source", 3, "");
         life_menu_add("Page Info", 4, "");
