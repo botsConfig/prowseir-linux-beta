@@ -143,5 +143,26 @@ static int run_scripts_tests() {
         CHECK(v.find("e.preventDefault()") > v.find("if(!v) return;"), "video speed prevents the key only after finding a video");
         for (unsigned char c : v) CHECK(c < 0x80, "video speed script is ASCII only");
     }
+    // ---- A72 hide-element picker ----
+    {
+        CHECK(element_hide_css({}) == "", "no selectors, no css");
+        CHECK(element_hide_css({"#ad", ".banner > div:nth-of-type(2)"}) == "#ad,.banner > div:nth-of-type(2){display:none!important}", "hide css format");
+        CHECK(element_hide_css({"a[href=\"x\"]"}) == "a[href=\"x\"]{display:none!important}", "balanced quotes are fine");
+        const std::vector<std::string> hostile = {"a{color:red}", "a}b", "x</style><script>", "a/*b", "a */ b", std::string("a\nb"), std::string("a\x01" "b"),
+                                                  std::string("a\x7f" "b"), "", "   ", "@import url(x)", "a[href=\"x", "a(b", "a]b", "a\tb\r"};
+        for (const std::string& h : hostile)
+            CHECK(element_hide_css({h}) == "", std::string("hostile selector dropped: ") + h);
+        CHECK(element_hide_css({"a{x}", "#keep", "b<c", ".ok"}) == "#keep,.ok{display:none!important}", "only the hostile ones are dropped");
+        CHECK(element_hide_css({std::string(1001, 'a')}) == "", "overlong selector dropped");
+        const std::string p = element_picker_js();
+        CHECK(p.rfind("(function(){", 0) == 0 && p.find("__horeyeusPicker") != std::string::npos, "picker: IIFE with guard");
+        for (const char* x : {"hide-element:", "JSON.stringify({host:", "selector:sel", "stopImmediatePropagation", "e.key==='Escape'", "attachShadow({mode:'closed'})",
+                              "setProperty('display','none','important')", ":nth-of-type(", "stableId", "sel.length<=300", "/[{}<]|\\\\*\\\\//"})
+            CHECK(p.find(x) != std::string::npos, std::string("picker has ") + x);
+        CHECK(p.find("'click'") != std::string::npos && p.find("'mousedown'") != std::string::npos && p.find("'pointerdown'") != std::string::npos,
+              "picker keeps mouse events from the page");
+        CHECK(p.find("outerHTML") == std::string::npos && p.find("innerHTML") == std::string::npos && p.find("fetch(") == std::string::npos, "picker sends and copies nothing");
+        for (unsigned char c : p) CHECK(c < 0x80, "picker script is ASCII only");
+    }
     return 0;
 }

@@ -1018,4 +1018,182 @@ try{
 })();)JS";
 }
 
+// ==================== A72: HIDE-ELEMENT PICKER ====================
+// True when `s` can be written in front of "{display:none!important}" without breaking the rule or
+// the style sheet: not empty, at most 1000 bytes, no '{' '}' '<', no comment markers, no control
+// characters, no at-rule, and brackets, parentheses and quotes balanced.
+inline bool hide_selector_is_safe(const std::string& s) {
+    if (s.empty() || s.size() > 1000) return false;
+    size_t first = s.find_first_not_of(" \t");
+    if (first == std::string::npos || s[first] == '@') return false;
+    if (s.find("*/") != std::string::npos || s.find("/*") != std::string::npos) return false;
+    std::string stack;
+    char quote = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x20 || c == 0x7f || c == '{' || c == '}' || c == '<') return false;
+        if (c == '\\') { ++i; continue; }
+        if (quote) { if (c == static_cast<unsigned char>(quote)) quote = 0; continue; }
+        if (c == '"' || c == '\'') { quote = static_cast<char>(c); continue; }
+        if (c == '(' || c == '[') stack.push_back(static_cast<char>(c));
+        else if (c == ')') { if (stack.empty() || stack.back() != '(') return false; stack.pop_back(); }
+        else if (c == ']') { if (stack.empty() || stack.back() != '[') return false; stack.pop_back(); }
+    }
+    return !quote && stack.empty();
+}
+
+// "sel1,sel2{display:none!important}" for the selectors the user hid on a site. Selectors that are
+// not safe (see hide_selector_is_safe) are dropped; with none left the result is empty.
+inline std::string element_hide_css(const std::vector<std::string>& selectors) {
+    std::string list;
+    for (const std::string& sel : selectors) {
+        if (!hide_selector_is_safe(sel)) continue;
+        if (!list.empty()) list += ',';
+        list += sel;
+    }
+    return list.empty() ? std::string() : list + "{display:none!important}";
+}
+
+// Starts the picker (evaluates to true; false when it cannot run). The element under the mouse gets an
+// outline drawn by a separate overlay (the page's elements are not touched), a click picks it (mouse
+// and pointer events are kept from the page while the picker runs) and Escape cancels. A pick posts
+//   hide-element:{"host":"<hostname>","selector":"<css selector>"}
+// and hides the element at once through its inline style. The selector is short and stable: an id when
+// unique and not auto-generated looking, else tag plus up to two stable classes and nth-of-type steps,
+// at most 300 characters and never containing { } < or */ (no message is posted when none is found).
+inline std::string element_picker_js() {
+    return R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.top!==W) return false;
+  if(W.__horeyeusPicker) return true;
+  W.__horeyeusPicker=true;
+  var host=D.createElement('div');
+  host.setAttribute('style','all:initial!important;position:fixed!important;top:0!important;left:0!important;width:0!important;height:0!important;'+
+    'z-index:2147483647!important;pointer-events:none!important;display:block!important;');
+  var sr=host.attachShadow({mode:'closed'});
+  var st=D.createElement('style');
+  st.textContent='.o{position:fixed;box-sizing:border-box;border:2px solid #d4380d;background:rgba(212,56,13,.12);pointer-events:none;display:none}'+
+    '.l{position:fixed;left:8px;bottom:8px;font:12px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#fff;background:rgba(20,20,20,.85);'+
+    'padding:4px 8px;border-radius:6px;pointer-events:none}';
+  var box=D.createElement('div'); box.className='o';
+  var tag=D.createElement('div'); tag.className='l'; tag.textContent='Esc';
+  sr.appendChild(st); sr.appendChild(box); sr.appendChild(tag);
+  D.documentElement.appendChild(host);
+  var cur=null;
+  function pickable(el){
+    return el&&el.nodeType===1&&el!==D.body&&el!==D.documentElement&&el!==host&&!host.contains(el);
+  }
+  function esc(s){
+    try{ if(W.CSS&&W.CSS.escape) return W.CSS.escape(s); }catch(_){}
+    return String(s).replace(/[^A-Za-z0-9_\u00a0-\uffff-]/g,function(c){ return '\\'+c; });
+  }
+  var AUTO_ID=/(\d{3,}|[0-9a-f]{8,}|^(ember|react|radix|headlessui|mui)|__|(^|[-_])(uid|uuid|guid|random)|[a-z]+-(?=[a-z0-9]*\d)[a-z0-9]{6,}$)/i;
+  function stableId(id){
+    if(!id||!/^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(id)||AUTO_ID.test(id)) return false;
+    try{ return D.querySelectorAll('#'+esc(id)).length===1; }catch(_){ return false; }
+  }
+  var STATE=/^(active|hover|focus|focused|open|opened|close|closed|show|shown|visible|hidden|selected|current|loaded|loading|disabled|enabled|is-[a-z-]+|has-[a-z-]+|js-[a-z-]+)$/i;
+  var AUTO_CLS=/(\d{3,}|^(css|sc|jsx|svelte|ember|styled|emotion|chakra|mui|Mui|_)[-_]|[a-z][A-Z]{2,}[a-z]|^[a-z]{1,2}\d|__(?=[A-Za-z0-9]*(\d|[a-z][A-Z]))[A-Za-z0-9]{5,}$)/;
+  function stableClasses(el){
+    var out=[],list=el.classList||[];
+    for(var i=0;i<list.length&&out.length<2;i++){
+      var c=list[i];
+      if(!/^[A-Za-z][A-Za-z0-9_-]{1,30}$/.test(c)||STATE.test(c)||AUTO_CLS.test(c)||c.indexOf('horeyeus')>=0) continue;
+      out.push('.'+esc(c));
+    }
+    return out.join('');
+  }
+  function segment(el){
+    var seg=el.localName+stableClasses(el);
+    var par=el.parentElement;
+    if(par){
+      var same=0,idx=0;
+      for(var c=par.firstElementChild;c;c=c.nextElementSibling){
+        if(c.localName===el.localName){ same++; if(c===el) idx=same; }
+      }
+      var cls=seg.length>el.localName.length;
+      var unique=false;
+      if(cls){
+        try{ unique=par.querySelectorAll(':scope > '+seg).length===1; }catch(_){ unique=false; }
+      }else unique=same===1;
+      if(!unique) seg+=':nth-of-type('+idx+')';
+    }
+    return seg;
+  }
+  function bad(s){ return /[{}<]|\*\//.test(s)||/[\u0000-\u001f\u007f]/.test(s); }
+  function selectorFor(el){
+    var parts=[],node=el,depth=0;
+    while(node&&node.nodeType===1&&node!==D.documentElement&&depth<10){
+      if(stableId(node.id)){ parts.unshift('#'+esc(node.id)); break; }
+      if(node===D.body){ parts.unshift('body'); break; }
+      parts.unshift(segment(node));
+      var sel=parts.join(' > ');
+      try{
+        var m=D.querySelectorAll(sel);
+        if(m.length===1&&m[0]===el){ if(sel.length<=300&&!bad(sel)) return sel; }
+      }catch(_){}
+      node=node.parentElement; depth++;
+    }
+    var full=parts.join(' > ');
+    try{
+      var m2=D.querySelectorAll(full);
+      if(m2.length===1&&m2[0]===el&&full.length<=300&&!bad(full)) return full;
+    }catch(_){}
+    return '';
+  }
+  function post(m){
+    try{
+      var h=W.webkit&&W.webkit.messageHandlers&&W.webkit.messageHandlers.horeyeus;
+      if(h) h.postMessage(String(m));
+    }catch(_){}
+  }
+  function stop(){
+    ['mousemove','mouseover','mousedown','mouseup','click','dblclick','auxclick','contextmenu','pointerdown','pointerup','touchstart','touchend']
+      .forEach(function(n){ try{ W.removeEventListener(n,onEvt,true); }catch(_){} });
+    try{ W.removeEventListener('keydown',onKey,true); }catch(_){}
+    try{ W.removeEventListener('scroll',onScroll,true); }catch(_){}
+    try{ if(host.parentNode) host.parentNode.removeChild(host); }catch(_){}
+    W.__horeyeusPicker=false;
+  }
+  function outline(el){
+    cur=el;
+    if(!pickable(el)){ box.style.display='none'; return; }
+    var r=el.getBoundingClientRect();
+    box.style.display='block';
+    box.style.left=r.left+'px'; box.style.top=r.top+'px';
+    box.style.width=r.width+'px'; box.style.height=r.height+'px';
+  }
+  function onScroll(){ if(cur&&cur.isConnected) outline(cur); }
+  function onEvt(e){
+    try{
+      var t=e.target;
+      if(e.type==='mousemove'||e.type==='mouseover'){
+        outline(t);
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if(e.type!=='click') return;
+      if(!pickable(t)) return;
+      var sel=selectorFor(t);
+      stop();
+      try{ t.style.setProperty('display','none','important'); }catch(_){}
+      if(sel) post('hide-element:'+JSON.stringify({host:String(W.location.hostname||''),selector:sel}));
+    }catch(_){ stop(); }
+  }
+  function onKey(e){
+    try{
+      if(e.key==='Escape'){ e.preventDefault(); e.stopImmediatePropagation(); stop(); }
+    }catch(_){}
+  }
+  ['mousemove','mouseover','mousedown','mouseup','click','dblclick','auxclick','contextmenu','pointerdown','pointerup','touchstart','touchend']
+    .forEach(function(n){ W.addEventListener(n,onEvt,true); });
+  W.addEventListener('keydown',onKey,true);
+  W.addEventListener('scroll',onScroll,true);
+  return true;
+}catch(_){ return false; }
+})();)JS";
+}
+
 }  // namespace horeyeus
