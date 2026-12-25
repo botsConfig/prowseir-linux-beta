@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <cstddef>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -445,6 +446,46 @@ public:
         return out;
     }
 
+    // The text of a .pext file: "key=value" lines, then "---CODE---" and the script, then "---CSS---" and the style.
+    static void parse_pext_text(const std::string& content, HoreyeusExtension& ext) {
+        const std::string kCodeMarker = "\n---CODE---\n";
+        const std::string kCssMarker = "\n---CSS---\n";
+        size_t code_pos = content.find(kCodeMarker);
+        std::string header = (code_pos == std::string::npos) ? content : content.substr(0, code_pos);
+        if (code_pos != std::string::npos) {
+            std::string rest = content.substr(code_pos + kCodeMarker.size());
+            size_t css_pos = rest.find(kCssMarker);
+            if (css_pos == std::string::npos) {
+                ext.js_code = rest;
+            } else {
+                ext.js_code = rest.substr(0, css_pos);
+                ext.css_code = rest.substr(css_pos + kCssMarker.size());
+            }
+        }
+
+        std::istringstream hs(header);
+        std::string line;
+        while (std::getline(hs, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq);
+            std::string v = line.substr(eq + 1);
+            if (k == "id") ext.id = v;
+            else if (k == "name") ext.name = v;
+            else if (k == "version") ext.version = v;
+            else if (k == "author") ext.author = v;
+            else if (k == "description") ext.description = v;
+            else if (k == "site_pattern") ext.site_pattern = v;
+            else if (k == "global") ext.global = (v == "1" || v == "true");
+            else if (k == "enabled") ext.enabled = (v == "1" || v == "true");
+            else if (k == "installed_at") ext.installed_at = v;
+            else if (k == "dock_icon") ext.dock_icon = clean_dock_icon(v);
+            else if (k == "dock_subtitle") ext.dock_subtitle = clean_dock_subtitle(v);
+            else if (k == "dock_actions") ext.dock_actions = parse_dock_actions(v);
+        }
+    }
+
 private:
     // ==================== PERSISTENCE (.PEXT FILES) ====================
     static std::string current_timestamp() {
@@ -514,42 +555,7 @@ private:
         ss << in.rdbuf();
         std::string content = ss.str();
 
-        const std::string kCodeMarker = "\n---CODE---\n";
-        const std::string kCssMarker = "\n---CSS---\n";
-        size_t code_pos = content.find(kCodeMarker);
-        std::string header = (code_pos == std::string::npos) ? content : content.substr(0, code_pos);
-        if (code_pos != std::string::npos) {
-            std::string rest = content.substr(code_pos + kCodeMarker.size());
-            size_t css_pos = rest.find(kCssMarker);
-            if (css_pos == std::string::npos) {
-                ext.js_code = rest;
-            } else {
-                ext.js_code = rest.substr(0, css_pos);
-                ext.css_code = rest.substr(css_pos + kCssMarker.size());
-            }
-        }
-
-        std::istringstream hs(header);
-        std::string line;
-        while (std::getline(hs, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            size_t eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            std::string k = line.substr(0, eq);
-            std::string v = line.substr(eq + 1);
-            if (k == "id") ext.id = v;
-            else if (k == "name") ext.name = v;
-            else if (k == "version") ext.version = v;
-            else if (k == "author") ext.author = v;
-            else if (k == "description") ext.description = v;
-            else if (k == "site_pattern") ext.site_pattern = v;
-            else if (k == "global") ext.global = (v == "1" || v == "true");
-            else if (k == "enabled") ext.enabled = (v == "1" || v == "true");
-            else if (k == "installed_at") ext.installed_at = v;
-            else if (k == "dock_icon") ext.dock_icon = clean_dock_icon(v);
-            else if (k == "dock_subtitle") ext.dock_subtitle = clean_dock_subtitle(v);
-            else if (k == "dock_actions") ext.dock_actions = parse_dock_actions(v);
-        }
+        parse_pext_text(content, ext);
         if (ext.id.empty()) ext.id = path.stem().string();
         if (ext.id != sanitize_id(ext.id)) return false;
         if (ext.name.empty()) ext.name = ext.id;
@@ -622,5 +628,73 @@ private:
     std::string dir_;
     std::vector<HoreyeusExtension> extensions_;
 };
+
+// ==================== INSTALL CHECKS IN PLAIN WORDS ====================
+// The largest .pext file the install page should take: a script and a style, not a program.
+constexpr size_t kMaxPextBytes = 512 * 1024;
+
+// Why an extension cannot work, in a sentence a person understands; "" when it is fine. Only explains: what
+// install_or_update accepts is unchanged.
+inline std::string validate_pext(const HoreyeusExtension& ext) {
+    auto blank = [](const std::string& v) { return v.find_first_not_of(" \t\r\n") == std::string::npos; };
+    if (blank(ext.name)) return "The extension has no name. Add a name (a line name=My extension).";
+    if (!ext.global && !ext.site_pattern.empty() && ext.site_pattern != "*") {
+        std::string patterns = ext.site_pattern;
+        for (char& c : patterns) {
+            if (c == ';' || std::isspace(static_cast<unsigned char>(c))) c = ',';
+        }
+        std::istringstream in(patterns);
+        std::string t;
+        while (std::getline(in, t, ',')) {
+            if (t.empty() || t == "*" || t == "<all_urls>") continue;
+            const bool absolute = t.find("://") != std::string::npos;
+            std::string host_part = t;
+            if (host_part.rfind("*.", 0) == 0) host_part = host_part.substr(2);
+            if (!parse_web_address(absolute ? host_part : ("https://" + host_part)).valid)
+                return "The site pattern \"" + t + "\" is not valid. Use a site like example.com, *.example.com or https://example.com/page.";
+        }
+    }
+    if (blank(ext.js_code) && blank(ext.css_code))
+        return "The extension has no script and no style, so it would do nothing. Add a script after ---CODE--- or a style after ---CSS---.";
+    return {};
+}
+
+// The same for a file about to be installed: `file_name` is the name it has on disk or in the file picker
+// ("" when not known), `content` its text (a .pext file, or the JSON the install page sends).
+inline std::string validate_pext(const std::string& file_name, const std::string& content) {
+    if (!file_name.empty()) {
+        const auto dot = file_name.rfind('.');
+        std::string ext = dot == std::string::npos ? std::string() : file_name.substr(dot);
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext != ".pext" && ext != ".json" && ext != ".txt")
+            return "This is not a .pext file. Extension files end in .pext.";
+    }
+    if (content.size() > kMaxPextBytes)
+        return "The file is too large (" + std::to_string((content.size() + 1023) / 1024) + " KB). A .pext file can be at most " +
+               std::to_string(kMaxPextBytes / 1024) + " KB.";
+    const auto first = content.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "The file is empty, so there is no extension to install.";
+    HoreyeusExtension ext;
+    if (content[first] == '{') {
+        ext = ExtensionsManager::parse_json_payload(content);
+    } else {
+        const bool has_marker = content.find("---CODE---") != std::string::npos;
+        bool has_key = false;
+        std::istringstream hs(content.substr(0, content.find("\n---CODE---\n")));
+        std::string line;
+        while (std::getline(hs, line)) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string k = line.substr(0, eq);
+            if (k == "id" || k == "name" || k == "version" || k == "author" || k == "description" || k == "site_pattern" ||
+                k == "global" || k == "enabled") has_key = true;
+        }
+        if (!has_marker && !has_key) return "This is not a .pext file: it has no name= line and no ---CODE--- section.";
+        ExtensionsManager::parse_pext_text(content, ext);
+    }
+    if (ext.name.empty()) ext.name = ext.id;  // a file with only an id is named after it, as when it is loaded from disk
+    return validate_pext(ext);
+}
+
 
 } // namespace horeyeus

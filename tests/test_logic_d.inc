@@ -1,6 +1,10 @@
 // Tests for ideas unit "logic_d". Included by tests/test_suite.cpp after the CHECK macro.
 // Include the headers under test here, the same way test_suite.cpp does.
 #include "../src/navigation.hpp"
+#include "../src/history_suggest.hpp"
+#include "../src/port_common.hpp"
+#include "../src/reading_list.hpp"
+#include "../src/extensions_manager.hpp"
 
 static int run_logic_d_tests() {
     // ==================== B14: engine names ====================
@@ -102,6 +106,194 @@ static int run_logic_d_tests() {
         CHECK(clean_pasted_input("just some words") == "just some words", "paste: plain words");
         CHECK(clean_pasted_input("example.org") == "example.org", "paste: bare address");
         CHECK(clean_pasted_input("xhttps://") == "xhttps://", "paste: scheme without address");
+    }
+
+    // ==================== B25: history suggestions without near-duplicates ====================
+    {
+        using namespace horeyeus;
+        const std::vector<std::string> h = {
+            "http://example.org/docs", "https://www.example.org/docs/", "https://example.org/docs",
+            "https://example.org/docs", "https://other.net/page", "https://www.other.net/page"};
+        auto r = suggest_from_history(h, "example");
+        CHECK(r.size() == 1 && r[0] == "https://example.org/docs", "dedupe: variants collapse to the most visited spelling");
+        r = suggest_from_history(h, "other");
+        CHECK(r.size() == 1 && r[0] == "https://www.other.net/page", "dedupe: equal visits keep the newest spelling");
+        CHECK(suggest_from_history({"https://a.org", "https://a.org/"}, "a.org").size() == 1, "dedupe: trailing slash");
+        CHECK(suggest_from_history({"https://a.org/x", "https://a.org/y"}, "a.org").size() == 2, "dedupe: different paths stay apart");
+        CHECK(suggest_from_history({"https://a.org/x?q=1", "https://a.org/x"}, "a.org").size() == 2, "dedupe: queries stay apart");
+        auto c = suggest_combined(h, {}, "example");
+        size_t pages = 0;
+        for (const auto& x : c) if (x.kind == SuggestKind::Page) { ++pages; CHECK(x.value == "https://example.org/docs", "dedupe: combined shows the best spelling"); }
+        CHECK(pages == 1, "dedupe: combined list shows the page once");
+        auto bm = suggest_combined({"http://www.crates.io/"}, {{"https://crates.io", "Crates"}}, "crates");
+        size_t crates = 0;
+        for (const auto& x : bm) if (x.value.find("crates.io") != std::string::npos) ++crates;
+        CHECK(crates == 1, "dedupe: a bookmarked page is not repeated from history");
+        auto af = suggest_for_address_bar(h, "example", 8);
+        CHECK(af.size() == 1, "dedupe: address bar list");
+    }
+
+    // ==================== A46: fuzzy matcher ====================
+    {
+        using namespace horeyeus;
+        CHECK(fuzzy_score("", "anything") == 0 && fuzzy_score("  ", "x") == 0, "fuzzy: empty query scores 0");
+        CHECK(fuzzy_score("xyz", "github") == -1, "fuzzy: missing letters do not match");
+        CHECK(fuzzy_score("hg", "github") == -1, "fuzzy: order is respected");
+        CHECK(fuzzy_score("gb", "github") >= 0 && fuzzy_score("bg", "github") == -1, "fuzzy: letters must come in order");
+        CHECK(fuzzy_score("GITHUB", "GitHub") == fuzzy_score("github", "github") && fuzzy_score("github", "github") > 0, "fuzzy: case-insensitive");
+        CHECK(fuzzy_score("gh", "GitHub - Home") > fuzzy_score("gh", "foo graph xyz"), "fuzzy: word starts beat inner letters");
+        CHECK(fuzzy_score("git", "github") > fuzzy_score("git", "gxixt"), "fuzzy: consecutive letters beat scattered ones");
+        CHECK(fuzzy_score("a b", "a x b") >= 0, "fuzzy: spaces in the query are ignored");
+        CHECK(fuzzy_score("abc", "ab") == -1, "fuzzy: text shorter than query");
+        const std::vector<std::string> tabs = {"Weather forecast", "GitHub - Home", "Git guide", "Notes", "bag of hat"};
+        auto order = rank_by_fuzzy("gh", tabs);
+        CHECK(!order.empty() && order[0] == 1, "fuzzy: rank puts the word-start match first");
+        CHECK(std::find(order.begin(), order.end(), 3u) == order.end() && std::find(order.begin(), order.end(), 0u) == order.end(),
+              "fuzzy: rank drops non-matches");
+        auto all = rank_by_fuzzy("", tabs);
+        CHECK(all.size() == tabs.size() && all[0] == 0 && all[4] == 4, "fuzzy: empty query keeps everything in order");
+        auto tie = rank_by_fuzzy("n", {"n one", "n two", "n three"});
+        CHECK(tie.size() == 3 && tie[0] == 0 && tie[1] == 1 && tie[2] == 2, "fuzzy: ties are stable");
+        CHECK(rank_by_fuzzy("qq", tabs).empty(), "fuzzy: nothing matches");
+    }
+
+    // ==================== B35: download text ====================
+    {
+        using namespace horeyeus::port;
+        CHECK(human_size(0) == "0 B" && human_size(512) == "512 B" && human_size(1023) == "1023 B", "size: bytes");
+        CHECK(human_size(1024) == "1.0 KB" && human_size(1536) == "1.5 KB", "size: KB");
+        CHECK(human_size(1468006) == "1.4 MB" && human_size(1048576) == "1.0 MB", "size: MB");
+        CHECK(human_size(2ULL * 1024 * 1024 * 1024) == "2.0 GB", "size: GB");
+        CHECK(human_size(1048575) == "1.0 MB", "size: no 1024.0 KB");
+        CHECK(human_size(5ULL * 1024 * 1024 * 1024 * 1024) == "5.0 TB" && !human_size(UINT64_MAX).empty(), "size: TB and huge");
+        CHECK(human_speed(1153434.0) == "1.1 MB/s" && human_speed(0) == "0 B/s" && human_speed(-5) == "0 B/s" &&
+              human_speed(300) == "300 B/s", "speed");
+        CHECK(eta_text(1000, 0) == "" && eta_text(1000, -1) == "" && eta_text(0, 100) == "", "eta: nothing to show");
+        CHECK(eta_text(1200, 100) == "about 12 s left" && eta_text(1, 100) == "about 1 s left", "eta: seconds");
+        CHECK(eta_text(18000, 100) == "about 3 min left" && eta_text(6000, 100) == "about 1 min left", "eta: minutes");
+        CHECK(eta_text(720000, 100) == "about 2 h left" && eta_text(359000, 100) == "about 1 h left", "eta: hours");
+        const std::string wk = "webkit-download-error-quark", gio = "g-io-error-quark";
+        CHECK(download_failure_reason(wk, 499, "x") == "Network problem", "failure: webkit network");
+        CHECK(download_failure_reason(wk, 400, "x") == "Cancelled", "failure: webkit cancelled");
+        CHECK(download_failure_reason(wk, 401, "Could not write") == "Disk full or no permission to write", "failure: destination");
+        CHECK(download_failure_reason(wk, 401, "No such file or directory") == "The download folder is missing", "failure: destination missing");
+        CHECK(download_failure_reason(gio, 19, "") == "Cancelled", "failure: gio cancelled");
+        CHECK(download_failure_reason(gio, 12, "") == "Disk full or no permission to write" &&
+              download_failure_reason(gio, 14, "") == "Disk full or no permission to write" &&
+              download_failure_reason(gio, 21, "") == "Disk full or no permission to write", "failure: gio disk");
+        CHECK(download_failure_reason(gio, 1, "") == "The download folder is missing" &&
+              download_failure_reason(gio, 4, "") == "The download folder is missing", "failure: gio folder");
+        CHECK(download_failure_reason(gio, 24, "") == "Network problem" && download_failure_reason(gio, 39, "") == "Network problem",
+              "failure: gio network");
+        CHECK(download_failure_reason("", 0, "Connection reset by peer") == "Network problem", "failure: network by message");
+        CHECK(download_failure_reason("", 0, "No space left on device") == "Disk full or no permission to write", "failure: disk by message");
+        CHECK(download_failure_reason("other", 7, "boom") == "Download failed" && download_failure_reason("", 0, "") == "Download failed",
+              "failure: fallback");
+    }
+
+    // ==================== A47: reading time ====================
+    {
+        using namespace horeyeus;
+        CHECK(reading_minutes(0) == 0 && reading_minutes(-5) == 0, "reading: no words, no minutes");
+        CHECK(reading_minutes(1) == 1 && reading_minutes(230) == 1 && reading_minutes(231) == 2 && reading_minutes(460) == 2 &&
+              reading_minutes(461) == 3 && reading_minutes(23000) == 100, "reading: 230 words a minute, rounded up");
+        CHECK(reading_minutes_text(0).empty() && reading_minutes_text(500) == "3 min read", "reading: text");
+        namespace fs = std::filesystem;
+        const fs::path dir = platform::temp_root_dir() / "logic_d_reading";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.add("https://a.org/x", "A", 100) == ReadingList::AddResult::Added, "reading: add");
+            CHECK(rl.add("https://b.org/y", "B", 101) == ReadingList::AddResult::Added, "reading: add 2");
+            CHECK(rl.items()[0].words == 0 && rl.words_of("https://a.org/x") == 0, "reading: new items have no word count");
+            CHECK(rl.set_words("https://a.org/x", 690) && !rl.set_words("https://none.org/", 5), "reading: set words");
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 2 && rl.words_of("https://a.org/x") == 690 && rl.words_of("https://b.org/y") == 0,
+                  "reading: word counts survive a restart");
+            CHECK(reading_minutes(rl.words_of("https://a.org/x")) == 3, "reading: minutes from the saved count");
+            rl.remove("https://a.org/x");
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 1 && rl.words_of("https://a.org/x") == 0, "reading: removed item drops its count");
+        }
+        // Old saved files (no word counts) load with 0, and the list file keeps the old four-column layout.
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        {
+            std::ofstream out(dir / "reading_list.tsv");
+            out << "https://old.org/a\tOld one\t1700000000\t0\nhttps://old.org/b\tOld two\t1700000001\t1\n";
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 2 && rl.items()[0].words == 0 && rl.items()[1].read, "reading: old format loads with 0 words");
+            rl.set_words("https://old.org/a", 1000);
+            std::ifstream in(dir / "reading_list.tsv");
+            std::string l1;
+            std::getline(in, l1);
+            size_t tabs = static_cast<size_t>(std::count(l1.begin(), l1.end(), '\t'));
+            CHECK(tabs == 3 && l1 == "https://old.org/a\tOld one\t1700000000\t0", "reading: list file layout is unchanged");
+        }
+        {
+            std::ofstream out(dir / "reading_words.tsv");
+            out << "garbage line\nhttps://old.org/a\tabc\nhttps://old.org/a\t-4\n";
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 2 && rl.words_of("https://old.org/a") == 0, "reading: damaged word file is ignored");
+        }
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== B43: extension install messages ====================
+    {
+        using namespace horeyeus;
+        const std::string good = "id=demo\nname=Demo\nversion=1.0.0\nsite_pattern=*\nglobal=1\n\n---CODE---\nconsole.log(1);\n\n---CSS---\nbody{}\n";
+        CHECK(validate_pext("demo.pext", good).empty(), "pext: valid file");
+        CHECK(validate_pext("", good).empty() && validate_pext("DEMO.PEXT", good).empty() && validate_pext("demo.json", good).empty(),
+              "pext: file name may be unknown or in capitals");
+        CHECK(validate_pext("demo.pext", "id=demo\nname=Demo\n\n---CODE---\nx();\n").empty(), "pext: script only is fine");
+        CHECK(validate_pext("demo.pext", "id=demo\nname=Demo\n\n---CODE---\n\n---CSS---\nbody{}\n").empty(), "pext: style only is fine");
+        const std::string json = R"j({"id":"d","name":"Demo","site_pattern":"example.com","js_code":"x()","css_code":""})j";
+        CHECK(validate_pext("d.json", json).empty(), "pext: valid JSON payload");
+        CHECK(validate_pext("demo.png", good).find("not a .pext file") != std::string::npos, "pext: wrong file type");
+        CHECK(validate_pext("demo.pext", "just a text file\nwith lines\n").find("not a .pext file") != std::string::npos, "pext: random text");
+        CHECK(validate_pext("demo.pext", "  \n").find("empty") != std::string::npos, "pext: empty file");
+        const std::string big = good + std::string(kMaxPextBytes, 'x');
+        const std::string big_msg = validate_pext("demo.pext", big);
+        CHECK(big_msg.find("too large") != std::string::npos && big_msg.find("512 KB") != std::string::npos, "pext: too large states the limit: " + big_msg);
+        CHECK(validate_pext("demo.pext", "id=\nname=\n\n---CODE---\nx();\n").find("no name") != std::string::npos, "pext: missing name");
+        CHECK(validate_pext("demo.pext", "id=only-id\n\n---CODE---\nx();\n").empty(), "pext: an id alone names the extension");
+        CHECK(validate_pext("demo.pext", "name=Demo\nglobal=0\nsite_pattern=example..com\n\n---CODE---\nx();\n").find("\"example..com\" is not valid") != std::string::npos,
+              "pext: site pattern is named in the message");
+        CHECK(validate_pext("demo.pext", "name=Demo\nglobal=0\nsite_pattern=*.example.com, https://a.org/p, localhost\n\n---CODE---\nx();\n").empty(),
+              "pext: good site patterns");
+        CHECK(validate_pext("demo.pext", "name=Demo\nsite_pattern=nonsense here\n\n---CODE---\nx();\n").empty(), "pext: global extensions ignore the pattern");
+        CHECK(validate_pext("demo.pext", "name=Demo\n\n---CODE---\n  \n\n---CSS---\n \n").find("no script and no style") != std::string::npos, "pext: empty script and style");
+        CHECK(validate_pext("demo.pext", "name=Demo\n").find("no script and no style") != std::string::npos, "pext: header only");
+        CHECK(validate_pext("d.json", R"j({"name":"","js_code":"x"})j").find("no name") != std::string::npos, "pext: JSON without a name");
+        HoreyeusExtension e;
+        e.name = "X"; e.js_code = "1";
+        CHECK(validate_pext(e).empty(), "pext: struct form valid");
+        // Nothing about what is stored changed: a file loads as before.
+        ExtensionsManager mgr;
+        const std::filesystem::path d = platform::temp_root_dir() / "logic_d_ext";
+        std::error_code ec;
+        std::filesystem::remove_all(d, ec);
+        std::filesystem::create_directories(d, ec);
+        { std::ofstream out(d / "demo.pext", std::ios::binary); out << good; }
+        mgr.init(d.string());
+        CHECK(mgr.all().size() == 1 && mgr.all()[0].name == "Demo" && mgr.all()[0].js_code.find("console.log(1);") == 0 &&
+              mgr.all()[0].css_code == "body{}\n", "pext: loading a file still works");
+        std::filesystem::remove_all(d, ec);
     }
     return 0;
 }
