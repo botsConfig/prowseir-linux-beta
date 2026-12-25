@@ -248,6 +248,7 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     bool show_tips = true;            // one short tip under the start page search box; "Hide tips" turns it off
+    std::string hidden_home_cards;    // start page cards the user hid with "Hide this card": ids tools, driftline, progress, extensions; comma list
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
     bool clear_cookies_on_exit = false;   // delete cookies when Prowseir closes, except for cookie_keep_sites (off by default)
     std::string cookie_keep_sites;        // hosts whose cookies stay (and their subdomains): lower-case, comma separated, "" = none
@@ -505,6 +506,59 @@ struct UserConfig {
         hosts.erase(it);
         hidden_top_sites = join_top_site_hosts(hosts);
         return true;
+    }
+
+    // ---- Start page: hidden cards (hidden_home_cards) ----
+    // The cards of the start page, in the order they are listed in the config. Nothing else is accepted.
+    static const std::vector<std::string>& home_card_ids() {
+        static const std::vector<std::string> ids = {"tools", "driftline", "progress", "extensions"};
+        return ids;
+    }
+
+    // "Driftline, bogus,progress,driftline" -> "driftline,progress": known ids only, lower case, no duplicates, canonical order.
+    static std::string sanitize_hidden_home_cards(const std::string& raw) {
+        std::vector<std::string> keep;
+        std::string item;
+        std::istringstream in(raw);
+        while (std::getline(in, item, ',')) {
+            std::string id;
+            for (char c : item) if (!std::isspace(static_cast<unsigned char>(c))) id.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            if (std::find(home_card_ids().begin(), home_card_ids().end(), id) != home_card_ids().end() && std::find(keep.begin(), keep.end(), id) == keep.end()) keep.push_back(id);
+        }
+        std::string out;
+        for (const auto& id : home_card_ids())
+            if (std::find(keep.begin(), keep.end(), id) != keep.end()) out += (out.empty() ? "" : ",") + id;
+        return out;
+    }
+
+    bool is_home_card_hidden(const std::string& id) const {
+        const std::string list = "," + sanitize_hidden_home_cards(hidden_home_cards) + ",";
+        return list.find("," + id + ",") != std::string::npos;
+    }
+
+    // false when the id is not a start page card (nothing changes)
+    bool hide_home_card(const std::string& id) {
+        if (std::find(home_card_ids().begin(), home_card_ids().end(), id) == home_card_ids().end()) return false;
+        hidden_home_cards = sanitize_hidden_home_cards(hidden_home_cards + "," + id);
+        return true;
+    }
+
+    // false when the card was not hidden
+    bool show_home_card(const std::string& id) {
+        if (!is_home_card_hidden(id)) return false;
+        std::string rest;
+        std::istringstream in(sanitize_hidden_home_cards(hidden_home_cards));
+        std::string item;
+        while (std::getline(in, item, ',')) if (item != id) rest += (rest.empty() ? "" : ",") + item;
+        hidden_home_cards = rest;
+        return true;
+    }
+
+    // Settings -> Start page -> "Show hidden cards"; false when nothing was hidden
+    bool show_all_home_cards() {
+        const bool had = !sanitize_hidden_home_cards(hidden_home_cards).empty();
+        hidden_home_cards.clear();
+        return had;
     }
 
     // ---- config.ini keeps one line per key: newlines and backslashes of a text value are escaped ----
@@ -1166,6 +1220,8 @@ struct UserConfig {
                 hidden_top_sites = sanitize_hidden_top_sites(unescape_config_line(v));
             } else if (k == "show_tips") {
                 show_tips = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "hidden_home_cards") {
+                hidden_home_cards = sanitize_hidden_home_cards(v);
             } else if (k == "search_keywords") {
                 std::string text = unescape_config_line(v);
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
@@ -1283,6 +1339,7 @@ struct UserConfig {
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
+            << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
@@ -1387,6 +1444,7 @@ struct UserConfig {
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
+            << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"

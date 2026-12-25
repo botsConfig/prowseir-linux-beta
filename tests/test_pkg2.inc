@@ -4,6 +4,7 @@
 #include "../src/builtin_pages.hpp"
 #include "../src/config.hpp"
 #include "../src/extensions_manager.hpp"
+#include "../src/page_messages.hpp"
 #include "../src/privacy_manager.hpp"
 #include "../src/ui_i18n.hpp"
 
@@ -965,6 +966,84 @@ static int run_pkg2_round2_tests() {
                                   "Tip: type a search keyword and your words in the address bar, for example <1/>, to search one site · <2>Hide tips</2>"})
                 all_tips = all_tips && pkg2_has(js, std::string("\"") + k + "\":\"");
             CHECK(all_tips, std::string("B67: the tip texts are translated into ") + lang);
+        }
+    }
+
+    // ---- B70: hide start page cards ----
+    {
+        horeyeus::UserConfig fresh;
+        CHECK(fresh.hidden_home_cards.empty(), "B70: no card is hidden by default");
+        // clean list: known ids only, lower case, no duplicates, fixed order
+        CHECK(horeyeus::UserConfig::sanitize_hidden_home_cards(" Progress,bogus,driftline , PROGRESS,,<b>") == "driftline,progress", "B70: the list keeps known ids once, in order");
+        CHECK(horeyeus::UserConfig::sanitize_hidden_home_cards("") == "" && horeyeus::UserConfig::sanitize_hidden_home_cards("x,y") == "", "B70: nothing known gives an empty list");
+        horeyeus::UserConfig c;
+        CHECK(c.hide_home_card("driftline") && c.hide_home_card("progress") && c.hide_home_card("driftline") && c.hidden_home_cards == "driftline,progress", "B70: hiding is one entry per card");
+        CHECK(!c.hide_home_card("../x") && !c.hide_home_card("") && c.hidden_home_cards == "driftline,progress", "B70: an unknown id changes nothing");
+        CHECK(c.is_home_card_hidden("driftline") && c.is_home_card_hidden("progress") && !c.is_home_card_hidden("tools") && !c.is_home_card_hidden("extensions"),
+              "B70: is_home_card_hidden names exactly the hidden ones");
+        // round trip through the config text
+        const std::string text = c.export_config_text();
+        CHECK(pkg2_has(text, "hidden_home_cards=driftline,progress\n"), "B70: the list is written to the config text");
+        horeyeus::UserConfig back;
+        back.import_config_text(text);
+        CHECK(back.hidden_home_cards == "driftline,progress", "B70: the hidden cards survive a round trip");
+        horeyeus::UserConfig junk;
+        junk.import_config_text("hidden_home_cards=Tools,evil<script>,tools\n");
+        CHECK(junk.hidden_home_cards == "tools", "B70: a hand-edited list is cleaned on load");
+        // restore
+        CHECK(back.show_home_card("driftline") && back.hidden_home_cards == "progress" && !back.show_home_card("driftline"), "B70: show_home_card brings one card back");
+        CHECK(back.show_all_home_cards() && back.hidden_home_cards.empty() && !back.show_all_home_cards(), "B70: show_all_home_cards clears the list");
+        horeyeus::UserConfig reset = c;
+        reset.reset_to_defaults();
+        CHECK(reset.hidden_home_cards.empty(), "B70: the settings reset shows every card again");
+
+        // the start page: every card has its Hide link, and a hidden card is absent
+        horeyeus::EngagementStats eng;
+        std::vector<horeyeus::HoreyeusExtension> none_exts;
+        auto home = [&](const horeyeus::UserConfig& cf) { return horeyeus::build_home_page_html(bm, cf, &pm, horeyeus::AccountSession(), &none_exts, &eng); };
+        horeyeus::UserConfig reskin;
+        CHECK(reskin.beta.set(horeyeus::beta::kHome, "stage"), "B70: the test reskin layout is accepted");
+        const std::string all = home(fresh);
+        for (const char* id : {"tools", "driftline", "progress"})
+            CHECK(pkg2_has(all, std::string("data-hide-card=\"") + id + "\""), std::string("B70: the ") + id + " card has a Hide this card link");
+        CHECK(pkg2_has(all, "<summary>Driftline</summary>") && pkg2_has(all, "<summary>Workspace tools</summary>") && pkg2_has(all, "id=\"prog-h\"") && pkg2_has(all, ">Hide this card</"),
+              "B70: with nothing hidden every card is on the page");
+        CHECK(pkg2_has(all, "post('cfg_home_show:card-'+id+':0')"), "B70: the link posts cfg_home_show with card-<id>:0");
+        const std::string sky = home(reskin);
+        CHECK(pkg2_has(sky, "data-hide-card=\"extensions\"") && pkg2_has(sky, "<summary>Extensions</summary>"), "B70: the reskin start page has a Hide link on its Extensions card");
+        for (const char* id : {"driftline", "tools", "progress"}) {
+            horeyeus::UserConfig h;
+            h.hide_home_card(id);
+            const std::string page = home(h);
+            const std::string needle = std::string(id) == "driftline" ? "<summary>Driftline</summary>" : std::string(id) == "tools" ? "<summary>Workspace tools</summary>" : "id=\"prog-h\"";
+            CHECK(!pkg2_has(page, needle) && !pkg2_has(page, std::string("data-hide-card=\"") + id + "\""), std::string("B70: a hidden ") + id + " card is absent from the html");
+            // the other cards are still there
+            for (const char* other : {"driftline", "tools", "progress"})
+                if (std::string(other) != id) CHECK(pkg2_has(page, std::string("data-hide-card=\"") + other + "\""), std::string("B70: hiding ") + id + " leaves the " + other + " card");
+        }
+        horeyeus::UserConfig hx = reskin;
+        hx.hide_home_card("extensions");
+        CHECK(!pkg2_has(home(hx), "<summary>Extensions</summary>") && pkg2_has(home(hx), "<summary>Driftline</summary>"), "B70: a hidden Extensions card is absent from the reskin page");
+
+        // settings: the row that brings them back, enabled only when a card is hidden
+        auto settings = [&](const horeyeus::UserConfig& cf) { return horeyeus::build_settings_page_html(cf, em, "general", &pm, horeyeus::AccountSession(), true); };
+        const std::string st0 = settings(fresh), st1 = settings(c);
+        CHECK(pkg2_has(st0, "Show hidden cards") && pkg2_has(st1, "Show hidden cards") && pkg2_has(st1, "post('cfg_home_show:cards:1')"), "B70: settings has the Show hidden cards button");
+        const size_t b0 = st0.find("post('cfg_home_show:cards:1')"), b1 = st1.find("post('cfg_home_show:cards:1')");
+        CHECK(b0 != std::string::npos && b1 != std::string::npos && st0.substr(b0, st0.find("</button>", b0) - b0).find(" disabled>") != std::string::npos &&
+                  st1.substr(b1, st1.find("</button>", b1) - b1).find(" disabled>") == std::string::npos,
+              "B70: the button is disabled when nothing is hidden and enabled when a card is");
+        // the page only posts names that are on the whitelist already (no new message name)
+        for (const std::string& page : {all, sky, st1})
+            for (const auto& name : horeyeus::page_messages::posted_by(page))
+                if (name.rfind("cfg_home_show", 0) == 0) CHECK(horeyeus::page_messages::find(name) != nullptr, "B70: '" + name + "' is whitelisted");
+        // i18n
+        for (const char* lang : {"fr", "de", "ru", "es", "zh"}) {
+            const std::string js = horeyeus::ui_i18n_data::join(horeyeus::ui_i18n_data::dict_parts(lang));
+            bool ok = true;
+            for (const char* k : {"Hide this card", "You can show it again in Settings.", "Hidden cards", "Cards you hid with Hide this card on the start page", "Show hidden cards"})
+                ok = ok && pkg2_has(js, std::string("\"") + k + "\":\"");
+            CHECK(ok, std::string("B70: the card texts are translated into ") + lang);
         }
     }
 
