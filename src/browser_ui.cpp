@@ -38,6 +38,7 @@
 #include "gtk_icons.hpp"
 #include "corner_style.hpp"
 #include "tab_colors.hpp"
+#include "window_state.hpp"
 #include "chrome_layout.hpp"
 #include "page_finish.hpp"
 #include "page_actions.hpp"
@@ -79,6 +80,19 @@
 #endif
 
 namespace fs = std::filesystem;
+
+// Window geometry calls used only for "reopen at the last size and place" (window_state.hpp). They are real GTK3 / GDK3
+// symbols; kept here, not in gtk_webkit_abi.hpp, so that header stays as other work left it.
+struct GdkDisplay;
+extern "C" {
+void gtk_window_get_size(GtkWindow* window, int* width, int* height);
+void gtk_window_get_position(GtkWindow* window, int* root_x, int* root_y);
+void gtk_window_resize(GtkWindow* window, int width, int height);
+int gdk_screen_get_monitor_at_point(GdkScreen* screen, int x, int y);
+void gdk_screen_get_monitor_workarea(GdkScreen* screen, int monitor_num, GtkAllocation* dest);
+GdkDisplay* gdk_display_get_default(void);
+const char* gdk_display_get_name(GdkDisplay* display);
+}
 
 namespace horeyeus {
 
@@ -4598,6 +4612,75 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 // ==================== WINDOW CONSTRUCTION ====================
 namespace {
 
+// Window geometry that survives a restart (window_state.hpp holds the logic; this is the GTK glue). One window per
+// process, so the state lives in a file-local struct. Positions are only restored on X11: Wayland clients cannot place
+// their own window, so there only the size and the maximized state come back.
+struct WinGeom {
+    window_state::WindowState normal{0, 0, 1360, 860, false};  // last size and place while neither maximized nor fullscreen
+    bool fullscreen = false;
+    guint timer = 0;
+    GtkWidget* window = nullptr;
+};
+WinGeom& win_geom() {
+    static WinGeom g;
+    return g;
+}
+bool win_is_wayland() {
+    GdkDisplay* d = gdk_display_get_default();
+    const char* n = d ? gdk_display_get_name(d) : nullptr;
+    return n && std::strncmp(n, "wayland", 7) == 0;
+}
+window_state::Rect win_monitor_area(int px, int py) {
+    window_state::Rect r;
+    GdkScreen* sc = gdk_screen_get_default();
+    if (!sc) return r;
+    GtkAllocation a{0, 0, 0, 0};
+    gdk_screen_get_monitor_workarea(sc, gdk_screen_get_monitor_at_point(sc, px, py), &a);
+    r.x = a.x; r.y = a.y; r.w = a.width; r.h = a.height;
+    return r;
+}
+// Reads the saved state, fits it to the monitor and applies it to the not yet shown window.
+void win_restore(GtkWidget* window) {
+    WinGeom& g = win_geom();
+    g.window = window;
+    const auto saved = window_state::load(UserConfig::data_root_dir());
+    if (!saved) return;
+    const bool wayland = win_is_wayland();
+    const window_state::Rect mon = win_monitor_area(wayland ? 0 : saved->x + saved->w / 2, wayland ? 0 : saved->y + saved->h / 2);
+    window_state::WindowState st = window_state::clamp_to_monitor(*saved, mon);
+    g.normal = st;
+    g.normal.maximized = false;
+    gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window), st.w, st.h);
+    if (!wayland) gtk_window_move(reinterpret_cast<GtkWindow*>(window), st.x, st.y);
+    if (saved->maximized) gtk_window_maximize(reinterpret_cast<GtkWindow*>(window));
+}
+// Writes the current geometry (the last normal size while maximized, so un-maximizing gives a sensible window).
+void win_save_now() {
+    WinGeom& g = win_geom();
+    if (!g.window) return;
+    GtkWindow* w = reinterpret_cast<GtkWindow*>(g.window);
+    const bool maximized = gtk_window_is_maximized(w) != 0;
+    if (!maximized && !g.fullscreen) {
+        int width = 0, height = 0, x = g.normal.x, y = g.normal.y;
+        gtk_window_get_size(w, &width, &height);
+        if (!win_is_wayland()) gtk_window_get_position(w, &x, &y);
+        if (window_state::valid_size(width, height)) g.normal = {x, y, width, height, false};
+    }
+    window_state::WindowState out = g.normal;
+    out.maximized = maximized;
+    window_state::save(UserConfig::data_root_dir(), out);
+}
+// Debounce: every size/place/state change restarts a short timer, the file is written once things settle.
+void win_schedule_save() {
+    WinGeom& g = win_geom();
+    if (g.timer) g_source_remove(g.timer);
+    g.timer = g_timeout_add(800, +[](gpointer) -> gboolean {
+        win_geom().timer = 0;
+        if (app_alive_flag() && app_alive_flag()->load()) win_save_now();
+        return 0;
+    }, nullptr);
+}
+
 // Fits the bookmarks bar from an idle: size-allocate must not change visibility itself.
 void bm_schedule_fit(BrowserApp* app) {
     if (app->bm_fit_pending_) return;
@@ -4621,6 +4704,20 @@ void BrowserApp::build_window() {
     gtk_widget_set_name(window_, "horeyeus-window");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "Prowseir");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
+    win_restore(window_);  // the size, place and maximized state of the last run
+    // Remember them again after every change (debounced); the fullscreen flag keeps a fullscreen size out of the file.
+    horeyeus_signal_connect(window_, "configure-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        win_geom().fullscreen = app->is_window_fullscreen_ || app->is_html_fullscreen_;
+        win_schedule_save();
+        return 0;
+    }), this);
+    horeyeus_signal_connect(window_, "window-state-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        win_geom().fullscreen = app->is_window_fullscreen_ || app->is_html_fullscreen_;
+        win_schedule_save();
+        return 0;
+    }), this);
     // Refit the homebar and the tabs after every resize (deferred: changing visibility inside size-allocate is not allowed).
     horeyeus_signal_connect(window_, "size-allocate", reinterpret_cast<GCallback>(+[](GtkWidget*, void*, gpointer d) {
         auto* app = static_cast<BrowserApp*>(d);
@@ -4680,6 +4777,17 @@ void BrowserApp::build_window() {
         if (answer != 2) return 1;  // cancelled or the dialog was dismissed: keep the window
         if (never_ask) { app->config_.confirm_close_tabs = false; app->config_.save(); }
         return 0;
+    }), this);
+    // Runs only when the handler above let the window close: write the geometry once more.
+    horeyeus_signal_connect(window_, "delete-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer) -> gboolean {
+        win_save_now();
+        return 0;
+    }), this);
+    horeyeus_signal_connect(window_, "destroy", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer) {
+        WinGeom& g = win_geom();  // the window is going away: no timer may read it afterwards
+        if (g.timer) g_source_remove(g.timer);
+        g.timer = 0;
+        g.window = nullptr;
     }), this);
     horeyeus_signal_connect(window_, "destroy", reinterpret_cast<GCallback>(on_window_destroy), this);
     horeyeus_signal_connect(window_, "key-press-event", reinterpret_cast<GCallback>(on_window_key_press), this);
@@ -7735,6 +7843,12 @@ void BrowserApp::handle_vault_message(const std::string& msg) {
         if (t->uri.rfind("horeyeus://passwords", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://passwords/");
 }
 
+// The result of the last import run, kept until the import page is built once more (it then shows it as its status line).
+static std::string& pending_import_status() {
+    static std::string text;
+    return text;
+}
+
 // Actions of horeyeus://import. The caller has already checked the bridge token and source page.
 void BrowserApp::handle_import_message(const std::string& msg) {
     if (msg.size() > 24 * 1024 * 1024) return;
@@ -7764,14 +7878,8 @@ void BrowserApp::handle_import_message(const std::string& msg) {
         return;
     }
 
-    std::string toast;
-    if (!res.error.empty()) {
-        toast = res.error;
-    } else {
-        toast = "Imported " + std::to_string(res.bookmarks) + " bookmarks, " + std::to_string(res.history) +
-                " history entries, " + std::to_string(res.passwords) + " passwords";
-        if (!res.note.empty()) toast += ". " + res.note;
-    }
+    const std::string toast = data_import::summarize(res);
+    pending_import_status() = toast;  // shown once on the import page after the reload below
     show_status_toast(toast, 7000);
     // Reload any open import/home/history/bookmarks tabs so they show the new data.
     for (const auto& t : tabs_) {
@@ -10502,6 +10610,7 @@ void BrowserApp::palette_refill() {
         extra("Extensions", "layout-grid", [this]() { open_tab("horeyeus://extensions/", true); });
         if (config_.password_manager_enabled) extra("Passwords", "lock", [this]() { open_tab("horeyeus://passwords/", true); });
         extra("Import data", "download", [this]() { open_tab("horeyeus://import/", true); });
+        extra("Set up Prowseir", "sliders", [this]() { open_tab("horeyeus://onboarding/", true); });
         extra("Clear browsing data", "trash", [this]() { open_settings("privacy"); });
         for (const auto& a : keybinds::actions()) {
             const std::string id = a.id;
@@ -11774,31 +11883,21 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (picked.empty()) return;
         app->show_status_toast(write_private_file(picked, data) ? "History exported." : "The history could not be exported.", 5000);
     } else if (trusted && msg.rfind("import-bookmarks-html", 0) == 0 && source_uri.rfind("horeyeus://import", 0) == 0) {
-        // A bookmarks file of another browser (Netscape HTML): read as text, links kept only when http(s), put in the folder "Imported".
+        // A bookmarks file of another browser (Netscape HTML): read as text; data_import::apply_bookmarks_html keeps http(s)/ftp/file links in the folder "Imported" and says what it did.
         const std::string picked = choose_file_path(app->window_, "Import bookmarks", false, "", true);
-        if (picked.empty()) return;
         auto answer = [&](const std::string& text) {
             const std::string js = "window.__importDone&&window.__importDone(" + content_scripts_detail::js_literal(text) + ")";
             webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
         };
+        if (picked.empty()) { answer(""); return; }  // chooser cancelled: the page leaves its "Importing" state
         std::error_code ec;
         const auto size = fs::is_regular_file(picked, ec) ? fs::file_size(picked, ec) : static_cast<uintmax_t>(-1);
         if (ec || size > 8u * 1024 * 1024) { answer("That file is not a bookmarks file or is larger than 8 MB."); return; }
         std::ifstream in(picked, std::ios::binary);
         std::string html((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        size_t added = 0, known = 0;
-        for (const PageBookmark& b : parse_netscape_bookmarks(html)) {
-            if (added >= 2000) break;
-            if (!is_web_uri(b.url) || b.url.size() > 2048 || b.url.find_first_of("\t\r\n") != std::string::npos) continue;
-            if (app->bookmarks_.find_equivalent(b.url)) { ++known; continue; }
-            if (!app->bookmarks_.add_or_update_page(b.url, b.title)) continue;
-            app->bookmarks_.move_to_folder(b.url, "Imported");
-            ++added;
-        }
+        const std::string result = data_import::apply_bookmarks_html(html, app->bookmarks_);
         app->bookmarks_changed();
-        answer(added ? "Imported " + std::to_string(added) + (added == 1 ? " bookmark" : " bookmarks") + " into folder Imported" +
-                           (known ? " (" + std::to_string(known) + " were already saved)" : std::string())
-                     : std::string(known ? "Nothing new: all links were already saved." : "No bookmarks found in that file."));
+        answer(result);
     } else if (trusted && msg.rfind("set-default-browser", 0) == 0) {
         // xdg-settings with fixed arguments, only for a desktop file this installation really has; the answer is a toast.
         const std::string id = installed_desktop_id();
@@ -13115,8 +13214,10 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "import") {
         const bool unlocked = app->vault_ && app->vault_->unlocked();
+        std::string status;
+        status.swap(pending_import_status());  // shown once, then cleared
         send_html(build_import_page_html(data_import::detect_profiles(), app->config_,
-                                         /*vault_available=*/true, unlocked));
+                                         /*vault_available=*/true, unlocked, status));
         return;
     }
     if (host == "notes") {
