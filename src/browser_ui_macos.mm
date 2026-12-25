@@ -37,6 +37,7 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "reading_list.hpp"
+#include "ui_data.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1015,6 +1016,7 @@ struct BrowserApp::Impl {
     TorManager tor;
     AccountSession account;
     std::vector<DownloadItemInfo> downloads;
+    std::string pending_import_status;  // result text of the last import, shown once on horeyeus://import
 
     NSWindow* window = nil;
     NSView* top_bar = nil;
@@ -2138,7 +2140,17 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     else if (host == "forum") { body = horeyeus::build_forum_page_html(self.impl->config, self.impl->account); }
     else if (host == "downloads") { self.impl->refresh_download_progress(); body = horeyeus::build_downloads_page_html(self.impl->downloads, self.impl->config); }
     else if (host == "history") { body = horeyeus::build_history_page_html(self.impl->privacy.history(), self.impl->config); }
-    else if (host == "import") { body = horeyeus::build_import_page_html(horeyeus::data_import::detect_profiles(), self.impl->config, /*vault_available=*/false, /*vault_unlocked=*/false); }
+    else if (host == "import") {
+        // The result of the last import is shown once, then forgotten.
+        const std::string import_status = std::move(self.impl->pending_import_status);
+        self.impl->pending_import_status.clear();
+        body = horeyeus::build_import_page_html(horeyeus::data_import::detect_profiles(), self.impl->config, /*vault_available=*/false, /*vault_unlocked=*/false, import_status);
+    }
+    else if (host == "onboarding") {
+        // The first-run tour, always available (Settings and the start page link here); offers the import step when another browser was found.
+        const std::vector<std::string> names = horeyeus::ui_data::import_browser_names(horeyeus::data_import::detect_profiles());
+        body = horeyeus::build_onboarding_page_html(self.impl->config, names.empty() ? nullptr : &names);
+    }
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
     else if (host == "notes") { horeyeus::ai::notes_page_opened(); body = horeyeus::build_notes_page_html(self.impl->config); }
@@ -2147,7 +2159,11 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
         const std::string ai_uri = urlSchemeTask.request.URL.absoluteString ? std::string(urlSchemeTask.request.URL.absoluteString.UTF8String ?: "") : "";
         body = horeyeus::build_ai_page_html(self.impl->config, horeyeus::ai_panel::wants_panel_layout(ai_uri));
     }
-    else if (host == "reskins") { body = horeyeus::build_reskins_page_html(self.impl->config, !self.impl->config.beta.prompted); }
+    else if (host == "reskins") {
+        const bool first_run_page = !self.impl->config.beta.prompted;
+        const std::vector<std::string> names = first_run_page ? horeyeus::ui_data::import_browser_names(horeyeus::data_import::detect_profiles()) : std::vector<std::string>();
+        body = horeyeus::build_reskins_page_html(self.impl->config, first_run_page, names.empty() ? nullptr : &names);
+    }
     else if (host == "passkeys") {
         std::string err;
         std::vector<horeyeus::passkeys::PasskeyEntry> entries;
@@ -2174,7 +2190,11 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     else if (host == "home" || host.empty()) {
         const horeyeus::EngagementStats eng_stats = horeyeus::engagement_open_home(self.impl->config);
         const std::set<std::string> icon_hosts = self.impl->bookmark_icon_hosts();
-        body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account, &self.impl->extensions.all(), &eng_stats, &icon_hosts);
+        // The import card lists the other browsers found on this Mac, unless the user hid it.
+        const std::vector<std::string> import_names = self.impl->config.is_home_card_hidden("import")
+            ? std::vector<std::string>() : horeyeus::ui_data::import_browser_names(horeyeus::data_import::detect_profiles());
+        body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account, &self.impl->extensions.all(), &eng_stats, &icon_hosts,
+                                              import_names.empty() ? nullptr : &import_names);
     }
     else {  // no such built-in page: say so (with artwork) instead of showing the start page
         body = horeyeus::build_load_error_page_html(self.impl->config, std::string(urlSchemeTask.request.URL.absoluteString.UTF8String ?: ""),
@@ -2420,6 +2440,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 @property (nonatomic, assign) NSTimeInterval animateInStart;
 @property (nonatomic, strong) id keyMonitor;
 @property (nonatomic, strong) NSString* pendingTap;  // single modifier pressed on its own ("shift_r"), runs on release
+// Links other apps asked this browser to open (default browser): held until the first window has its tab.
+@property (nonatomic, strong) NSMutableArray<NSString*>* pendingOpenUrls;
 // AI drop-down under the toolbar's AI button (ai_panel.hpp): one web view for the whole session, shown in a popover.
 @property (nonatomic, strong) NSPopover* aiPopover;
 @property (nonatomic, strong) WKWebView* aiPanelView;
@@ -2441,6 +2463,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (void)setPinned:(BOOL)pin atIndex:(NSInteger)idx announce:(BOOL)announce;
 - (void)togglePinAtIndex:(NSInteger)idx;
 - (void)fitTabs;
+- (void)openExternalUrls:(NSArray<NSURL*>*)urls;
+- (void)flushPendingOpenUrls;
 @end
 
 // Title area of a tab pill: a press selects the tab and may turn into a drag (reorder / pull out).
@@ -4678,6 +4702,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     addPage(@"Downloads", @"arrow.down.circle", @"horeyeus://downloads/");
     addPage(@"Reading list", @"book", @"horeyeus://reading/");
     addPage(@"Import data", @"square.and.arrow.down", @"horeyeus://import/");
+    addPage(@"Set up Prowseir\xE2\x80\xA6", @"checklist", @"horeyeus://onboarding/");
     addPage(@"Notes", @"doc.text", @"horeyeus://notes/");
     addAction(@"Prowseir AI", @"sparkles", @"ai_panel", -1);
     addPage(@"Extensions", @"square.grid.2x2", @"horeyeus://extensions/");
@@ -5252,12 +5277,80 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
                 auto res = horeyeus::data_import::apply_import(
                     profiles[index], flags.find('b') != std::string::npos, flags.find('h') != std::string::npos,
                     false, self.impl->bookmarks, self.impl->privacy, nullptr);
-                self.impl->show_toast(res.error.empty()
+                std::string result = res.error.empty()
                     ? ("Imported " + std::to_string(res.bookmarks) + " bookmarks, " + std::to_string(res.history) + " history entries")
-                    : res.error);
+                    : res.error;
+                if (res.error.empty() && !res.note.empty()) result += ". " + res.note;
+                self.impl->show_toast(result);
+                self.impl->pending_import_status = result;  // the import page shows it once after the reload below
             }
         }
         reply("horeyeus://import/");
+    } else if (trusted && msg == "import-bookmarks-html" && srcStr.rfind("horeyeus://import", 0) == 0) {
+        // Bookmarks exported as an HTML file by any browser: pick the file, import it, tell the page what happened.
+        NSOpenPanel* panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = NO;
+        panel.message = @"Choose a bookmarks file exported by another browser (HTML)";
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        panel.allowedFileTypes = @[@"html", @"htm"];
+#pragma clang diagnostic pop
+        auto guard = self.impl->alive;
+        __weak HoreyeusBaseMacController* weakSelf = self;
+        __weak WKWebView* weakPage = from;
+        auto finish = ^(NSOpenPanel* chosen, NSModalResponse r) {
+            HoreyeusBaseMacController* me = weakSelf;
+            if (!guard->load() || !me || r != NSModalResponseOK || chosen.URL == nil) return;
+            std::string text;
+            if (NSData* data = [NSData dataWithContentsOfURL:chosen.URL]) {
+                if (data.length > 8u * 1024u * 1024u) text = "That file is too large (the limit is 8 MB).";
+                else {
+                    const std::string html(static_cast<const char*>(data.bytes), data.length);
+                    text = horeyeus::data_import::apply_bookmarks_html(html, me.impl->bookmarks);
+                }
+            } else {
+                text = "The file could not be read.";
+            }
+            if (text.empty()) text = "No bookmarks were found in that file.";
+            me.impl->show_toast(text);
+            WKWebView* page = weakPage;
+            if (page) {
+                const std::string js = "window.__importDone&&window.__importDone(" + horeyeus::ExtensionsManager::js_string_literal(text) + ");";
+                [page evaluateJavaScript:[NSString stringWithUTF8String:js.c_str()] completionHandler:nil];
+            }
+        };
+        if (self.impl->window) [panel beginSheetModalForWindow:self.impl->window completionHandler:^(NSModalResponse r) { finish(panel, r); }];
+        else finish(panel, [panel runModal]);
+    } else if (trusted && msg == "set-default-browser") {
+        // Settings / start page: make this app the handler of http and https. macOS asks the user to confirm.
+        NSURL* appUrl = [NSBundle mainBundle].bundleURL;
+        if (![appUrl.pathExtension isEqualToString:@"app"]) {
+            self.impl->show_toast("Prowseir is not running from an installed app, so the system default was not changed.");
+        } else if (@available(macOS 12.0, *)) {
+            auto guard = self.impl->alive;
+            __weak HoreyeusBaseMacController* weakSelf = self;
+            __block int waiting = 2;
+            __block BOOL allOk = YES;
+            for (NSString* scheme in @[@"http", @"https"]) {
+                [[NSWorkspace sharedWorkspace] setDefaultApplicationAtURL:appUrl toOpenURLsWithScheme:scheme
+                                                        completionHandler:^(NSError* error) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (error) allOk = NO;
+                        if (--waiting > 0) return;
+                        HoreyeusBaseMacController* me = weakSelf;
+                        if (!guard->load() || !me) return;
+                        me.impl->show_toast(allOk ? "Prowseir is now your default browser"
+                                                  : "macOS did not accept the change. Choose Prowseir under System Settings > Desktop & Dock > Default web browser.");
+                    });
+                }];
+            }
+            self.impl->show_toast("Confirm the question from macOS to make Prowseir your default browser.");
+        } else {
+            [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.general"]];
+            self.impl->show_toast("Choose Prowseir as the default web browser in System Preferences > General.");
+        }
     } else if (msg == "driftline_local_start" && srcStr.rfind("horeyeus://home", 0) == 0) {
         self.impl->local_chatd_start();
     } else if (msg == "driftline_local_stop" && srcStr.rfind("horeyeus://home", 0) == 0) {
@@ -5634,6 +5727,35 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 
 // ==================== CONTROLLER: APP LIFECYCLE ====================
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app { return YES; }
+// Default browser: links from other apps (and .html files) arrive here. Only web and file links are opened.
+- (void)application:(NSApplication*)application openURLs:(NSArray<NSURL*>*)urls { [self openExternalUrls:urls]; }
+- (void)openExternalUrls:(NSArray<NSURL*>*)urls {
+    for (NSURL* u in urls) {
+        NSString* scheme = u.scheme.lowercaseString;
+        if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"file"])) continue;
+        NSString* str = u.absoluteString;
+        if (str.length == 0 || str.length > 8192) continue;
+        if (!self.impl || self.impl->tabs.empty()) {  // no window yet: the link waits for it
+            if (!self.pendingOpenUrls) self.pendingOpenUrls = [NSMutableArray array];
+            [self.pendingOpenUrls addObject:str];
+            continue;
+        }
+        [self createTabWithUrl:str isolated:NO tor:NO];
+    }
+    if (self.impl && !self.impl->tabs.empty()) {
+        [NSApp activateIgnoringOtherApps:YES];
+        [self.impl->window makeKeyAndOrderFront:nil];
+    }
+}
+- (void)flushPendingOpenUrls {
+    if (self.pendingOpenUrls.count == 0 || !self.impl || self.impl->tabs.empty()) return;
+    NSArray<NSString*>* held = [self.pendingOpenUrls copy];
+    [self.pendingOpenUrls removeAllObjects];
+    for (NSString* str in held) {
+        NSURL* u = [NSURL URLWithString:str];
+        if (u) [self openExternalUrls:@[u]];
+    }
+}
 - (void)applicationWillTerminate:(NSNotification*)notification {
     {
         auto* impl = self.impl;
@@ -5690,6 +5812,27 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         win.title = @"Prowseir // by roman a. s. arco";
         win.titlebarAppearsTransparent = YES; win.titleVisibility = NSWindowTitleHidden;
         win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+        // Reopen at the last size and place (set before the window is shown). A window of a second browser process
+        // (Open in new window) reads the saved frame but does not write it, and sits a step down and right of it.
+        {
+            static NSString* const kFrameName = @"HoreyeusBaseMainWindow";
+            NSUInteger others = 0;
+            NSString* bundleId = [NSBundle mainBundle].bundleIdentifier;
+            const int me = [NSProcessInfo processInfo].processIdentifier;
+            if (bundleId.length)
+                for (NSRunningApplication* app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId])
+                    if (app.processIdentifier != me) ++others;
+            if (others == 0) {
+                [win setFrameAutosaveName:kFrameName];
+            } else {
+                [win setFrameUsingName:kFrameName];
+                const CGFloat step = 28.0 * static_cast<CGFloat>(std::min<NSUInteger>(others, 8));
+                NSRect f = win.frame;
+                f.origin.x += step;
+                f.origin.y -= step;
+                [win setFrame:f display:NO];
+            }
+        }
         impl_->window = win;
         NSView* root = win.contentView;
 
@@ -5945,6 +6088,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                                                 handler:^NSEvent*(NSEvent* e) { return [controller handleKey:e]; }];
         [win makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
+        [ctrl flushPendingOpenUrls];
     }
 }
 
