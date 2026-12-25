@@ -464,6 +464,8 @@ struct JSCValue;
 struct JSCContext;
 gboolean jsc_value_is_string(JSCValue* value);
 gboolean jsc_value_is_boolean(JSCValue* value);
+gboolean jsc_value_is_null(JSCValue* value);
+gboolean jsc_value_is_undefined(JSCValue* value);
 gboolean jsc_value_to_boolean(JSCValue* value);
 gchar* jsc_value_to_string(JSCValue* value);
 JSCContext* jsc_value_get_context(JSCValue* value);
@@ -668,6 +670,9 @@ void webkit_cookie_manager_delete_cookie(WebKitCookieManager* cookie_manager,
                                          GAsyncReadyCallback callback,
                                          gpointer user_data);
 void webkit_cookie_manager_delete_all_cookies(WebKitCookieManager* cookie_manager);
+gboolean webkit_cookie_manager_delete_cookie_finish(WebKitCookieManager* cookie_manager, GAsyncResult* result, GError** error);
+struct GMainContext;
+gboolean g_main_context_iteration(GMainContext* context, gboolean may_block);
 
 WebKitUserContentManager* webkit_user_content_manager_new(void);
 struct WebKitWebInspector;
@@ -713,6 +718,12 @@ typedef void (*HoreyeusScriptMessageReplyReturnValueFn)(WebKitScriptMessageReply
 
 GType webkit_web_view_get_type(void);
 void webkit_web_view_load_uri(WebKitWebView* web_view, const gchar* uri);
+struct GFile;
+GFile* g_file_new_for_path(const char* path);
+typedef gint WebKitSaveMode;  // WEBKIT_SAVE_MODE_MHTML = 0
+void webkit_web_view_save_to_file(WebKitWebView* web_view, GFile* file, WebKitSaveMode save_mode, GCancellable* cancellable,
+                                  GAsyncReadyCallback callback, gpointer user_data);
+gboolean webkit_web_view_save_to_file_finish(WebKitWebView* web_view, GAsyncResult* result, GError** error);
 void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, const gchar* base_uri);
 void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
                                          const gchar* base_uri);
@@ -727,6 +738,16 @@ gboolean webkit_web_view_get_tls_info(WebKitWebView* web_view, GTlsCertificate**
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
 double webkit_web_view_get_estimated_load_progress(WebKitWebView* web_view);
 gboolean webkit_web_view_is_loading(WebKitWebView* web_view);
+// Memory saver: the history of a view is kept as session state while its page is unloaded, and restored on wake-up.
+struct WebKitWebViewSessionState;
+struct WebKitBackForwardList;
+struct WebKitBackForwardListItem;
+WebKitWebViewSessionState* webkit_web_view_get_session_state(WebKitWebView* web_view);
+void webkit_web_view_restore_session_state(WebKitWebView* web_view, const WebKitWebViewSessionState* state);
+void webkit_web_view_session_state_unref(WebKitWebViewSessionState* state);
+WebKitBackForwardList* webkit_web_view_get_back_forward_list(WebKitWebView* web_view);
+WebKitBackForwardListItem* webkit_back_forward_list_get_current_item(WebKitBackForwardList* back_forward_list);
+void webkit_web_view_go_to_back_forward_list_item(WebKitWebView* web_view, WebKitBackForwardListItem* list_item);
 void webkit_web_view_go_back(WebKitWebView* web_view);
 void webkit_web_view_go_forward(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_back(WebKitWebView* web_view);
@@ -753,6 +774,7 @@ void webkit_settings_set_enable_webaudio(WebKitSettings* settings, gboolean enab
 void webkit_settings_set_enable_webgl(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_accelerated_2d_canvas(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_smooth_scrolling(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_minimum_font_size(WebKitSettings* settings, guint font_size);
 void webkit_settings_set_enable_page_cache(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_encrypted_media(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_site_specific_quirks(WebKitSettings* settings, gboolean enabled);

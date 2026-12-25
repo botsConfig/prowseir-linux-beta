@@ -839,6 +839,7 @@ function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_P
 function rowUrl(el){return el.closest('[data-reading]').dataset.url;}
 function readingToggle(btn){post('reading_toggle:'+rowUrl(btn));}
 function readingRemove(btn){post('reading_remove:'+rowUrl(btn));}
+function readingOpenOffline(btn){post('reading-open-offline:'+JSON.stringify({url:rowUrl(btn)}));}
 function readingOpened(a){post('reading_open:'+rowUrl(a));}
 let readingMode='all';
 function setReadingFilter(m){readingMode=m;document.querySelectorAll('[data-rfilter]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.rfilter===m?'true':'false'));filterReading();}
@@ -866,14 +867,19 @@ function filterReading(){const q=document.getElementById('reading-search').value
         std::string letter = "?";
         for (char c : host.empty() ? shown : host)
             if (std::isalnum(static_cast<unsigned char>(c))) { letter.assign(1, static_cast<char>(std::toupper(static_cast<unsigned char>(c)))); break; }
+        const bool offline = !list.offline_path_of(it->url).empty();
         out << "<article class=\"card item" << (it->read ? " is-read" : "") << "\" data-reading data-url=\"" << extra_html_escape(it->url) << "\">"
             << "<span class=\"tile-icon\" aria-hidden=\"true\">" << extra_html_escape(letter) << "</span><div class=\"copy\">"
             << "<a class=\"link\" href=\"" << extra_html_escape(it->url) << "\" onclick=\"readingOpened(this)\" onauxclick=\"readingOpened(this)\">"
             << extra_html_escape(shown) << "</a><div class=\"meta\"><span>" << extra_html_escape(host.empty() ? it->url : host)
             << "</span>" << (it->words > 0 ? "<span>&middot;</span><span>" + extra_html_escape(reading_minutes_text(it->words)) + "</span>" : std::string())
             << "<span>&middot;</span><span>added " << extra_html_escape(reading_age_text(now, it->added)) << "</span>"
-            << (it->read ? "<span class=\"badge\">Read</span>" : "<span class=\"badge badge-acc\">Unread</span>") << "</div></div>"
-            << "<div class=\"row-btns\"><button class=\"btn btn-sm\" onclick=\"readingToggle(this)\" aria-label=\""
+            << (it->read ? "<span class=\"badge\">Read</span>" : "<span class=\"badge badge-acc\">Unread</span>")
+            << (offline ? "<span class=\"badge\">Saved offline</span>" : std::string()) << "</div></div>"
+            << "<div class=\"row-btns\">"
+            << (offline ? "<button class=\"btn btn-sm\" onclick=\"readingOpenOffline(this)\" aria-label=\"Open offline copy: " + extra_html_escape(shown) + "\">Open offline copy</button>"
+                        : std::string())
+            << "<button class=\"btn btn-sm\" onclick=\"readingToggle(this)\" aria-label=\""
             << (it->read ? "Mark unread: " : "Mark read: ") << extra_html_escape(shown) << "\">" << (it->read ? "Mark unread" : "Mark read") << "</button>"
             << "<button class=\"btn btn-del btn-sm\" onclick=\"readingRemove(this)\" aria-label=\"Remove from reading list: " << extra_html_escape(shown)
             << "\">Remove</button></div></article>";

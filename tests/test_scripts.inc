@@ -169,9 +169,19 @@ static int run_scripts_tests() {
         const std::string g = gestures_js();
         CHECK(g.rfind("(function(){", 0) == 0 && g.find("__horeyeusGestures") != std::string::npos, "gestures: IIFE with guard");
         for (const char* x : {"gesture:'+name", "p==='L'", "return 'back'", "p==='R'", "return 'forward'", "p==='UD'", "return 'reload'", "p==='DR'", "return 'close'",
-                              "MIN_DRAG=30", "e.button!==2", "'contextmenu'", "suppressUntil", "function classify(path)", "__horeyeusGesturesExpose", "gesture:menu:"})
+                              "MIN_DRAG=30", "e.button!==2", "'contextmenu'", "suppressUntil", "function classify(path)", "__horeyeusGesturesExpose", "inGesture", "AFTER_MS=600", "menuCut"})
             CHECK(g.find(x) != std::string::npos, std::string("gestures have ") + x);
         CHECK(g.find("if(W.top!==W) return;") != std::string::npos, "gestures run in the top frame only");
+        CHECK(g.find("gesture:menu") == std::string::npos && g.find("deferredMenu") == std::string::npos, "gestures never ask the host to open the menu");
+        // contextmenu is cancelled only inside a gesture or just after a recognised one; a press-time contextmenu is let through
+        CHECK(g.find("if(inGesture){ menuCut=true; e.preventDefault(); return; }") != std::string::npos, "gestures cancel contextmenu only while a gesture is in progress");
+        CHECK(g.find("if(live) e.preventDefault();") != std::string::npos && g.find("if(!cut) suppressUntil=Date.now()+AFTER_MS;") != std::string::npos,
+              "gestures cancel one contextmenu in a short window after a recognised gesture");
+        CHECK(g.find("let the menu through and give up on this press") != std::string::npos, "gestures let a press-time contextmenu through and stop tracking");
+        size_t prevent_count = 0;
+        for (size_t at = g.find("e.preventDefault"); at != std::string::npos; at = g.find("e.preventDefault", at + 1)) ++prevent_count;
+        CHECK(prevent_count == 2, "gestures cancel the event in exactly two places");
+        CHECK(g.find("addEventListener('mousedown'") != std::string::npos && g.find("if(maxD>=MIN_DRAG) inGesture=true;") != std::string::npos, "a drag of 30 px marks a gesture in progress");
         for (unsigned char c : g) CHECK(c < 0x80, "gestures script is ASCII only");
     }
     // ---- A82 search form info ----

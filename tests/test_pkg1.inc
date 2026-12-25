@@ -11,6 +11,10 @@
 #include "../src/tools_pages.hpp"
 #include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
+#include "../src/password_gen.hpp"
+#include "../src/reading_list.hpp"
+#include "../src/bookmarks.hpp"
+#include "../src/search_keywords.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
     const auto* a = horeyeus::keybinds::find_action(action);
@@ -178,6 +182,92 @@ static int run_pkg1_tests() {
               "a refused connection offers the http address");
         CHECK(!horeyeus::http_fallback_for("https://example.org/", "g-io-error-quark", 39, true, "").has_value(), "a TLS error never offers http");
         CHECK(!horeyeus::http_fallback_for("http://example.org/", "g-io-error-quark", 39, false, "").has_value(), "an http address gets no second fallback");
+    }
+
+    // Wiring (third coder) item 1: the new settings messages
+    {
+        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:", "cfg_autofill:", "password-generate:", "autofill-save:", "autofill-delete", "hide-element:", "history-export:", "import-bookmarks-html", "set-default-browser"}) {
+            const auto* m = horeyeus::page_messages::find(name);
+            CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
+        }
+        for (const char* name : {"cfg_gestures:"})
+            CHECK(horeyeus::page_messages::find(name) != nullptr, std::string(name) + " is on the whitelist");
+        CHECK(horeyeus::UserConfig::clamp_min_font_size(0) == 0 && horeyeus::UserConfig::clamp_min_font_size(5) == 9 &&
+                  horeyeus::UserConfig::clamp_min_font_size(99) == 24, "the smallest text size is 0 or 9..24");
+        horeyeus::UserConfig c;
+        CHECK(c.bookmarks_bar_mode_effective() == "never", "the bookmarks bar is off by default");
+        CHECK(c.set_bookmarks_bar_mode("new_tab_only") && c.bookmarks_bar_mode_effective() == "new_tab_only" && !c.bookmarks_bar_enabled,
+              "new_tab_only keeps the boolean off");
+        CHECK(!c.set_bookmarks_bar_mode("sometimes") && c.bookmarks_bar_mode_effective() == "new_tab_only", "an unknown mode changes nothing");
+        CHECK(c.set_bookmarks_bar_mode("always") && c.bookmarks_bar_enabled, "always sets the boolean");
+        // the router keeps a fragment: it only uses the part before ? and # to pick the page
+        CHECK(horeyeus::normalize_browser_input("horeyeus://settings#privacy", c) == "horeyeus://settings#privacy",
+              "the address bar keeps the #fragment of a settings address");
+    }
+
+    // Wiring item 2: memory saver choice of tabs
+    {
+        namespace pt = horeyeus::port;
+        std::vector<pt::TabActivity> v(5);
+        for (size_t i = 0; i < v.size(); ++i) { v[i].id = i + 1; v[i].last_active = 1000; }
+        v[1].pinned = true; v[2].playing_audio = true; v[3].is_current = true;
+        const auto due = pt::tabs_to_unload(v, 1000 + 16 * 60, 15);
+        CHECK(due.size() == 2 && due[0] == 1 && due[1] == 5, "only the idle tabs that is not pinned, audible or current is unloaded");
+        CHECK(pt::tabs_to_unload(v, 1000 + 16 * 60, 0).empty() && pt::tabs_to_unload(v, 1000 + 60, 15).empty(), "off or too early unloads nothing");
+        CHECK(horeyeus::UserConfig::valid_unload_idle_minutes(30) && !horeyeus::UserConfig::valid_unload_idle_minutes(7), "unload minutes are 0, 15, 30 or 60");
+    }
+
+    // Wiring item 3: cookies kept when the browser closes
+    {
+        horeyeus::UserConfig c;
+        c.cookie_keep_sites = horeyeus::UserConfig::sanitize_cookie_keep_sites("Example.com, www.keep.org;bad");
+        CHECK(c.keeps_cookies_for("example.com") && c.keeps_cookies_for("login.example.com") && c.keeps_cookies_for("keep.org"), "kept sites and their subdomains keep cookies");
+        CHECK(!c.keeps_cookies_for("notexample.com") && !c.keeps_cookies_for("other.net") && !c.keeps_cookies_for(""), "other sites lose cookies");
+    }
+
+    // Wiring item 5: passwords and autofill
+    {
+        const std::string pw = horeyeus::generate_password(20, true);
+        CHECK(pw.size() == 20, "the page password button gets 20 characters");
+        CHECK(horeyeus::generate_password(5, false).size() == 8 && horeyeus::generate_password(500, true).size() == 128, "generated length is clamped");
+        CHECK(horeyeus::UserConfig::valid_autofill_profile("{\"name\":\"A\"}") && !horeyeus::UserConfig::valid_autofill_profile("[1]"), "an address profile is a one-line object");
+        CHECK(horeyeus::new_password_offer_js().find("__horeyeusPasswordReceiver") != std::string::npos, "the offer script defines the one-shot receiver");
+    }
+
+    // Wiring items 6 and 7: element hiding and small actions
+    {
+        CHECK(horeyeus::page_messages::find("hide-element") == nullptr, "no bare hide-element entry");
+        for (const char* id : {"copy_text_link", "print_selection", "copy_markdown", "hide_element", "add_search_keyword"})
+            CHECK(kb::find_action(id) != nullptr, std::string(id) + " is a shortcut action");
+        CHECK(pkg1_default_has("copy_text_link", "ctrl+alt+c") && pkg1_default_has("print_selection", "ctrl+alt+p") &&
+                  pkg1_default_has("copy_markdown", "ctrl+alt+m") && pkg1_default_has("hide_element", "ctrl+alt+h"), "the small actions have default keys");
+        // no default combo is used by two actions
+        std::map<std::string, std::string> seen;
+        for (const auto& a : kb::actions())
+            for (const auto& c : a.defaults) {
+                CHECK(!seen.count(c), "default shortcut " + c + " is used by " + seen[c] + " and " + a.id);
+                seen[c] = a.id;
+            }
+        CHECK(horeyeus::hide_selector_is_safe("div.ad-banner") && !horeyeus::hide_selector_is_safe("@import x"), "selectors are checked before they are stored");
+        CHECK(horeyeus::search_form_info_js().find("action") != std::string::npos, "the search box script reports the form action");
+        const auto kw = horeyeus::keyword_from_form("https://search.example.com/find", "get", "q", {{"lang", "en"}});
+        CHECK(kw && kw->name == "search.example.com" && kw->url_template.find("q=%s") != std::string::npos, "a GET search form becomes a keyword template");
+        CHECK(!horeyeus::keyword_from_form("https://example.com/s", "post", "q", {}), "a POST form is refused");
+    }
+
+    // Wiring item 8: export, bookmark import, default browser
+    {
+        CHECK(horeyeus::page_messages::find("import-bookmarks-html:") == nullptr && horeyeus::page_messages::find("set-default-browser:") == nullptr,
+              "only the forms the pages post stay on the whitelist");
+        const auto rows = horeyeus::parse_netscape_bookmarks("<DL><DT><H3>Dev</H3><DL><DT><A HREF=\"https://a.example/\">A</A></DL></DL>");
+        CHECK(rows.size() == 1 && rows[0].url == "https://a.example/" && rows[0].folder == "Dev", "a Netscape bookmarks file is read with its folder");
+    }
+
+    // Wiring item 9: offline reading copies
+    {
+        const auto f = horeyeus::offline_file_for("/base/reading_offline", "https://example.com/a/../b?x=1");
+        CHECK(f.parent_path() == "/base/reading_offline" && f.extension() == ".mhtml", "an offline copy lies directly in the offline folder");
+        CHECK(horeyeus::offline_file_for("/d", "https://a.example/") != horeyeus::offline_file_for("/d", "https://b.example/"), "two addresses never share a copy");
     }
     return 0;
 }

@@ -361,6 +361,32 @@ static int run_pkg3_tests() {
         CHECK(has(pg2, "Mark unread") && has(pg2, "is-read"), "a read item shows Mark unread");
         CHECK(!has(hy::build_reading_page_html(hy::ReadingList{}, cfg, 1000), "data-rfilter=\"unread\""), "no filter on an empty list");
     }
+
+    // ---- A88 reading list: offline copies ----
+    {
+        hy::ReadingList rl;
+        const auto rl_dir = hy::platform::temp_root_dir() / "horeyeus_test_pkg3_reading_a88";
+        std::error_code rl_ec;
+        std::filesystem::remove_all(rl_dir, rl_ec);
+        rl.init(rl_dir.string());
+        rl.add("https://a88.example/saved", "Saved page", 10);
+        rl.add("https://a88.example/plain", "Plain page", 20);
+        const std::string before = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(!has(before, "Saved offline") && !has(before, ">Open offline copy</button>") && !has(before, "readingOpenOffline(this)"),
+              "no offline mark or action when no item has a copy");
+        const std::string file = (rl_dir / "reading_offline" / "a88.mhtml").string();
+        CHECK(rl.set_offline_path("https://a88.example/saved", file), "an offline path can be recorded");
+        const std::string pg = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(pg.find("Saved offline") != std::string::npos && pg.find("Saved offline") == pg.rfind("Saved offline"), "only the item with a copy is marked Saved offline");
+        CHECK(pg.find(">Open offline copy</button>") != std::string::npos && pg.find(">Open offline copy</button>") == pg.rfind(">Open offline copy</button>"),
+              "only the item with a copy has the Open offline copy action");
+        CHECK(has(pg, "post('reading-open-offline:'+JSON.stringify({url:rowUrl(btn)}))"), "the action posts reading-open-offline with the url as JSON");
+        CHECK(pg.find("file://") == std::string::npos && pg.find("a88.mhtml") == std::string::npos && pg.find(rl_dir.string()) == std::string::npos,
+              "the page never contains the file path or a file:// address");
+        rl.set_offline_path("https://a88.example/saved", "");
+        CHECK(!has(hy::build_reading_page_html(rl, cfg, 1000), "Saved offline"), "clearing the copy removes the mark");
+        std::filesystem::remove_all(rl_dir, rl_ec);
+    }
     }
 
     // ---- A38 password health ----

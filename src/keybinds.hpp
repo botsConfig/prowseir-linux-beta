@@ -65,6 +65,11 @@ inline const std::vector<Action>& actions() {
         {"zoom_reset", "Reset zoom", {"ctrl+0"}},
         {"fullscreen", "Full screen", {"f11"}},
         {"devtools", "Developer tools", {"f12", "ctrl+shift+i"}},
+        {"copy_text_link", "Copy link to selected text", {"ctrl+alt+c"}},
+        {"print_selection", "Print selection", {"ctrl+alt+p"}},
+        {"copy_markdown", "Copy page as Markdown", {"ctrl+alt+m"}},
+        {"hide_element", "Hide an element on this page", {"ctrl+alt+h"}},
+        {"add_search_keyword", "Add search keyword from the focused search box", {}},
     };
     return k;
 }
