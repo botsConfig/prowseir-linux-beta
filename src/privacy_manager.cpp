@@ -488,6 +488,33 @@ size_t PrivacyManager::clear_history_since(int64_t since_unix) {
     return removed;
 }
 
+size_t PrivacyManager::remove_history_for_host(const std::string& host) {
+    auto key = [](const std::string& h) {
+        std::string k = trim_dot(h);
+        if (k.rfind("www.", 0) == 0 && k.size() > 4) k.erase(0, 4);
+        return k;
+    };
+    const std::string target = key(extract_site_host(host).empty() ? host : extract_site_host(host));
+    if (target.empty()) return 0;
+    history_times_.resize(history_.size(), 0);
+    size_t w = 0;
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const std::string h = key(extract_site_host(history_[i]));
+        if (!h.empty() && host_matches_suffix(h, target)) continue;
+        if (w != i) {
+            history_[w] = std::move(history_[i]);
+            history_times_[w] = history_times_[i];
+        }
+        ++w;
+    }
+    const size_t removed = history_.size() - w;
+    if (removed == 0) return 0;
+    history_.resize(w);
+    history_times_.resize(w);
+    persist_history();
+    return removed;
+}
+
 bool PrivacyManager::remove_history_entry(const std::string& url) {
     history_times_.resize(history_.size(), 0);
     size_t w = 0;

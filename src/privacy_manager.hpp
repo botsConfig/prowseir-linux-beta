@@ -82,6 +82,10 @@ public:
     size_t clear_history_since(int64_t since_unix);
     // Removes all entries for exactly this URL and persists. Returns true if anything was removed.
     bool remove_history_entry(const std::string& url);
+    // "Forget this site": removes every entry whose host equals `host` or is a subdomain of it (case-insensitive,
+    // a leading "www." on either side is ignored; notexample.com is not a subdomain of example.com), persists, and
+    // returns how many entries were removed. Entries without an http(s) host (file:, about:) are never touched.
+    size_t remove_history_for_host(const std::string& host);
     // Visit time (unix seconds) of history()[i], parallel to history(); 0 = unknown (old entry).
     int64_t history_time(size_t index) const { return index < history_times_.size() ? history_times_[index] : 0; }
     const std::vector<int64_t>& history_times() const { return history_times_; }

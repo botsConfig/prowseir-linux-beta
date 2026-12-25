@@ -225,5 +225,34 @@ static int run_pkg4_tests() {
         CHECK(horeyeus::parse_netscape_bookmarks("<<<>>><A HREF=\"https://x.test/\">x<").size() == 1, "A36: junk before and after survives");
     }
 
+    // A49 forget this site.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_forget";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        {
+            horeyeus::PrivacyManager pm;
+            pm.init_directories(dir.string());
+            pm.record_history_at("https://example.com/", 100);
+            pm.record_history_at("https://www.Example.com/page?x=1", 200);
+            pm.record_history_at("https://sub.example.com:8443/a", 300);
+            pm.record_history_at("https://notexample.com/", 400);
+            pm.record_history_at("https://example.com.evil.test/", 500);
+            pm.record_history_at("https://other.org/example.com", 600);
+            pm.record_history_at("file:///home/u/example.com", 700);
+            CHECK(pm.remove_history_for_host("WWW.example.com") == 3, "A49: host, www and subdomain removed");
+            CHECK(pm.history().size() == 4, "A49: look-alikes and other schemes untouched");
+            CHECK(pm.history()[0] == "https://notexample.com/" && pm.history_time(0) == 400, "A49: order and times kept");
+            CHECK(pm.remove_history_for_host("example.com") == 0 && pm.remove_history_for_host("") == 0, "A49: nothing more to remove");
+            CHECK(pm.remove_history_for_host("https://other.org/whatever") == 1, "A49: a full URL is accepted as host");
+        }
+        {
+            horeyeus::PrivacyManager pm;
+            pm.init_directories(dir.string());
+            CHECK(pm.history().size() == 3, "A49: persisted");
+        }
+        pfs::remove_all(dir, ec);
+    }
+
     return 0;
 }
