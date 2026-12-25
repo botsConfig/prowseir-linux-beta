@@ -567,24 +567,9 @@ inline int fuzzy_score(const std::string& query, const std::string& text) {
     return best > kNone ? std::max(best, 0) : -1;
 }
 
-// Indices of the items that match `query`, best first; items with the same score keep their order.
-// An empty query matches everything in the original order.
-inline std::vector<size_t> rank_by_fuzzy(const std::string& query, const std::vector<std::string>& items) {
-    std::vector<std::pair<int, size_t>> hits;
-    for (size_t i = 0; i < items.size(); ++i) {
-        const int score = fuzzy_score(query, items[i]);
-        if (score >= 0) hits.emplace_back(score, i);
-    }
-    std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    std::vector<size_t> out;
-    out.reserve(hits.size());
-    for (const auto& h : hits) out.push_back(h.second);
-    return out;
-}
-
 // ==================== HISTORY SEARCH OPERATORS ====================
-// The Linux history page filters in its own JavaScript (histParse / histMatch in builtin_extra_pages.hpp, same rules);
-// these C++ twins are kept for the Windows and macOS ports, which build the history list natively.
+// The history page (shared by all ports) filters in its own JavaScript, histParse / histMatch in builtin_extra_pages.hpp,
+// with the same rules. These C++ functions are the reference for those rules and for a native history list; no port calls them yet.
 // What a person typed in the history search box: plain words plus `site:example.com`, `before:YYYY-MM-DD` and
 // `after:YYYY-MM-DD`. Words that are not a valid operator (a bad date, an empty site:) stay in `text`.
 // `after` is the start of that day, `before` too: a visit matches `after` when it happened at or after the start

@@ -148,16 +148,6 @@ static int run_logic_d_tests() {
         CHECK(fuzzy_score("git", "github") > fuzzy_score("git", "gxixt"), "fuzzy: consecutive letters beat scattered ones");
         CHECK(fuzzy_score("a b", "a x b") >= 0, "fuzzy: spaces in the query are ignored");
         CHECK(fuzzy_score("abc", "ab") == -1, "fuzzy: text shorter than query");
-        const std::vector<std::string> tabs = {"Weather forecast", "GitHub - Home", "Git guide", "Notes", "bag of hat"};
-        auto order = rank_by_fuzzy("gh", tabs);
-        CHECK(!order.empty() && order[0] == 1, "fuzzy: rank puts the word-start match first");
-        CHECK(std::find(order.begin(), order.end(), 3u) == order.end() && std::find(order.begin(), order.end(), 0u) == order.end(),
-              "fuzzy: rank drops non-matches");
-        auto all = rank_by_fuzzy("", tabs);
-        CHECK(all.size() == tabs.size() && all[0] == 0 && all[4] == 4, "fuzzy: empty query keeps everything in order");
-        auto tie = rank_by_fuzzy("n", {"n one", "n two", "n three"});
-        CHECK(tie.size() == 3 && tie[0] == 0 && tie[1] == 1 && tie[2] == 2, "fuzzy: ties are stable");
-        CHECK(rank_by_fuzzy("qq", tabs).empty(), "fuzzy: nothing matches");
     }
 
     // ==================== B35: download text ====================
