@@ -366,7 +366,7 @@ static int logic_a_vault_tests() {
 
     // ---- real vault sample: create, add, health, export, import into a second vault ----
     namespace fs = std::filesystem;
-    const fs::path dir = platform::temp_root_dir() / "horeyeus-logic-a-vault";
+    const fs::path dir = test_tmp_path("horeyeus-logic-a-vault");
     fs::remove_all(dir);
     fs::create_directories(dir);
     passkeys::OpenSslCryptoBackend crypto;
@@ -420,7 +420,7 @@ static std::string logic_a_vault_plain(horeyeus::passkeys::CryptoBackend& crypto
 static int logic_a_totp_storage_tests() {
     using namespace horeyeus;
     namespace fs = std::filesystem;
-    const fs::path dir = platform::temp_root_dir() / "horeyeus-logic-a-totp";
+    const fs::path dir = test_tmp_path("horeyeus-logic-a-totp");
     fs::remove_all(dir);
     fs::create_directories(dir);
     const std::string master = "correct horse battery";

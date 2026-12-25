@@ -48,7 +48,7 @@ static int run_notes_tests() {
     using namespace notes_test;
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_notes_revisions";
+    const fs::path dir = test_tmp_path("horeyeus_test_notes_revisions");
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
     const fs::path file = dir / "notes_boards.json";

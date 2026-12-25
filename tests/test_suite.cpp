@@ -51,6 +51,7 @@
 #include <limits>
 #include <regex>
 #include <map>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -81,6 +82,32 @@ static int run_passkey_tests();
         ++g_passed;                                                                            \
     } while (0)
 
+// Per-process scratch paths. Several test processes may run on one machine at once (CI shards, two coders), so a test
+// never uses a fixed name under temp_root_dir(): test_tmp_path("name") gives "<name>-<pid>-<random>" (the extension, if
+// any, stays last) and every path handed out is removed again when the process exits.
+static std::vector<fs::path>& test_tmp_registry() {
+    static std::vector<fs::path> v;
+    return v;
+}
+static void test_tmp_cleanup() {
+    std::error_code ec;
+    for (const fs::path& p : test_tmp_registry()) fs::remove_all(p, ec);
+}
+static fs::path test_tmp_path(const std::string& name) {
+    static const std::string tag = [] {
+        std::random_device rd;
+        std::ostringstream o;
+        o << horeyeus::platform::current_pid() << "-" << std::hex << rd() << rd();
+        test_tmp_registry();  // construct the list first, so it is destroyed after the exit sweep has used it
+        std::atexit(test_tmp_cleanup);
+        return o.str();
+    }();
+    const fs::path n(name);
+    const fs::path p = horeyeus::platform::temp_root_dir() / (n.stem().string() + "-" + tag + n.extension().string());
+    test_tmp_registry().push_back(p);
+    return p;
+}
+
 // Ideas packages: each file defines static int run_pkgN_tests().
 #include "test_pkg1.inc"
 #include "test_pkg2.inc"
@@ -98,7 +125,7 @@ static int run_passkey_tests();
 // Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
 // touch the settings of the person who runs it.
 static fs::path use_throwaway_profile() {
-    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus-test-profile";
+    const fs::path dir = test_tmp_path("horeyeus-test-profile");
     fs::remove_all(dir);
     fs::create_directories(dir);
 #if defined(_WIN32)
@@ -154,7 +181,9 @@ int main(int argc, char** argv) {
     CHECK(horeyeus::url_encode("hello world&a=1") == "hello%20world%26a%3D1",
           "url_encode should percent-encode spaces and reserved characters");
 
-    const fs::path tmp_root = horeyeus::platform::temp_root_dir();
+    // One private scratch folder per test process; the fixed file names below live inside it.
+    const fs::path tmp_root = test_tmp_path("horeyeus-base-test-root");
+    fs::create_directories(tmp_root, ec);
 
     std::string tmp_cfg = (tmp_root / "horeyeus-base-test-cfg.ini").string();
     fs::remove(tmp_cfg, ec);
@@ -809,7 +838,7 @@ int main(int argc, char** argv) {
     {
         // Every button must post a name that is on the shared list, and every port must handle its names.
         namespace pmsg = horeyeus::page_messages;
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_page_messages";
+        const fs::path dir = test_tmp_path("horeyeus_test_page_messages");
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
         horeyeus::UserConfig cfg;
@@ -850,6 +879,7 @@ int main(int argc, char** argv) {
                       "A built-in page posts '" + name + "', which no port handles");
             }
         CHECK(seen > 60, "The page message scan finds the buttons (" + std::to_string(seen) + ")");
+
         CHECK(pmsg::data_command("clear_cookies") == "rc" && pmsg::data_command("cfg_theme:x").empty(),
               "Delete-browsing-data buttons map to browser commands");
         const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
@@ -879,7 +909,7 @@ int main(int argc, char** argv) {
     // ==================== BOOKMARK ICON CACHE ====================
     {
         namespace fc = horeyeus::favicon_cache;
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_cache";
+        const fs::path dir = test_tmp_path("horeyeus_test_favicon_cache");
         fs::remove_all(dir, ec);
         fs::create_directories(fc::dir_of(dir), ec);
         CHECK(fc::host_of("https://www.Example.com/a?b#c") == "example.com", "host_of lower-cases and strips www.");
@@ -1006,7 +1036,7 @@ int main(int argc, char** argv) {
                   "image_dims refuses SVG, empty and truncated data");
         }
         {
-            const fs::path fdir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_failures";
+            const fs::path fdir = test_tmp_path("horeyeus_test_favicon_failures");
             fs::remove_all(fdir, ec);
             const long long t0 = 1700000000;
             CHECK(fc::read_failures(fdir).empty() && !fc::recently_failed(fc::read_failures(fdir), "a.example", t0), "no failure file, no failures");
@@ -1037,7 +1067,7 @@ int main(int argc, char** argv) {
     // ==================== SHARED PORT CODE ====================
     {
         namespace port = horeyeus::port;
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_port_common";
+        const fs::path dir = test_tmp_path("horeyeus_test_port_common");
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
         horeyeus::UserConfig cfg;
@@ -1333,7 +1363,7 @@ int main(int argc, char** argv) {
                     to.tab_drag_mode = "other";
                     to.import_config_text(from.export_config_text());
                     CHECK(to.tab_drag_mode == mode, "Tab drag setting survives export and import");
-                    const std::string drag_ini = (horeyeus::platform::temp_root_dir() / "horeyeus-base-test-tabdrag.ini").string();
+                    const std::string drag_ini = (test_tmp_path("horeyeus-base-test-tabdrag.ini")).string();
                     from.save(drag_ini);
                     horeyeus::UserConfig loaded;
                     loaded.tab_drag_mode = "other";
@@ -1347,7 +1377,7 @@ int main(int argc, char** argv) {
                 horeyeus::UserConfig tc2;
                 tc2.import_config_text(tc.export_config_text());
                 CHECK(tc2.tab_min_size == "small" && tc2.tab_close_button == "always", "Tab options survive export and import");
-                const std::string tab_ini = (horeyeus::platform::temp_root_dir() / "horeyeus-base-test-tabs.ini").string();
+                const std::string tab_ini = (test_tmp_path("horeyeus-base-test-tabs.ini")).string();
                 tc.save(tab_ini);
                 horeyeus::UserConfig tc3;
                 tc3.load(tab_ini);
@@ -1694,7 +1724,7 @@ int main(int argc, char** argv) {
     // ==================== READING LIST ====================
     {
         using horeyeus::ReadingList;
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_reading_list";
+        const fs::path dir = test_tmp_path("horeyeus_test_reading_list");
         std::error_code ec;
         fs::remove_all(dir, ec);
         {
@@ -2470,7 +2500,7 @@ int main(int argc, char** argv) {
     // HOR EYE US: Per-site data saving, History, Unified Account, Extra UI pages, and Auto-Updater
     {
         std::error_code ec;
-        const fs::path tmp_hyu = horeyeus::platform::temp_root_dir() / "horeyeus_test_horeyeus";
+        const fs::path tmp_hyu = test_tmp_path("horeyeus_test_horeyeus");
         fs::remove_all(tmp_hyu, ec);
         fs::create_directories(tmp_hyu, ec);
 
@@ -2686,7 +2716,7 @@ int main(int argc, char** argv) {
         CHECK(lc.forum_url == "https://forum.example.org/", "Custom user URLs must be preserved");
 
         std::error_code ec;
-        const fs::path root = horeyeus::platform::temp_root_dir() / "horeyeus_test_legacy_migration";
+        const fs::path root = test_tmp_path("horeyeus_test_legacy_migration");
         fs::remove_all(root, ec);
         const fs::path old_dir = root / "prowseir-base";
         const fs::path new_dir = root / "horeyeus-base";
@@ -3149,7 +3179,7 @@ static int run_data_import_tests() {
 
     // import_history de-duplicates, skips about:, persists, and reports the added count.
     {
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_import_history";
+        const fs::path dir = test_tmp_path("horeyeus_test_import_history");
         std::error_code ec;
         fs::remove_all(dir, ec);
         horeyeus::PrivacyManager pm;
@@ -3417,7 +3447,7 @@ static int run_passkey_tests() {
     }
 
     // ==================== AUTHENTICATOR CREATE AND GET, PIN RULES, STORE ====================
-    const fs::path pk_dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_passkeys";
+    const fs::path pk_dir = test_tmp_path("horeyeus_test_passkeys");
     fs::remove_all(pk_dir, ec);
     const fs::path store_path = pk_dir / "passkeys.json";
     pk::Authenticator auth(crypto, store_path);
