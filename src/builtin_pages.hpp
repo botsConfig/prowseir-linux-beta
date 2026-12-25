@@ -1203,7 +1203,8 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
                                         const AccountSession& acc = AccountSession(),
                                         const std::vector<HoreyeusExtension>* exts = nullptr,
                                         const EngagementStats* eng = nullptr,
-                                        const std::set<std::string>* icon_hosts = nullptr) {
+                                        const std::set<std::string>* icon_hosts = nullptr,
+                                        const std::vector<std::string>* import_browsers = nullptr) {
     // Start page layout of the reskin ("" for the classic page).
     const std::string layout_css = home_layout_css(cfg.beta.get(beta::kHome));
     const std::string layout = layout_css.empty() ? std::string() : cfg.beta.get(beta::kHome);
@@ -1387,6 +1388,30 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
 
     const std::string progress = ((eng && cfg.engagement_badges_enabled && !cfg.is_home_card_hidden("progress")) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
     std::ostringstream cards;
+    // Switching help: a card naming the other browsers found on this computer (import_browsers, from data_import::detect_profiles()
+    // in the port; nullptr or empty = no card) and a card for the setup walkthrough. Each hides with the usual "Hide this card" row.
+    {
+        std::vector<std::string> found;
+        if (import_browsers)
+            for (const auto& b : *import_browsers)
+                if (!b.empty() && std::find(found.begin(), found.end(), b) == found.end() && found.size() < 6) found.push_back(b);
+        if (!found.empty() && !cfg.is_home_card_hidden("import")) {
+            std::string names;
+            for (size_t i = 0; i < found.size(); ++i) names += (i ? ", " : "") + html_escape(found[i]);
+            cards << "<details class=\"card\" id=\"home-import\" open><summary>Switching from another browser?</summary>"
+                  << "<div class=\"row\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("sync") << "</span><div class=\"grow\"><span class=\"row-title\">Bring your bookmarks and history from "
+                  << names << "</span><span class=\"row-desc\">Nothing is copied until you choose what to bring.</span></div>"
+                  << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"horeyeus://import/\">Import now</a></div></div>"
+                  << home_hide_card_row("import") << "</details>";
+        }
+        if (!cfg.is_home_card_hidden("setup")) {
+            cards << "<details class=\"card\" id=\"home-setup\" open><summary>Set up Prowseir</summary>"
+                  << "<div class=\"row\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("launch") << "</span><div class=\"grow\"><span class=\"row-title\">Make Prowseir yours in a few minutes</span>"
+                  << "<span class=\"row-desc\">Import your browser data, pick a look, choose shortcuts and what new tabs show.</span></div>"
+                  << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"horeyeus://onboarding/\">Set up Prowseir</a></div></div>"
+                  << home_hide_card_row("setup") << "</details>";
+        }
+    }
     if (cfg.home_show_tools && !cfg.is_home_card_hidden("tools")) cards
         << "<details class=\"card\"" << card_open << "><summary>Workspace tools</summary>"
         << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("type") << "</span><div class=\"grow\"><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, checklists, images and mind maps on one board.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
