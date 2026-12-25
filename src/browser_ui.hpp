@@ -494,6 +494,8 @@ private:
     void rename_tab(BrowserTab* tab);
     void delete_site_data_for_tab(BrowserTab* tab);
     bool tab_alive(BrowserTab* tab) const;
+    void attach_mouse_gestures(BrowserTab* tab);                    // [fix] item 1: host-side right-button drag gestures
+    void run_mouse_gesture(BrowserTab* tab, const std::string& name);  // [fix] item 1: back|forward|reload|close
     // Tab drag: press + move past 8px. The tab follows the pointer along the strip, neighbours slide into their new
     // slots live, and on release it eases into its slot. Letting go well outside the strip or window opens the
     // tab in a new window. See browser_ui.cpp and tab_drag.hpp.

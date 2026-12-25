@@ -46,6 +46,7 @@
 #include "favicon_fetch.hpp"
 #include "port_common.hpp"
 #include "ui_save.hpp"
+#include "ui_fix.hpp"  // [fix]
 #include "tab_drag.hpp"
 #include "ui_tabs.hpp"
 #include "community_api.hpp"
@@ -1042,7 +1043,7 @@ bool cookie_domain_under(const std::string& key, const std::string& site) {
 // cookie file (Save site data) is replaced by the cleaned live file, or removed when the wait ran out.
 void clear_cookies_at_exit(WebKitCookieManager* cm, const UserConfig& cfg, const std::string& live_dir, const std::string& saved_dir) {
     if (!cm) return;
-    struct State { UserConfig keep; WebKitCookieManager* cm = nullptr; int pending = 0; bool listed = false; };
+    struct State { UserConfig keep; WebKitCookieManager* cm = nullptr; int pending = 0; bool listed = false; size_t kept = 0; };  // [fix] item 2: kept counts the cookies that stay
     auto st = std::make_shared<State>();
     st->keep.cookie_keep_sites = cfg.cookie_keep_sites;
     st->cm = cm;
@@ -1063,6 +1064,8 @@ void clear_cookies_at_exit(WebKitCookieManager* cm, const UserConfig& cfg, const
                     if (e2) g_error_free(e2);
                     --(*h2)->pending;
                 }, new std::shared_ptr<State>(*h));
+            } else {
+                ++s.kept;  // [fix] item 2
             }
             soup_cookie_free(ck);
         }
@@ -1075,13 +1078,29 @@ void clear_cookies_at_exit(WebKitCookieManager* cm, const UserConfig& cfg, const
     }
     const bool complete = st->listed && st->pending == 0;
     std::error_code ec;
+    // [fix] item 2: the browser's cookie file lives in a per-run folder that is deleted on exit, and only saved_data/webkit_data
+    // comes back at the next start. A site on the keep list is the user's own choice to keep its cookies, so the live file (which
+    // now holds only kept cookies) is stored there, creating the folder with private modes when it does not exist yet.
+    // A site's cookies without an expiry date are session cookies: WebKit never writes them to the file, so they cannot be kept.
     const fs::path saved = fs::path(saved_dir) / "webkit_data";
-    if (!saved_dir.empty() && fs::is_directory(saved, ec)) {
+    const bool live_file = !live_dir.empty() && fs::is_regular_file(fs::path(live_dir) / "cookies.sqlite", ec);
+    const ui_fix::CookieExitPlan plan = ui_fix::cookie_exit_plan(complete, !st->keep.cookie_keep_sites.empty(), st->kept,
+                                                                 !saved_dir.empty() && fs::is_directory(saved, ec), live_file);
+    if (saved_dir.empty()) return;
+    if (plan.remove_saved) {
+        for (const char* suffix : {"", "-wal", "-shm"}) fs::remove(saved / (std::string("cookies.sqlite") + suffix), ec);
+    }
+    if (plan.create_dir) {
+        fs::create_directories(saved, ec);
+        fs::permissions(fs::path(saved_dir), fs::perms::owner_all, fs::perm_options::replace, ec);
+        fs::permissions(saved, fs::perms::owner_all, fs::perm_options::replace, ec);
+    }
+    if (plan.copy) {
         for (const char* suffix : {"", "-wal", "-shm"}) {
             const std::string name = std::string("cookies.sqlite") + suffix;
-            fs::remove(saved / name, ec);
-            if (complete && !st->keep.cookie_keep_sites.empty() && !live_dir.empty() && fs::is_regular_file(fs::path(live_dir) / name, ec))
-                fs::copy_file(fs::path(live_dir) / name, saved / name, fs::copy_options::overwrite_existing, ec);
+            if (!fs::is_regular_file(fs::path(live_dir) / name, ec)) continue;
+            fs::copy_file(fs::path(live_dir) / name, saved / name, fs::copy_options::overwrite_existing, ec);
+            fs::permissions(saved / name, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
         }
     }
 }
@@ -1184,12 +1203,15 @@ std::string site_ua_for(const std::string& url, bool private_tab) {
     return g_site_prefs.user_agent(SitePrefs::host_of(url));
 }
 
+// [fix] item 3: Settings -> smallest text size (set by apply_media_settings); applied here per page, to web pages only.
+int g_min_font_px = 0;
 void apply_site_view_settings(WebKitWebView* view, const std::string& url, bool isolated, bool tor, const std::string& default_ua,
                               bool global_allow_popups) {
     if (!view) return;
     WebKitSettings* st = webkit_web_view_get_settings(view);
     if (!st) return;
     const bool web = is_web_uri(url);
+    webkit_settings_set_minimum_font_size(st, ui_fix::min_font_for_page(web, g_min_font_px));
     const bool use_prefs = web && !isolated && !tor;
     const std::string host = use_prefs ? SitePrefs::host_of(url) : std::string();
     const std::string ua = use_prefs ? g_site_prefs.user_agent(host) : std::string();
@@ -1709,6 +1731,9 @@ void BrowserApp::fit_tabs_to_window() {
         const int strip_w = avail;
         if (gtk_widget_get_parent(new_tab_btn_) == tab_row_)  // the + button, its padding and the box spacing
             avail -= std::max(px(36), static_cast<int>(gtk_widget_get_allocated_width(new_tab_btn_))) + 6;
+        if (auto* sb = static_cast<GtkWidget*>(g_object_get_data(tab_row_, "tab-search-btn")))  // [fix] item 8: the tab search button
+            if (gtk_widget_get_parent(sb) == tab_row_ && gtk_widget_get_visible(sb))
+                avail -= std::max(px(36), static_cast<int>(gtk_widget_get_allocated_width(sb))) + 6;
         const chrome::Metrics m = chrome::metrics(config_.beta.get(beta::kDensity), place);
         const int smallest = px(chrome::tab_min_width(config_.tab_min_size, m));
         const int active_min = active_pinned ? 0 : px(120);  // a pinned active tab needs no extra room from the others
@@ -2313,7 +2338,9 @@ void BrowserApp::apply_media_settings(WebKitSettings* settings) {
     webkit_settings_set_media_playback_allows_inline(settings, 1);
     webkit_settings_set_media_playback_requires_user_gesture(settings, 0);
     webkit_settings_set_enable_smooth_scrolling(settings, config_.smooth_scrolling ? 1 : 0);
-    webkit_settings_set_minimum_font_size(settings, static_cast<guint>(std::clamp(config_.min_font_size, 0, 24)));  // 0 = WebKit default
+    // [fix] item 3: the smallest text size is for web pages only; apply_site_view_settings sets it per page (browser pages keep 0).
+    g_min_font_px = config_.min_font_size;
+    webkit_settings_set_minimum_font_size(settings, 0);
     webkit_settings_set_enable_accelerated_2d_canvas(
         settings, (config_.smooth_media_playback || config_.hardware_acceleration) ? 1 : 0);
     webkit_settings_set_hardware_acceleration_policy(
@@ -2533,15 +2560,8 @@ void BrowserApp::rebuild_user_scripts() {
         webkit_user_content_manager_add_script(manager, pscript);
         webkit_user_script_unref(pscript);
     }
-    // [save] A81: mouse gestures (right button drag), only when switched on; top frame of http(s) pages.
-    if (config_.mouse_gestures) {
-        const std::string gest_js = web_pages_only_js(gestures_js());
-        WebKitUserScript* gscript = webkit_user_script_new(
-            gest_js.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
-            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
-        webkit_user_content_manager_add_script(manager, gscript);
-        webkit_user_script_unref(gscript);
-    }
+    // [fix] item 1: mouse gestures are recognised by the host (attach_mouse_gestures), not by a page script: on WebKitGTK the page
+    // never sees the drag (contextmenu fires on the button press and the menu then grabs the pointer).
     if (config_.vim_mode_enabled) {
         const std::string vim_js = web_pages_only_js(vim_scroll_js());
         WebKitUserScript* vscript = webkit_user_script_new(
@@ -4391,6 +4411,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     }
 
     const bool first_run = !config_.beta.prompted;
+    if (!config_.restore_tabs) {  // [fix] item 9: with "reopen my tabs" off, no saved tab groups are left behind
+        std::error_code gec;
+        fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
+    }
     const std::vector<port::SavedTab> session = port::load_open_session(config_, UserConfig::data_root_dir());
     std::vector<std::string> reopen;
     for (const auto& st : session) reopen.push_back(st.url);
@@ -4590,6 +4614,24 @@ void BrowserApp::build_window() {
         return 1;
     }), this, nullptr, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), new_tab_btn_, 0, 0, 2);
+    // [fix] item 8: the "v" button next to "+" opens the tab search popover (same as Ctrl+Shift+E). Built like the + button.
+    {
+        GtkWidget* sbtn = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(sbtn), "icon-btn");
+        GtkWidget* sbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(sbox), gtk_label_new("\xE2\x96\xBE"), 0, 0, 0);
+        gtk_widget_set_halign(sbox, GTK_ALIGN_CENTER);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(sbtn), sbox);
+        gtk_widget_set_name(sbtn, "tab-search-btn");
+        gtk_widget_set_halign(sbtn, GTK_ALIGN_START);
+        gtk_widget_set_tooltip_text(sbtn, "Search tabs (Ctrl+Shift+E)");
+        horeyeus_signal_connect(sbtn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            static_cast<BrowserApp*>(d)->toggle_tab_search();
+        }), this);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), sbtn, 0, 0, 2);
+        g_object_set_data(tab_row_, "tab-search-btn", sbtn);
+    }
 
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll_), tab_row_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_bar_), tab_scroll_, 1, 1, 0);
@@ -5415,6 +5457,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
                             reinterpret_cast<GCallback>(on_progress_notify), this);
     refuse_tab_drops(reinterpret_cast<GtkWidget*>(tab->web_view));
     horeyeus_signal_connect(tab->web_view, "decide-policy", reinterpret_cast<GCallback>(on_decide_policy), this);
+    attach_mouse_gestures(tab);  // [fix] item 1
     // Web pages: camera, microphone, location and notifications follow the stored site choice or ask on a bar. Connected
     // first; it returns 0 for goudp:// and built-in pages and for every other kind of request, so the old handler still runs.
     horeyeus_signal_connect(tab->web_view, "permission-request", reinterpret_cast<GCallback>(+[](WebKitWebView* view, gpointer request, gpointer d) -> gboolean {
@@ -6753,6 +6796,7 @@ bool BrowserApp::tab_strip_press(GdkEvent* ev) {
     };
     for (const auto& t : tabs_) if (inside(t->tab_box)) return false;
     if (inside(new_tab_btn_)) return false;
+    if (tab_row_ && inside(static_cast<GtkWidget*>(g_object_get_data(tab_row_, "tab-search-btn")))) return false;  // [fix] item 8
     if (button == 3) show_recent_closed_menu(ev);
     else open_tab(config_.new_tab_url(), true);
     return true;
@@ -9486,7 +9530,7 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
     app->active_downloads_.push_back({item.id, download});
     app->update_downloads_button();
     if (g_downloads_push) g_downloads_push(true);
-    app->show_status_toast(app->config_.download_dir.empty() ? "Downloading to the Downloads folder..." : "Downloading to " + app->config_.download_dir + "...", 3500);
+    // [fix] item 4: the "Downloading to ..." toast is shown from decide-destination, once the destination is known.
 
     struct DlCtx {
         BrowserApp* app;
@@ -9516,7 +9560,9 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 }
                 g_object_unref(dlg);
                 if (picked.empty()) {
-                    for (auto& entry : c->app->downloads_) if (entry.id == c->id) { entry.status = "canceled"; break; }
+                    // [fix] item 4: the row and the toast carry the suggested file name, not the placeholder
+                    const std::string sugg_name = fs::path(suggested ? suggested : "").filename().string();
+                    for (auto& entry : c->app->downloads_) if (entry.id == c->id) { entry.status = "canceled"; if (!sugg_name.empty()) entry.filename = sugg_name; break; }
                     webkit_download_cancel(dl);
                     return 1;
                 }
@@ -9531,6 +9577,7 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
             }
             webkit_download_set_allow_overwrite(dl, 1);
             webkit_download_set_destination(dl, path_to_file_uri(dest).c_str());
+            c->app->show_status_toast("Downloading to " + dest.parent_path().string() + "...", 3500);  // [fix] item 4: after the destination is chosen
             {
                 // [save] download defects: the row was built with the placeholder name and an empty path, and the page only
                 // patches the badge and bar of an existing row. Mark this row stale (the page then rebuilds it) and push.
@@ -9598,7 +9645,7 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
             if (g_downloads_push) g_downloads_push(true);
-            c->app->show_status_toast((canceled ? "DOWNLOAD CANCELED: " : "DOWNLOAD FAILED: ") + name, 6000);
+            c->app->show_status_toast((canceled ? "Download cancelled: " : "DOWNLOAD FAILED: ") + name, 6000);  // [fix] item 4
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 
@@ -10689,6 +10736,146 @@ gboolean BrowserApp::on_find_key_press(GtkWidget*, GdkEvent* event, gpointer dat
     return 0;
 }
 
+// [fix] item 1: mouse gestures, recognised by the host. WebKitGTK fires the page's contextmenu on right-button PRESS and the
+// GTK menu then grabs the pointer, so the page never sees mousemove or mouseup. So (setting on, web page, not goudp) the press is
+// held back (a copy is kept), the drag is followed here, and on release either the gesture runs or the press is replayed so the
+// normal context menu opens. The menu is never lost: every failure path replays, and a 5 s timeout replays too.
+namespace {
+struct GestureState {
+    BrowserApp* app = nullptr;
+    BrowserTab* tab = nullptr;
+    WebKitWebView* view = nullptr;
+    ui_fix::GestureTracker tracker;
+    GdkEvent* saved = nullptr;  // copy of the held right-button press
+    bool bypass = false;        // one-shot: the replay of the saved press goes through our own handler
+    std::function<bool()> view_ok;  // app alive, tab still there and still showing this view (set where BrowserApp is private-accessible)
+    guint timer = 0;
+    ~GestureState() {
+        if (timer) g_source_remove(timer);
+        if (saved) gdk_event_free(saved);
+    }
+};
+void gesture_stop_timer(GestureState* g) { if (g->timer) { g_source_remove(g->timer); g->timer = 0; } }
+// Forget the held press without replaying it (the tab or the app is going away, or the grab was taken from us).
+void gesture_drop(GestureState* g) {
+    gesture_stop_timer(g);
+    if (g->saved) { gdk_event_free(g->saved); g->saved = nullptr; }
+    g->tracker.reset();
+}
+// Let the held press through to the page, so its normal context menu opens.
+void gesture_replay(GestureState* g) {
+    gesture_stop_timer(g);
+    GdkEvent* ev = g->saved;
+    g->saved = nullptr;
+    g->tracker.reset();
+    if (!ev) return;
+    if (g->view_ok && g->view_ok()) {
+        g->bypass = true;
+        gtk_widget_event(reinterpret_cast<GtkWidget*>(g->view), ev);
+        g->bypass = false;
+    }
+    gdk_event_free(ev);
+}
+bool gesture_view_ok(GestureState* g) { return g->view_ok && g->view_ok(); }
+}  // namespace
+
+void BrowserApp::attach_mouse_gestures(BrowserTab* tab) {
+    if (!tab || !tab->web_view || g_object_get_data(tab->web_view, "pw-gesture")) return;
+    auto* g = new GestureState;
+    g->app = this;
+    g->tab = tab;
+    g->view = tab->web_view;
+    g->view_ok = [this, tab, view = tab->web_view]() {
+        return app_alive_flag() && app_alive_flag()->load() && tab_alive(tab) && tab->web_view == view;
+    };
+    g_object_set_data_full(tab->web_view, "pw-gesture", g, +[](gpointer p) { delete static_cast<GestureState*>(p); });
+    GtkWidget* w = reinterpret_cast<GtkWidget*>(tab->web_view);
+    gtk_widget_add_events(w, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_BUTTON3_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK);
+    // The handlers hold a plain pointer: the state lives as long as the view (freed with it), and every handler checks the tab.
+    horeyeus_signal_connect(w, "button-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+        auto* g = static_cast<GestureState*>(d);
+        if (g->bypass || !app_alive_flag() || !app_alive_flag()->load()) return 0;
+        guint button = 0;
+        if (!gdk_event_get_button(ev, &button) || button != 3 || gdk_event_get_event_type(ev) != 4 /* GDK_BUTTON_PRESS */) return 0;
+        if (g->saved) gesture_drop(g);  // a press while one is held: the old release was lost; start over with this one
+        if (!g->app->config_.mouse_gestures || !gesture_view_ok(g)) return 0;
+        const gchar* uri = webkit_web_view_get_uri(g->view);
+        if (!ui_fix::gesture_press_wanted(true, uri && is_web_uri(uri), static_cast<bool>(g->tab->udp))) return 0;
+        double x = 0, y = 0;
+        if (!gdk_event_get_coords(ev, &x, &y)) return 0;
+        GdkEvent* copy = gdk_event_copy(ev);
+        if (!copy) return 0;
+        g->saved = copy;
+        g->tracker.begin(x, y);
+        g->timer = g_timeout_add(5000, +[](gpointer p) -> gboolean {
+            auto* gs = static_cast<GestureState*>(p);
+            gs->timer = 0;
+            gesture_replay(gs);  // safety: the release never came
+            return 0;
+        }, g);
+        return 1;
+    }), g);
+    horeyeus_signal_connect(w, "motion-notify-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+        auto* g = static_cast<GestureState*>(d);
+        if (!g->saved) return 0;
+        guint state = 0;
+        gdk_event_get_state(ev, &state);
+        if (!(state & GDK_BUTTON3_MASK) || !gesture_view_ok(g)) { gesture_replay(g); return 0; }  // the release got lost
+        double x = 0, y = 0;
+        if (gdk_event_get_coords(ev, &x, &y)) g->tracker.move(x, y);
+        return 1;
+    }), g);
+    horeyeus_signal_connect(w, "button-release-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+        auto* g = static_cast<GestureState*>(d);
+        if (!g->saved) return 0;
+        guint button = 0;
+        if (!gdk_event_get_button(ev, &button) || button != 3) return 0;
+        if (!gesture_view_ok(g)) { gesture_drop(g); return 0; }
+        double x = 0, y = 0;
+        if (gdk_event_get_coords(ev, &x, &y)) g->tracker.move(x, y);
+        const std::string name = g->tracker.result();
+        if (name.empty()) { gesture_replay(g); return 1; }  // no gesture: the normal context menu
+        gesture_drop(g);
+        g->app->run_mouse_gesture(g->tab, name);
+        return 1;
+    }), g);
+    horeyeus_signal_connect(w, "leave-notify-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+        auto* g = static_cast<GestureState*>(d);
+        if (!g->saved) return 0;
+        guint state = 0;
+        gdk_event_get_state(ev, &state);
+        if (!(state & GDK_BUTTON3_MASK)) gesture_replay(g);  // left with the button already up: the release was missed
+        return 0;
+    }), g);
+    horeyeus_signal_connect(w, "grab-broken-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
+        gesture_drop(static_cast<GestureState*>(d));  // another window took the pointer: no menu should pop up later
+        return 0;
+    }), g);
+}
+
+// [fix] item 1: a recognised gesture ("back", "forward", "reload", "close"): the former gesture: page-message code, unchanged
+// in effect. Only the tab shown, only with the setting on, at most one per 300 ms; back/forward only when possible; close never
+// for a pinned or the last tab.
+void BrowserApp::run_mouse_gesture(BrowserTab* sender, const std::string& name) {
+    if (!sender || !sender->web_view || !config_.mouse_gestures || !tab_alive(sender) || sender != current_tab_ || sender->udp) return;
+    if (name != "back" && name != "forward" && name != "reload" && name != "close") return;
+    TabExtra& ex = tab_extra(sender->web_view);
+    const int64_t now_ms = g_get_monotonic_time() / 1000;
+    if (!ui_fix::gesture_rate_ok(now_ms, ex.last_gesture_ms)) return;
+    ex.last_gesture_ms = now_ms;
+    if (name == "back") { if (webkit_web_view_can_go_back(sender->web_view)) { go_step_view_ = sender->web_view; webkit_web_view_go_back(sender->web_view); } }
+    else if (name == "forward") { if (webkit_web_view_can_go_forward(sender->web_view)) { go_step_view_ = sender->web_view; webkit_web_view_go_forward(sender->web_view); } }
+    else if (name == "reload") { go_step_view_ = sender->web_view; webkit_web_view_reload(sender->web_view); }
+    else if (!sender->pinned && tabs_.size() > 1) {  // close: deferred (we are inside the view's own event); never the last or a pinned tab
+        struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
+        g_idle_add(+[](gpointer p) -> gboolean {
+            std::unique_ptr<Close> c(static_cast<Close*>(p));
+            if (c->alive && c->alive->load() && c->app->tab_alive(c->tab) && !c->tab->pinned && c->app->tabs_.size() > 1) c->app->close_tab(c->tab);
+            return 0;
+        }, new Close{this, sender, app_alive_flag()});
+    }
+}
+
 // ==================== PAGE MESSAGE BRIDGE ====================
 void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJavascriptResult* res, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
@@ -10775,29 +10962,6 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->show_status_toast("Hidden on " + site + ". Undo in Site settings.", 5000);
         } else {
             app->show_status_toast("Could not remember this element (limit reached or already hidden).", 5000);
-        }
-        return;
-    }
-    else if (msg.rfind("gesture:", 0) == 0) {
-        // [save] A81: a mouse gesture from an ordinary web page: unprivileged input. Only the four known names, only from the tab
-        // shown, only with the setting on, at most one per 300 ms. Each acts on the sending tab and nothing else.
-        const std::string name = msg.substr(8);
-        if (msg.size() > 20 || !app->config_.mouse_gestures || sender != app->current_tab_ || sender->udp || !is_web_uri(source_uri)) return;
-        if (name != "back" && name != "forward" && name != "reload" && name != "close") return;
-        TabExtra& ex = tab_extra(sender->web_view);
-        const int64_t now_ms = g_get_monotonic_time() / 1000;
-        if (ex.last_gesture_ms != 0 && now_ms - ex.last_gesture_ms < 300) return;
-        ex.last_gesture_ms = now_ms;
-        if (name == "back") { if (webkit_web_view_can_go_back(sender->web_view)) { app->go_step_view_ = sender->web_view; webkit_web_view_go_back(sender->web_view); } }
-        else if (name == "forward") { if (webkit_web_view_can_go_forward(sender->web_view)) { app->go_step_view_ = sender->web_view; webkit_web_view_go_forward(sender->web_view); } }
-        else if (name == "reload") { app->go_step_view_ = sender->web_view; webkit_web_view_reload(sender->web_view); }
-        else if (!sender->pinned && app->tabs_.size() > 1) {  // close: deferred (the page is inside its own message); never the last or a pinned tab
-            struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
-            g_idle_add(+[](gpointer p) -> gboolean {
-                std::unique_ptr<Close> c(static_cast<Close*>(p));
-                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab) && !c->tab->pinned && c->app->tabs_.size() > 1) c->app->close_tab(c->tab);
-                return 0;
-            }, new Close{app, sender, app_alive_flag()});
         }
         return;
     }
@@ -11092,6 +11256,10 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         const int64_t now_s = static_cast<int64_t>(std::time(nullptr));
         const int64_t since = span_s > 0 ? now_s - span_s : 0;
         if (what.count("history")) app->privacy_.clear_history_since(since);
+        if (what.count("history") && span_s == 0) {  // [fix] item 9: the saved tab groups go with the history of everything
+            std::error_code gec;
+            fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
+        }
         if (what.count("closed_tabs")) {
             if (span_s > 0) g_closed_tabs.clear_since(since); else g_closed_tabs.clear();
             closed_tabs_save();
@@ -11424,13 +11592,13 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             }, new R{app, alive, ok});
         }).detach();
     } else if (msg.rfind("cfg_gestures:", 0) == 0) {
-        // [save] A81: the Settings switch for mouse gestures; the scripts are rebuilt so it takes effect for pages loaded from now on.
+        // [save] A81: the Settings switch for mouse gestures. [fix] item 1: the host reads the setting on every right-button press,
+        // so it applies to every open tab at once; no scripts to rebuild.
         const std::string v = msg.substr(13);
         if (v != "1" && v != "0") return;
         app->config_.mouse_gestures = (v == "1");
         app->config_.save();
-        app->rebuild_user_scripts();
-        app->show_status_toast(std::string("MOUSE GESTURES -> ") + (app->config_.mouse_gestures ? "ON (applies to pages loaded from now on)" : "OFF"));
+        app->show_status_toast(std::string("MOUSE GESTURES -> ") + (app->config_.mouse_gestures ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_autofill:", 0) == 0) {
         const std::string v = msg.substr(13);
         if (v != "1" && v != "0") return;
