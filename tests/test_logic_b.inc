@@ -1,6 +1,562 @@
 // Tests for ideas unit "logic_b". Included by tests/test_suite.cpp after the CHECK macro.
 // Include the headers under test here, the same way test_suite.cpp does.
+#include "../src/platform.hpp"
+#include "../src/search_keywords.hpp"
+#include "../src/sessions_store.hpp"
+#include "../src/site_prefs.hpp"
+
+static int run_logic_b_site_prefs_tests() {
+    using horeyeus::Perm;
+    using horeyeus::SitePrefs;
+
+    // host_of table
+    struct HostCase { const char* url; const char* host; };
+    const HostCase cases[] = {
+        {"https://www.Example.com/path?q=1#x", "example.com"},
+        {"http://user:pw@Sub.Example.COM:8080/a", "sub.example.com"},
+        {"HTTPS://EXAMPLE.org", "example.org"},
+        {"https://example.com?x=1", "example.com"},
+        {"https://example.com:443", "example.com"},
+        {"https://www./", "www"},
+        {"https://[::1]:8080/x", "[::1]"},
+        {"http://192.168.0.1:3000/", "192.168.0.1"},
+        {"ftp://example.com/", ""},
+        {"file:///etc/passwd", ""},
+        {"horeyeus://settings", ""},
+        {"about:blank", ""},
+        {"example.com", ""},
+        {"", ""},
+        {"https://", ""},
+        {"https://exa mple.com/", ""},
+        {"https://www.www.example.com/", "www.example.com"},
+        {"https://example.com./", "example.com"},
+    };
+    for (const auto& c : cases) {
+        CHECK(SitePrefs::host_of(c.url) == c.host, std::string("host_of(") + c.url + ") = '" + SitePrefs::host_of(c.url) + "'");
+    }
+
+    // zoom: default none, clamp both ends, clear
+    SitePrefs sp;
+    CHECK(!sp.zoom("a.com").has_value(), "zoom unset by default");
+    CHECK(sp.hosts().empty(), "no hosts initially");
+    sp.set_zoom("a.com", 1.25);
+    CHECK(sp.zoom("a.com") && *sp.zoom("a.com") == 1.25, "zoom stored");
+    sp.set_zoom("a.com", 99);
+    CHECK(*sp.zoom("a.com") == 2.5, "zoom clamped high");
+    sp.set_zoom("a.com", 0.01);
+    CHECK(*sp.zoom("a.com") == 0.5, "zoom clamped low");
+    sp.set_zoom("a.com", std::nan(""));
+    CHECK(*sp.zoom("a.com") == 0.5, "NaN zoom ignored");
+    sp.clear_zoom("a.com");
+    CHECK(!sp.zoom("a.com").has_value(), "clear_zoom");
+    CHECK(sp.hosts().empty(), "host with no settings disappears");
+
+    // permissions: default Ask, unknown kind ignored, setting Ask removes the host
+    CHECK(sp.permission("a.com", "camera") == Perm::Ask, "default Ask");
+    sp.set_permission("a.com", "camera", Perm::Allow);
+    sp.set_permission("a.com", "popups", Perm::Block);
+    CHECK(sp.permission("a.com", "camera") == Perm::Allow, "camera allow");
+    CHECK(sp.permission("a.com", "popups") == Perm::Block, "popups block");
+    CHECK(sp.permission("a.com", "location") == Perm::Ask, "other kinds stay Ask");
+    sp.set_permission("a.com", "teleport", Perm::Allow);
+    CHECK(sp.permission("a.com", "teleport") == Perm::Ask, "unknown kind reads Ask");
+    CHECK(sp.hosts().size() == 1, "unknown kind did not add anything");
+    {
+        SitePrefs only_unknown;
+        only_unknown.set_permission("b.com", "Camera", Perm::Allow);  // kinds are exact, lowercase
+        CHECK(only_unknown.hosts().empty(), "unknown kind on a new host creates no entry");
+    }
+    sp.set_permission("a.com", "camera", Perm::Ask);
+    sp.set_permission("a.com", "popups", Perm::Ask);
+    CHECK(sp.hosts().empty(), "all Ask removes the host");
+    const char* kinds[] = {"camera", "microphone", "location", "notifications", "popups", "autoplay"};
+    for (const char* k : kinds) {
+        sp.set_permission("k.com", k, Perm::Block);
+        CHECK(sp.permission("k.com", k) == Perm::Block, std::string("kind ") + k);
+    }
+    sp.clear("k.com");
+    CHECK(sp.hosts().empty(), "clear(host)");
+
+    // user agent
+    sp.set_user_agent("u.com", "X/1");
+    CHECK(sp.user_agent("u.com") == "X/1", "ua stored");
+    CHECK(sp.user_agent("nope.com").empty(), "ua unset is empty");
+    sp.set_user_agent("u.com", "");
+    CHECK(sp.hosts().empty(), "empty ua removes host");
+
+    // round trip with awkward bytes
+    SitePrefs x;
+    x.set_zoom("one.com", 1.1);
+    x.set_zoom("two.org", 0.7);
+    x.set_permission("one.com", "microphone", Perm::Allow);
+    x.set_permission("one.com", "autoplay", Perm::Block);
+    x.set_user_agent("one.com", std::string("Mozilla/5.0 (a=b; 100%) %41\r\n\t\x01 \xc3\xa9\xff end  "));
+    x.set_user_agent("two.org", "[evil]\n[injected.com]\nzoom=2");
+    x.set_permission("[::1]", "camera", Perm::Block);
+    SitePrefs y = SitePrefs::parse(x.serialize());
+    CHECK(x == y, "parse(serialize(x)) == x");
+    CHECK(y.serialize() == x.serialize(), "serialize is stable");
+    CHECK(y.hosts().size() == 3, "injected section did not create a host");
+    CHECK(y.user_agent("one.com") == x.user_agent("one.com"), "ua with odd bytes survives");
+    CHECK(SitePrefs::parse("").hosts().empty(), "parse empty");
+    CHECK(SitePrefs::parse(SitePrefs().serialize()) == SitePrefs(), "empty round trip");
+
+    // tolerant parse
+    SitePrefs t = SitePrefs::parse(
+        "garbage line\nzoom=1.5\n[good.com]\r\nzoom=3.9\r\ncamera=allow\r\nmicrophone=maybe\nbogus=1\nno equals\n"
+        "[bad host]\nzoom=1.2\n[\n[x.com\nzoom=1.3\n\n[last.com]\nzoom=abc\nuser_agent=\n");
+    CHECK(t.hosts() == std::vector<std::string>{"good.com"}, "tolerant parse keeps only good data");
+    CHECK(*t.zoom("good.com") == 2.5, "parsed zoom is clamped");
+    CHECK(t.permission("good.com", "camera") == Perm::Allow, "parsed permission");
+    CHECK(t.permission("good.com", "microphone") == Perm::Ask, "bad permission value is Ask");
+
+    // to_json
+    SitePrefs j;
+    CHECK(j.to_json() == "[]", "empty json");
+    j.set_zoom("a.com", 1.5);
+    j.set_permission("a.com", "camera", Perm::Allow);
+    j.set_user_agent("a.com", "UA \"q\" \\ <b>\n\x01\xff\xe2\x80\xa8 \xc3\xa9");
+    std::string js = j.to_json();
+    CHECK(js.front() == '[' && js.back() == ']', "json is an array");
+    CHECK(js.find("\"host\":\"a.com\"") != std::string::npos, "json host");
+    CHECK(js.find("\"zoom\":1.5") != std::string::npos, "json zoom");
+    CHECK(js.find("\"camera\":\"allow\"") != std::string::npos, "json camera");
+    CHECK(js.find("\"microphone\":\"ask\"") != std::string::npos, "json microphone");
+    CHECK(js.find("\"autoplay\":\"ask\"") != std::string::npos, "json autoplay");
+    CHECK(js.find("\\\"q\\\"") != std::string::npos, "json escapes quotes");
+    CHECK(js.find("\\\\ ") != std::string::npos, "json escapes backslash");
+    CHECK(js.find('\n') == std::string::npos && js.find('\x01') == std::string::npos, "json has no raw control bytes");
+    CHECK(js.find('<') == std::string::npos, "json has no raw <");
+    CHECK(js.find("\\ufffd") != std::string::npos, "json replaces invalid UTF-8");
+    CHECK(js.find("\\u2028") != std::string::npos, "json escapes U+2028");
+    CHECK(js.find("\xc3\xa9") != std::string::npos, "json keeps valid UTF-8");
+    j.clear_zoom("a.com");
+    CHECK(j.to_json().find("\"zoom\":null") != std::string::npos, "json null zoom");
+    return 0;
+}
+
+static int run_logic_b_ua_preset_tests() {
+    const auto presets = horeyeus::ua_presets();
+    const char* ids[] = {"default", "firefox-linux", "chrome-linux", "chrome-windows", "safari-macos", "android-mobile"};
+    CHECK(presets.size() == 6, "six presets");
+    for (size_t i = 0; i < 6; ++i) CHECK(presets[i].id == ids[i], std::string("preset id order ") + ids[i]);
+    for (size_t i = 0; i < presets.size(); ++i) {
+        for (size_t k = i + 1; k < presets.size(); ++k) CHECK(presets[i].id != presets[k].id, "preset ids unique");
+        CHECK(!presets[i].label.empty(), "preset has a label");
+        if (presets[i].id != "default") CHECK(presets[i].ua.rfind("Mozilla/5.0 (", 0) == 0, "realistic UA " + presets[i].id);
+    }
+    const auto* d = horeyeus::find_ua_preset("default");
+    CHECK(d && d->ua.empty(), "default preset has empty ua");
+    const auto* f = horeyeus::find_ua_preset("firefox-linux");
+    CHECK(f && f->ua.find("Firefox/") != std::string::npos && f->ua.find("Linux") != std::string::npos, "firefox lookup");
+    const auto* a = horeyeus::find_ua_preset("android-mobile");
+    CHECK(a && a->ua.find("Mobile") != std::string::npos, "android is mobile");
+    CHECK(horeyeus::find_ua_preset("nope") == nullptr, "lookup miss");
+    CHECK(horeyeus::find_ua_preset("") == nullptr, "empty id is a miss");
+    return 0;
+}
+
+static int run_logic_b_keyword_tests() {
+    using namespace horeyeus;
+    const auto defs = default_keywords();
+    CHECK(defs.size() == 6, "six default keywords");
+    const char* keys[] = {"w", "ddg", "b", "sp", "gh", "yt"};
+    for (size_t i = 0; i < 6; ++i) {
+        CHECK(defs[i].key == keys[i], std::string("default key ") + keys[i]);
+        CHECK(defs[i].url_template.rfind("https://", 0) == 0 && defs[i].url_template.find("%s") != std::string::npos,
+              "default template is https with %s");
+    }
+    CHECK(defs[0].name == "Wikipedia" && defs[1].name == "DuckDuckGo" && defs[2].name == "Brave Search" &&
+              defs[3].name == "Startpage" && defs[4].name == "GitHub search" && defs[5].name == "YouTube search",
+          "default names");
+
+    // expansion and encoding
+    auto r = expand_keyword(defs, "w rust lang");
+    CHECK(r && *r == "https://en.wikipedia.org/w/index.php?search=rust%20lang", "wikipedia expansion");
+    r = expand_keyword(defs, "  W   rust    lang  ");
+    CHECK(r && *r == "https://en.wikipedia.org/w/index.php?search=rust%20lang", "case-insensitive key, space collapsed");
+    r = expand_keyword(defs, "yt a&b=c/d?e#f+g%h");
+    CHECK(r && *r == "https://www.youtube.com/results?search_query=a%26b%3Dc%2Fd%3Fe%23f%2Bg%25h", "reserved chars encoded");
+    r = expand_keyword(defs, "ddg caf\xc3\xa9 \xe2\x82\xac");
+    CHECK(r && *r == "https://duckduckgo.com/?q=caf%C3%A9%20%E2%82%AC", "utf-8 percent encoded");
+    r = expand_keyword(defs, "gh rust\tlang");
+    CHECK(r && *r == "https://github.com/search?q=rust%20lang", "tab is white space");
+    r = expand_keyword(defs, "b it's \"x\"");
+    CHECK(r && r->find("it%27s%20%22x%22") != std::string::npos, "quotes encoded");
+
+    // no match
+    CHECK(!expand_keyword(defs, "w"), "lone keyword");
+    CHECK(!expand_keyword(defs, "w   "), "keyword with only space");
+    CHECK(!expand_keyword(defs, "zz rust"), "unknown keyword");
+    CHECK(!expand_keyword(defs, ""), "empty text");
+    CHECK(!expand_keyword(defs, "https://w rust"), "url scheme");
+    CHECK(!expand_keyword(defs, "mailto:me w"), "mailto scheme");
+    CHECK(!expand_keyword(defs, "w:rust lang"), "scheme-like start");
+    CHECK(!expand_keyword({}, "w rust"), "empty list");
+    CHECK(!expand_keyword({{"x", "X", "https://x.example/"}}, "x foo"), "template without %s never matches");
+
+    // hint
+    auto h = keyword_hint(defs, "w rust lang");
+    CHECK(h && *h == "Search Wikipedia for rust lang", "hint text");
+    h = keyword_hint(defs, "gh   a   b");
+    CHECK(h && *h == "Search GitHub search for a b", "hint collapses space");
+    CHECK(!keyword_hint(defs, "w"), "no hint for a lone keyword");
+    CHECK(!keyword_hint(defs, "nope x"), "no hint for unknown keyword");
+    CHECK(!keyword_hint(defs, "http://a b"), "no hint for urls");
+
+    // override of a default key: the last entry wins
+    auto list = defs;
+    list.push_back({"W", "My wiki", "https://wiki.example/?s=%s&x=%s"});
+    r = expand_keyword(list, "w hello");
+    CHECK(r && *r == "https://wiki.example/?s=hello&x=hello", "override wins, every %s replaced");
+    h = keyword_hint(list, "w hello");
+    CHECK(h && *h == "Search My wiki for hello", "override hint");
+
+    // serialization: one line, round trip, nothing special survives raw
+    std::string one = serialize_keywords(defs);
+    CHECK(one.find('\n') == std::string::npos && one.find('\r') == std::string::npos, "serialized is one line");
+    auto back = parse_keywords(one);
+    CHECK(back.size() == defs.size(), "round trip size");
+    for (size_t i = 0; i < back.size(); ++i)
+        CHECK(back[i].key == defs[i].key && back[i].name == defs[i].name && back[i].url_template == defs[i].url_template,
+              "round trip entry " + defs[i].key);
+    std::vector<SearchKeyword> odd = {
+        {"k1", "Na;me | with\nnewline\tand % # signs ", "https://a.example/?q=%s&t=100%25;x|y#z"},
+        {"caf\xc3\xa9", "\xe2\x82\xac shop", "http://shop.example/s/%s"},
+    };
+    one = serialize_keywords(odd);
+    CHECK(one.find('\n') == std::string::npos && one.find('\t') == std::string::npos, "odd serialized is one line");
+    back = parse_keywords(one);
+    CHECK(back.size() == 2, "odd round trip size");
+    CHECK(back[0].key == "k1" && back[0].name == "Na;me | with\nnewline\tand % # signs" &&
+              back[0].url_template == odd[0].url_template,
+          "odd entry 0 round trip");
+    CHECK(back[1].key == odd[1].key && back[1].name == odd[1].name && back[1].url_template == odd[1].url_template,
+          "odd entry 1 round trip");
+
+    // defaults and invalid entries
+    CHECK(parse_keywords("").size() == 6 && parse_keywords("")[0].key == "w", "empty string gives defaults");
+    CHECK(parse_keywords("   ").size() == 6, "blank string gives defaults");
+    auto p = parse_keywords(
+        "|NoKey|https://a.example/%s;"            // empty key
+        "has%20space|Sp|https://a.example/%s;"     // key with a space
+        "nos|NoS|https://a.example/;"              // no %s
+        "ftp|Ftp|ftp://a.example/%s;"              // not http(s)
+        "js|Js|javascript:alert(%s);"              // not http(s)
+        "onlytwo|fields;"                          // malformed
+        "a|b|c|d;"                                 // too many fields
+        "ok|Ok|https://ok.example/?q=%s;"
+        "OK|Ok2|https://ok2.example/?q=%s");
+    CHECK(p.size() == 1, "only the valid entry (deduped) is left");
+    CHECK(p[0].key == "OK" && p[0].name == "Ok2" && p[0].url_template == "https://ok2.example/?q=%s", "later duplicate replaces");
+    CHECK(parse_keywords("zz|Bad|nothing").size() == 6, "all invalid falls back to defaults");
+    return 0;
+}
+
+static int run_logic_b_form_keyword_tests() {
+    using namespace horeyeus;
+    using Fields = std::vector<std::pair<std::string, std::string>>;
+
+    // plain GET form
+    auto k = keyword_from_form("https://www.Example.com/search", "GET", "q", {});
+    CHECK(k && k->key.empty() && k->name == "example.com" && k->url_template == "https://www.Example.com/search?q=%s",
+          "plain GET form");
+    // the result must be usable as a keyword
+    {
+        SearchKeyword use = *k;
+        use.key = "ex";
+        auto r = expand_keyword({use}, "ex hello world");
+        CHECK(r && *r == "https://www.Example.com/search?q=hello%20world", "built template expands");
+        CHECK(!parse_keywords(serialize_keywords({use})).empty() && parse_keywords(serialize_keywords({use}))[0].key == "ex",
+              "built template survives serialize/parse");
+    }
+    // method: empty and any case of get are GET
+    CHECK(keyword_from_form("http://a.com/s", "", "q", {}), "empty method is GET");
+    CHECK(keyword_from_form("http://a.com/s", " get ", "q", {}), "lowercase get with space");
+    CHECK(!keyword_from_form("http://a.com/s", "POST", "q", {}), "POST rejected");
+    CHECK(!keyword_from_form("http://a.com/s", "post", "q", {}), "post rejected");
+    CHECK(!keyword_from_form("http://a.com/s", "dialog", "q", {}), "other method rejected");
+    // only absolute http(s) actions
+    CHECK(!keyword_from_form("/search", "get", "q", {}), "relative action rejected");
+    CHECK(!keyword_from_form("javascript:void(0)", "get", "q", {}), "javascript rejected");
+    CHECK(!keyword_from_form("ftp://a.com/s", "get", "q", {}), "ftp rejected");
+    CHECK(!keyword_from_form("", "get", "q", {}), "empty action rejected");
+    CHECK(!keyword_from_form("https://user:pw@a.com/s", "get", "q", {}), "credentials in action rejected");
+    CHECK(!keyword_from_form("https://a.com/s", "get", "", {}), "empty field name rejected");
+    CHECK(!keyword_from_form("https://a.com/s", "get", "password", {}), "password search field rejected");
+    CHECK(keyword_from_form("https://a.com/s", "get", "keyword", {}), "'keyword' is a fine search field name");
+    // existing query kept, other fields kept and encoded, search field last
+    k = keyword_from_form("https://search.example.org:8080/find?lang=en&safe=1#frag", "get", "query",
+                          Fields{{"cat", "a b&c"}, {"t\xc3\xa9", "\xe2\x82\xac"}});
+    CHECK(k && k->name == "search.example.org" &&
+              k->url_template == "https://search.example.org:8080/find?lang=en&safe=1&cat=a%20b%26c&t%C3%A9=%E2%82%AC&query=%s",
+          "existing query and other fields kept");
+    k = keyword_from_form("https://a.com", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/?q=%s", "empty path becomes /");
+    k = keyword_from_form("https://a.com/s?q=old&x=1", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/s?x=1&q=%s", "old value of the search field replaced");
+    k = keyword_from_form("https://a.com/s?", "get", "q", {});
+    CHECK(k && k->url_template == "https://a.com/s?q=%s", "empty query");
+    // sensitive fields dropped, in other fields and in the action's own query
+    k = keyword_from_form("https://a.com/s?sessionid=1&token=abc&ok=1", "get", "q",
+                          Fields{{"password", "x"}, {"Passwd", "x"}, {"pwd", "x"}, {"csrf_token", "x"}, {"_csrf", "x"},
+                                 {"auth", "x"}, {"X-Auth-Key", "x"}, {"session", "x"}, {"api_key", "x"}, {"apikey", "x"},
+                                 {"lang", "en"}});
+    CHECK(k && k->url_template == "https://a.com/s?ok=1&lang=en&q=%s", "sensitive fields dropped");
+    // a literal %s in the action cannot create a second placeholder
+    k = keyword_from_form("https://a.com/%s/s?a=%s", "get", "q", Fields{{"v", "%s"}});
+    CHECK(k && k->url_template == "https://a.com/%25s/s?a=%25s&v=%25s&q=%s", "literal %s defused");
+    auto r = expand_keyword({{"a", "A", k->url_template}}, "a hi");
+    CHECK(r && *r == "https://a.com/%25s/s?a=%25s&v=%25s&q=hi", "only the search field is replaced");
+    return 0;
+}
+
+static int run_logic_b_sessions_tests() {
+    using namespace horeyeus;
+    namespace fs = std::filesystem;
+
+    // sanitizer
+    CHECK(sanitize_session_name("  Work  ") == "Work", "trim");
+    CHECK(sanitize_session_name("../x") == "x", "dotdot slash");
+    CHECK(sanitize_session_name("/etc/passwd") == "etcpasswd", "absolute path");
+    CHECK(sanitize_session_name("..") == "", "dotdot");
+    CHECK(sanitize_session_name(".") == "", "dot");
+    CHECK(sanitize_session_name("...hidden") == "hidden", "leading dots");
+    CHECK(sanitize_session_name("a\\b/c") == "abc", "separators");
+    CHECK(sanitize_session_name(std::string("a\x01" "b\nc\x7f" "d")) == "abcd", "control characters");
+    CHECK(sanitize_session_name("a\xc2\x85" "b") == "ab", "C1 control");
+    CHECK(sanitize_session_name("") == "" && sanitize_session_name("   ") == "" && sanitize_session_name("/\\") == "", "empty results");
+    CHECK(sanitize_session_name("caf\xc3\xa9 \xe2\x82\xac") == "caf\xc3\xa9 \xe2\x82\xac", "utf-8 kept");
+    CHECK(sanitize_session_name("ends with dots...") == "ends with dots", "trailing dots");
+    CHECK(sanitize_session_name("bad\xff" "byte") == "badbyte", "invalid utf-8 dropped");
+    {
+        std::string long_ascii(100, 'a');
+        CHECK(sanitize_session_name(long_ascii).size() == 60, "ascii cut to 60");
+        std::string euro;  // 3-byte characters: 59 'a' then a euro sign straddles the 60 byte limit
+        euro.assign(59, 'a');
+        euro += "\xe2\x82\xac" "tail";
+        std::string cut = sanitize_session_name(euro);
+        CHECK(cut == std::string(59, 'a'), "cut on a utf-8 boundary");
+        std::string e2;
+        for (int i = 0; i < 20; ++i) e2 += "\xe2\x82\xac";
+        std::string c2 = sanitize_session_name(e2);
+        CHECK(c2.size() == 60, "20 euro signs fit exactly");
+        e2 += "\xe2\x82\xac";
+        CHECK(sanitize_session_name(e2).size() == 60, "never splits a character");
+        std::string ending_space = std::string(59, 'a') + " b";
+        CHECK(sanitize_session_name(ending_space) == std::string(59, 'a'), "trailing space after cut removed");
+    }
+    {
+        std::string once = sanitize_session_name("  ..a/b:c*d  e.. ");
+        CHECK(once == "abcd  e" && sanitize_session_name(once) == once, "sanitize is idempotent");
+    }
+
+    // files in a temp dir
+    fs::path root = platform::temp_root_dir() / ("prowseir-sessions-test-" + std::to_string(platform::current_pid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::string dir = (root / "nested" / "sessions").string();  // does not exist yet
+    CHECK(list_sessions(dir).empty(), "list on missing dir");
+    CHECK(load_named_session(dir, "none").empty(), "load missing");
+    CHECK(!delete_session(dir, "none"), "delete missing");
+
+    std::vector<SessionTab> tabs = {
+        {"https://a.example/", "Plain", false},
+        {"https://b.example/?q=1&x=\\n", "Two\nlines\tand\ttabs\r\nand \\ backslash and \\n literal", true},
+        {"https://c.example/", "", false},
+        {"", "No url", true},
+    };
+    CHECK(save_named_session(dir, "Work", tabs), "save");
+    CHECK(fs::is_directory(dir), "dir created");
+    auto loaded = load_named_session(dir, "Work");
+    CHECK(loaded.size() == tabs.size(), "load count");
+    for (size_t i = 0; i < loaded.size(); ++i) {
+        CHECK(loaded[i].url == tabs[i].url && loaded[i].title == tabs[i].title && loaded[i].pinned == tabs[i].pinned,
+              "tab round trip " + std::to_string(i));
+    }
+    CHECK(load_named_session(dir, "  Work ").size() == tabs.size(), "name is sanitized on load too");
+    CHECK(save_named_session(dir, "Empty", {}), "save empty session");
+    CHECK(load_named_session(dir, "Empty").empty(), "empty session loads empty");
+
+    // owner only, no temp file left behind
+    {
+        auto perms = fs::status(fs::path(dir) / "Work.session").permissions();
+        CHECK((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "session file is owner-only");
+        size_t files = 0;
+        for (auto& e : fs::directory_iterator(dir)) { (void)e; ++files; }
+        CHECK(files == 2, "no stray temp files");
+    }
+
+    // overwrite
+    CHECK(save_named_session(dir, "Work", {{"https://new.example/", "New", false}}), "overwrite");
+    loaded = load_named_session(dir, "Work");
+    CHECK(loaded.size() == 1 && loaded[0].url == "https://new.example/", "overwrite replaced the content");
+
+    // list: newest first
+    CHECK(save_named_session(dir, "Alpha", tabs) && save_named_session(dir, "Beta", tabs), "save more");
+    auto now = fs::file_time_type::clock::now();
+    fs::last_write_time(fs::path(dir) / "Alpha.session", now - std::chrono::hours(3), ec);
+    fs::last_write_time(fs::path(dir) / "Beta.session", now - std::chrono::hours(1), ec);
+    fs::last_write_time(fs::path(dir) / "Work.session", now - std::chrono::hours(2), ec);
+    fs::last_write_time(fs::path(dir) / "Empty.session", now - std::chrono::hours(4), ec);
+    {
+        std::ofstream(fs::path(dir) / "notes.txt") << "not a session";
+        std::ofstream(fs::path(dir) / ".hidden.session") << "x";
+    }
+    auto names = list_sessions(dir);
+    CHECK((names == std::vector<std::string>{"Beta", "Work", "Alpha", "Empty"}), "list newest first, ignores other files");
+
+    // a name can never escape the directory
+    const char* evil[] = {"../x", "/etc/passwd", "..", "../../escape", "a/../../b", "..\\..\\w", "/", "."};
+    for (const char* n : evil) {
+        std::string label = n;
+        bool saved = save_named_session(dir, n, tabs);
+        std::string clean = sanitize_session_name(n);
+        CHECK(saved == !clean.empty(), "save only when a name is left: " + label);
+        CHECK(clean.find('/') == std::string::npos && clean.find('\\') == std::string::npos && clean.rfind("..", 0) != 0,
+              "clean name has no separators: " + label);
+    }
+    CHECK(!fs::exists(root / "nested" / "x.session") && !fs::exists(root / "x.session") &&
+              !fs::exists(root / "nested" / "escape.session"),
+          "nothing written outside dir");
+    CHECK(!fs::exists(fs::path("/etc/passwd.session")), "no write to /etc");
+    {
+        size_t outside = 0;
+        for (auto& e : fs::directory_iterator(root / "nested")) { (void)e; ++outside; }
+        CHECK(outside == 1, "only the sessions dir lives next to it");
+    }
+    CHECK(!load_named_session(dir, "..").size() && !delete_session(dir, "..") && !delete_session(dir, "/"), "dotdot load/delete inert");
+
+    // delete
+    CHECK(delete_session(dir, "Work"), "delete");
+    CHECK(!fs::exists(fs::path(dir) / "Work.session"), "file gone");
+    CHECK(!delete_session(dir, "Work"), "second delete fails");
+    names = list_sessions(dir);
+    CHECK(std::find(names.begin(), names.end(), "Work") == names.end(), "deleted not listed");
+    CHECK(load_named_session(dir, "Work").empty(), "deleted loads empty");
+
+    // damaged file
+    {
+        std::ofstream(fs::path(dir) / "Broken.session") << "garbage\nmore";
+        CHECK(load_named_session(dir, "Broken").empty(), "foreign file loads empty");
+        std::ofstream(fs::path(dir) / "Half.session") << "PROWSEIR-SESSION 1\nbadline\n1\thttps://ok.example/\tOK\n9\tx\ty\n";
+        auto half = load_named_session(dir, "Half");
+        CHECK(half.size() == 1 && half[0].url == "https://ok.example/" && half[0].pinned, "bad lines skipped");
+    }
+    fs::remove_all(root, ec);
+    return 0;
+}
+
+static int run_logic_b_reader_hidden_tests() {
+    using horeyeus::Perm;
+    using horeyeus::SitePrefs;
+
+    // A69 reader default
+    SitePrefs sp;
+    CHECK(!sp.reader_default("r.com"), "reader off by default");
+    sp.set_reader_default("R.com", true);
+    CHECK(sp.reader_default("r.com") && sp.reader_default("R.COM"), "reader on, host normalized");
+    CHECK(sp.hosts().size() == 1, "reader alone makes a host");
+    sp.set_reader_default("nope", false);
+    CHECK(sp.hosts().size() == 1, "turning off an unknown host adds nothing");
+    sp.set_reader_default("bad host", true);
+    CHECK(sp.hosts().size() == 1, "invalid host ignored");
+    SitePrefs back = SitePrefs::parse(sp.serialize());
+    CHECK(back == sp && back.reader_default("r.com"), "reader round trip");
+    CHECK(sp.serialize().find("reader=1") != std::string::npos, "reader line written");
+    sp.set_reader_default("r.com", false);
+    CHECK(sp.hosts().empty() && !sp.reader_default("r.com"), "reader off removes the host");
+
+    // old format (first version of this header) loads with reader false and no hidden selectors
+    SitePrefs old = SitePrefs::parse("[old.com]\nzoom=1.5\ncamera=allow\nuser_agent=X%2F1\n");
+    CHECK(!old.reader_default("old.com") && old.hidden_selectors("old.com").empty(), "old file: reader false, none hidden");
+    CHECK(*old.zoom("old.com") == 1.5 && old.permission("old.com", "camera") == Perm::Allow && old.user_agent("old.com") == "X/1",
+          "old file keeps its settings");
+    CHECK(SitePrefs::parse("[x.com]\nreader=0\n").hosts().empty(), "reader=0 makes no host");
+    CHECK(SitePrefs::parse("[x.com]\nreader=true\n").reader_default("x.com"), "reader=true accepted");
+    CHECK(!SitePrefs::parse("[x.com]\nreader=maybe\nzoom=1\n").reader_default("x.com"), "unknown reader value is off");
+
+    // A78 hidden selectors
+    SitePrefs h;
+    CHECK(h.hidden_selectors("h.com").empty(), "none hidden by default");
+    CHECK(h.add_hidden_selector("h.com", "div.cookie-banner"), "add");
+    CHECK(h.add_hidden_selector("h.com", "  #ad > .x:not(.y)  "), "add trims");
+    CHECK(h.add_hidden_selector("h.com", "a[href^=\"https://x.com/?a{\"]") == false, "brace inside quotes still rejected");
+    CHECK(h.add_hidden_selector("h.com", "a[href^=\"https://x.com/\"], a[title='q']"), "quotes and brackets ok");
+    CHECK(h.add_hidden_selector("h.com", "div.cookie-banner"), "duplicate counts as stored");
+    CHECK(h.hidden_selectors("h.com").size() == 3, "deduped");
+    CHECK(h.hidden_selectors("h.com")[1] == "#ad > .x:not(.y)", "stored trimmed, in order");
+    CHECK(h.hidden_selectors("other.com").empty(), "per host");
+
+    // rejection
+    const char* bad[] = {"", "   ", "a{b", "a}b", "a<b", "a */ b", "a/* b", "@import x", "a\nb", "a\tb", "a\x01" "b",
+                         "a\x7f" "b", "a[href", "a)", "a(b", "a]", "a[b=\"x]", "a\\", "a[b='x'", "p\\{x"};
+    for (const char* b : bad) {
+        CHECK(!h.add_hidden_selector("h.com", b), std::string("rejected selector: ") + b);
+    }
+    CHECK(h.add_hidden_selector("h.com", "a\\:b"), "escaped colon is fine");
+    CHECK(h.add_hidden_selector("h.com", "\xc3\xa9l\xc3\xa9ment"), "non-ASCII selector is fine");
+    CHECK(!h.add_hidden_selector("bad host", "div"), "invalid host rejected");
+    CHECK(!h.add_hidden_selector("", "div"), "empty host rejected");
+    std::string s300(300, 'a'), s301(301, 'a');
+    CHECK(h.add_hidden_selector("len.com", s300), "300 bytes accepted");
+    CHECK(!h.add_hidden_selector("len.com", s301), "301 bytes rejected");
+
+    // cap of 100
+    SitePrefs cap;
+    for (int i = 0; i < 100; ++i) CHECK(cap.add_hidden_selector("cap.com", ".c" + std::to_string(i)), "add up to cap");
+    CHECK(!cap.add_hidden_selector("cap.com", ".one-too-many"), "101st rejected");
+    CHECK(cap.add_hidden_selector("cap.com", ".c5"), "duplicate at the cap is still stored");
+    CHECK(cap.hidden_selectors("cap.com").size() == 100, "cap holds");
+    CHECK(cap.add_hidden_selector("cap2.com", ".c0"), "cap is per host");
+
+    // round trip with odd bytes
+    SitePrefs rt;
+    rt.add_hidden_selector("rt.com", "a[title=\"100%\"] \xff\xfe");
+    rt.add_hidden_selector("rt.com", "a[title='%41']");
+    rt.add_hidden_selector("rt.com", ".tail ");
+    rt.set_reader_default("rt.com", true);
+    rt.set_zoom("rt.com", 1.2);
+    SitePrefs rt2 = SitePrefs::parse(rt.serialize());
+    CHECK(rt == rt2, "hidden + reader round trip");
+    CHECK(rt2.hidden_selectors("rt.com") == rt.hidden_selectors("rt.com") && rt2.hidden_selectors("rt.com").size() == 3,
+          "selectors identical after round trip");
+    CHECK(h == SitePrefs::parse(h.serialize()), "hidden round trip, second set");
+    CHECK(rt.serialize().find('\r') == std::string::npos, "no raw CR in output");
+    // a hand-edited file with a bad selector line: the bad one is dropped, the rest stays
+    SitePrefs tol = SitePrefs::parse("[t.com]\nhidden=ok\nhidden=a{b\nhidden=ok\nhidden=\nhidden=.two\n");
+    CHECK((tol.hidden_selectors("t.com") == std::vector<std::string>{"ok", ".two"}), "bad hidden lines dropped on parse");
+
+    // clear
+    rt.clear_hidden_selectors("rt.com");
+    CHECK(rt.hidden_selectors("rt.com").empty() && rt.reader_default("rt.com") && rt.zoom("rt.com"), "clear only hidden");
+    rt.set_reader_default("rt.com", false);
+    rt.clear_zoom("rt.com");
+    CHECK(rt.hosts().empty(), "host disappears when last setting is gone");
+    cap.clear_hidden_selectors("cap.com");
+    CHECK(cap.hidden_selectors("cap.com").empty() && cap.hosts() == std::vector<std::string>{"cap2.com"}, "clear removes empty host");
+
+    // json
+    SitePrefs j;
+    j.set_reader_default("j.com", true);
+    j.add_hidden_selector("j.com", ".a");
+    j.add_hidden_selector("j.com", ".b\"quote");  // quote unbalanced: rejected
+    j.add_hidden_selector("j.com", ".b");
+    std::string js = j.to_json();
+    CHECK(js.find("\"reader\":true") != std::string::npos, "json reader true");
+    CHECK(js.find("\"hidden\":2") != std::string::npos, "json hidden count");
+    CHECK(js.find(".a") == std::string::npos, "json does not list the selectors");
+    j.set_reader_default("j.com", false);
+    CHECK(j.to_json().find("\"reader\":false") != std::string::npos, "json reader false");
+    return 0;
+}
 
 static int run_logic_b_tests() {
+    if (run_logic_b_site_prefs_tests() != 0) return 1;
+    if (run_logic_b_ua_preset_tests() != 0) return 1;
+    if (run_logic_b_reader_hidden_tests() != 0) return 1;
+    if (run_logic_b_keyword_tests() != 0) return 1;
+    if (run_logic_b_form_keyword_tests() != 0) return 1;
+    if (run_logic_b_sessions_tests() != 0) return 1;
     return 0;
 }
