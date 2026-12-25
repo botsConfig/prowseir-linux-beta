@@ -531,5 +531,89 @@ static int run_logic_d_tests() {
         CHECK(mark_open_tabs(sug, open) == want, "open tabs: normalised matches");
         CHECK(mark_open_tabs({}, open).empty() && mark_open_tabs(sug, {}) == std::vector<bool>(sug.size(), false), "open tabs: empty inputs");
     }
+
+    // ==================== A88: offline copies in the reading list ====================
+    {
+        using namespace horeyeus;
+        namespace fs = std::filesystem;
+        const fs::path dir = platform::temp_root_dir() / "logic_d_offline";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        const fs::path store = dir / "copies";
+        const std::string u1 = "https://example.org/articles/rust-book?id=1&x=2#top", u2 = "https://example.org/articles/rust-book?id=1&x=3";
+        const fs::path f1 = offline_file_for(store, u1), f2 = offline_file_for(store, u2);
+        CHECK(f1.parent_path() == store && f1.extension() == ".mhtml", "offline: file lies in the folder and ends in .mhtml");
+        CHECK(f1 != f2 && f1 == offline_file_for(store, u1), "offline: unique per address, stable for one address");
+        CHECK(f1.filename().string().find("example.org-articles-rust-book") == 0, "offline: readable start (" + f1.filename().string() + ")");
+        for (const std::string& bad : std::vector<std::string>{"https://../../../../etc/passwd", "https://a.org/..\\..\\windows\\x", "https://a.org/%2e%2e/%2e%2e/x", "https://a.org/\nx\t",
+                                      "https://" + std::string(500, 'z') + ".org/", "http://CON/", "https:///", ""}) {
+            const fs::path f = offline_file_for(store, bad);
+            const std::string n = f.filename().string();
+            CHECK(f.parent_path() == store && n.find('/') == std::string::npos && n.find('\\') == std::string::npos && n.size() <= 215 &&
+                  n.size() > 6 && n.substr(n.size() - 6) == ".mhtml" && n.find("..") == std::string::npos,
+                  "offline: stays inside the folder for '" + bad.substr(0, 40) + "': " + n);
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            rl.add(u1, "Rust book", 100);
+            rl.add("https://b.org/", "B", 101);
+            CHECK(rl.offline_path_of(u1).empty() && !rl.set_offline_path("https://none.org/", "x"), "offline: none yet, unknown item refused");
+            CHECK(!rl.set_offline_path(u1, "bad\tpath") && !rl.set_offline_path(u1, "bad\npath"), "offline: tab and newline refused");
+            CHECK(rl.set_offline_path(u1, f1.string()) && rl.offline_path_of(u1) == f1.string(), "offline: path set");
+            CHECK(fs::exists(dir / "reading_list.tsv"), "offline: list file exists");
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 2 && rl.offline_path_of(u1) == f1.string() && rl.offline_path_of("https://b.org/").empty(), "offline: round trip");
+            std::string gone = "keep";
+            CHECK(rl.remove("https://b.org/", gone) && gone.empty(), "offline: removing an item without a copy reports nothing");
+            CHECK(rl.remove(u1, gone) && gone == f1.string(), "offline: removing reports the copy to delete");
+            CHECK(!rl.remove(u1, gone) && gone.empty(), "offline: removing twice");
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().empty() && !fs::exists(dir / "reading_offline.tsv"), "offline: the side file goes with the last copy");
+            rl.add(u1, "Rust book", 100);
+            rl.set_offline_path(u1, "/some dir/with spaces/a.mhtml");
+            rl.set_offline_path(u1, "");
+            CHECK(rl.offline_path_of(u1).empty(), "offline: empty path clears");
+        }
+        // Old lists load with no offline copies; the main file keeps its old layout.
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        { std::ofstream out(dir / "reading_list.tsv"); out << "https://old.org/a\tOld\t1700000000\t0\n"; }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 1 && rl.items()[0].offline_path.empty(), "offline: old files load empty");
+            rl.set_offline_path("https://old.org/a", "/x/y.mhtml");
+            std::ifstream in(dir / "reading_list.tsv");
+            std::string l;
+            std::getline(in, l);
+            CHECK(l == "https://old.org/a\tOld\t1700000000\t0", "offline: list file layout unchanged");
+        }
+        { std::ofstream out(dir / "reading_offline.tsv"); out << "no tab here\nhttps://old.org/a\t\nhttps://other.org/\t/p\n"; }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 1 && rl.items()[0].offline_path.empty(), "offline: damaged side file is ignored");
+        }
+        // A full list that drops a read item hands back that item's copy.
+        fs::remove_all(dir, ec);
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            for (size_t i = 0; i < ReadingList::kMaxItems; ++i) rl.add("https://full.org/" + std::to_string(i), "t", 100 + static_cast<long long>(i));
+            rl.set_offline_path("https://full.org/0", "/copies/zero.mhtml");
+            rl.set_read("https://full.org/0", true);
+            CHECK(rl.add("https://full.org/new", "n", 1) == ReadingList::AddResult::Added, "offline: full list makes room");
+            const auto ev = rl.take_evicted_offline_paths();
+            CHECK(ev.size() == 1 && ev[0] == "/copies/zero.mhtml" && rl.take_evicted_offline_paths().empty(), "offline: evicted copy is reported once");
+        }
+        fs::remove_all(dir, ec);
+    }
     return 0;
 }
