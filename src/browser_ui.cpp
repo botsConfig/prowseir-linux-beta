@@ -816,6 +816,168 @@ std::string web_pages_only_js(const std::string& script) {
     return "if(/^https?:$/.test(location.protocol)){" + script + "\n}";
 }
 
+// Collects the string members of a JSON object text ("" for anything else: not an object, other value types, too deep).
+bool json_string_members(const std::string& payload, std::map<std::string, std::string>& out) {
+    passkeys::Json j;
+    if (payload.size() > 4096 || !passkeys::json_parse(payload, j, 4) || !j.is_object()) return false;
+    for (const auto& m : j.members) {
+        if (!m.second.is_string()) return false;
+        out[m.first] = m.second.string;
+    }
+    return true;
+}
+
+// Adds one style sheet to the page (the page's own policy cannot stop an adopted sheet). Used for hidden elements.
+std::string site_css_js(const std::string& css) {
+    return "(function(){try{var D=document,css=" + content_scripts_detail::js_literal(css) +
+           ";try{var sh=new CSSStyleSheet();sh.replaceSync(css);D.adoptedStyleSheets=D.adoptedStyleSheets.concat([sh]);return;}catch(_){}"
+           "var s=D.createElement('style');s.textContent=css;(D.head||D.documentElement).appendChild(s);}catch(_){}})()";
+}
+
+// Set around the reader started by a stored per-site choice: no CSS fallback (a page without an article stays as it is).
+bool g_reader_auto = false;
+
+// ==================== PER-SITE SETTINGS APPLIED TO A VIEW (user agent, pop-ups, autoplay, camera and microphone) ====================
+// Called before a navigation commits (typed address, link, back/forward) and again at commit. Isolated and Tor tabs never
+// read the stored site preferences: they always get the browser defaults.
+std::string site_ua_for(const std::string& url, bool private_tab) {
+    if (private_tab || !is_web_uri(url)) return std::string();
+    return g_site_prefs.user_agent(SitePrefs::host_of(url));
+}
+
+void apply_site_view_settings(WebKitWebView* view, const std::string& url, bool isolated, bool tor, const std::string& default_ua,
+                              bool global_allow_popups) {
+    if (!view) return;
+    WebKitSettings* st = webkit_web_view_get_settings(view);
+    if (!st) return;
+    const bool web = is_web_uri(url);
+    const bool use_prefs = web && !isolated && !tor;
+    const std::string host = use_prefs ? SitePrefs::host_of(url) : std::string();
+    const std::string ua = use_prefs ? g_site_prefs.user_agent(host) : std::string();
+    webkit_settings_set_user_agent(st, (ua.empty() ? default_ua : ua).c_str());
+    Perm popups = host.empty() ? Perm::Ask : g_site_prefs.permission(host, "popups");
+    webkit_settings_set_javascript_can_open_windows_automatically(
+        st, popups == Perm::Allow ? 1 : popups == Perm::Block ? 0 : (global_allow_popups ? 1 : 0));
+    // Autoplay is allowed everywhere by default; a site set to Block needs a click first.
+    const bool autoplay_blocked = !host.empty() && g_site_prefs.permission(host, "autoplay") == Perm::Block;
+    webkit_settings_set_media_playback_requires_user_gesture(st, autoplay_blocked ? 1 : 0);
+    // Camera and microphone: a web page can ask only while the view allows media streams (a goudp:// page is handled
+    // elsewhere and left alone). Never over Tor, never when the site is blocked for both.
+    if (!is_goudp_url(url)) {
+        const bool blocked = !host.empty() && g_site_prefs.permission(host, "camera") == Perm::Block &&
+                             g_site_prefs.permission(host, "microphone") == Perm::Block;
+        set_media_stream(view, web && !tor && !blocked);
+    }
+}
+
+// ==================== SITE PERMISSION PROMPTS (camera, microphone, location, notifications) ====================
+// One bar at a time under the site-mode bar; further requests wait their turn. A dismissed bar, a navigation away
+// or a closed tab denies. Nothing is ever allowed without the stored choice of the user or a click on Allow.
+struct PermPending {
+    gpointer request = nullptr;           // our own reference
+    WebKitWebView* view = nullptr;
+    std::string host;
+    std::vector<std::string> kinds;       // site_prefs kinds to remember
+    std::string what;                     // "your camera"
+    bool can_remember = false;
+};
+std::deque<PermPending> g_perm_queue;
+GtkWidget* g_perm_bar = nullptr;
+GtkWidget* g_perm_lbl = nullptr;
+GtkWidget* g_perm_remember = nullptr;
+
+void perm_call(const char* fn, gpointer request) {
+    using Fn = void (*)(gpointer);
+    const auto f = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, fn));
+    if (f) f(request);
+}
+
+void perm_show_front() {
+    if (!g_perm_bar) return;
+    if (g_perm_queue.empty()) { gtk_widget_hide(g_perm_bar); return; }
+    const PermPending& p = g_perm_queue.front();
+    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_perm_lbl), (p.host + " wants to use " + p.what).c_str());
+    gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(g_perm_remember), 0);
+    gtk_widget_set_no_show_all(g_perm_bar, 0);
+    gtk_widget_show_all(g_perm_bar);
+    gtk_widget_set_no_show_all(g_perm_bar, 1);
+    if (!p.can_remember) gtk_widget_hide(g_perm_remember);
+}
+
+// Answers the request on the bar. remember stores the choice for the site (only when the checkbox is ticked and allowed).
+void perm_answer_front(bool allow) {
+    if (g_perm_queue.empty()) return;
+    PermPending p = std::move(g_perm_queue.front());
+    g_perm_queue.pop_front();
+    if (allow && p.can_remember && g_perm_remember && gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(g_perm_remember))) {
+        for (const auto& k : p.kinds) g_site_prefs.set_permission(p.host, k, Perm::Allow);
+        site_prefs_save();
+    } else if (!allow && p.can_remember && g_perm_remember && gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(g_perm_remember))) {
+        for (const auto& k : p.kinds) g_site_prefs.set_permission(p.host, k, Perm::Block);
+        site_prefs_save();
+    }
+    perm_call(allow ? "webkit_permission_request_allow" : "webkit_permission_request_deny", p.request);
+    g_object_unref(p.request);
+    perm_show_front();
+}
+
+// Denies everything still waiting for this view (page navigated away, tab closed or rebuilt).
+void perm_drop_view(WebKitWebView* view) {
+    if (g_perm_queue.empty()) return;
+    const bool front_was = g_perm_queue.front().view == view;
+    for (auto it = g_perm_queue.begin(); it != g_perm_queue.end();) {
+        if (it->view == view) {
+            perm_call("webkit_permission_request_deny", it->request);
+            g_object_unref(it->request);
+            it = g_perm_queue.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (front_was) perm_show_front();
+}
+
+// Builds the bar once (same widget names as the site-mode bar, so it looks the same) and puts it under that bar.
+void perm_ensure_bar(GtkWidget* root_box, GtkWidget* after) {
+    if (g_perm_bar || !root_box) return;
+    g_perm_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_name(g_perm_bar, "site-bar");
+    g_perm_lbl = gtk_label_new("");
+    gtk_widget_set_name(g_perm_lbl, "site-bar-lbl");
+    gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(g_perm_lbl), 0.0f);
+    gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(g_perm_lbl), 3);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(g_perm_bar), g_perm_lbl, 1, 1, 0);
+    for (const bool allow : {true, false}) {
+        GtkWidget* b = gtk_button_new_with_label(allow ? "Allow" : "Block");
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "plain-btn");
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            perm_answer_front(d != nullptr);
+        }), allow ? reinterpret_cast<gpointer>(1) : nullptr, nullptr, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(g_perm_bar), b, 0, 0, 0);
+    }
+    g_perm_remember = gtk_check_button_new_with_label("Remember for this site");
+    gtk_widget_set_name(g_perm_remember, "site-bar-noask");
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(g_perm_bar), g_perm_remember, 0, 0, 0);
+    GtkWidget* x = gtk_button_new_with_label("x");
+    gtk_style_context_add_class(gtk_widget_get_style_context(x), "plain-btn");
+    gtk_widget_set_tooltip_text(x, "Dismiss (blocks this time)");
+    g_signal_connect_data(x, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer) {
+        // Dismissed = denied this time; nothing is remembered.
+        if (g_perm_remember) gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(g_perm_remember), 0);
+        perm_answer_front(false);
+    }), nullptr, nullptr, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(g_perm_bar), x, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box), g_perm_bar, 0, 1, 0);
+    // right below the site-mode bar
+    gint pos = 0, i = 0;
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(root_box));
+    for (GList* it = kids; it; it = it->next, ++i) if (it->data == after) pos = i + 1;
+    g_list_free(kids);
+    gtk_box_reorder_child(reinterpret_cast<GtkBox*>(root_box), g_perm_bar, pos);
+    gtk_widget_set_no_show_all(g_perm_bar, 1);
+    gtk_widget_hide(g_perm_bar);
+}
+
 } // namespace
 
 // ==================== APP LIFECYCLE, PROXY, JS POLICY AND THEME CSS ====================
@@ -859,6 +1021,7 @@ BrowserApp::~BrowserApp() {
 
 void BrowserApp::release_tab_context(BrowserTab* tab) {
     if (!tab) return;
+    if (tab->web_view) perm_drop_view(tab->web_view);  // nothing may answer a prompt of a view that is going away
     if (tab->content_manager) { g_object_unref(tab->content_manager); tab->content_manager = nullptr; }
     if (tab->own_ctx) { g_object_unref(tab->own_ctx); tab->own_ctx = nullptr; }
     if (tab->own_wdm) { g_object_unref(tab->own_wdm); tab->own_wdm = nullptr; }
@@ -1564,7 +1727,11 @@ void BrowserApp::sync_theme_to_webviews() {
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
         WebKitSettings* st = webkit_web_view_get_settings(t->web_view);
-        if (st) webkit_settings_set_user_agent(st, ua.c_str());
+        if (st) {
+            // a site with its own user agent keeps it (isolated and Tor tabs never have one)
+            const std::string site_ua = site_ua_for(t->uri, t->isolated || t->tor_enabled || config_.tor_whole_browser);
+            webkit_settings_set_user_agent(st, (site_ua.empty() ? ua : site_ua).c_str());
+        }
         if (t->udp) continue;
         webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
@@ -1578,8 +1745,8 @@ void BrowserApp::sync_theme_to_webviews() {
 void BrowserApp::sync_popup_setting_to_webviews() {
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
-        WebKitSettings* st = webkit_web_view_get_settings(t->web_view);
-        if (st) webkit_settings_set_javascript_can_open_windows_automatically(st, config_.allow_popups ? 1 : 0);
+        if (t->udp) { if (WebKitSettings* st = webkit_web_view_get_settings(t->web_view)) webkit_settings_set_javascript_can_open_windows_automatically(st, config_.allow_popups ? 1 : 0); continue; }
+        apply_site_view_settings(t->web_view, t->uri, t->isolated, t->tor_enabled || config_.tor_whole_browser, build_user_agent(), config_.allow_popups);
     }
 }
 
@@ -1618,6 +1785,7 @@ void BrowserApp::sync_media_settings_to_webviews() {
         if (!t->web_view) continue;
         apply_media_settings(webkit_web_view_get_settings(t->web_view));
         if (t->udp) continue;
+        apply_site_view_settings(t->web_view, t->uri, t->isolated, t->tor_enabled || config_.tor_whole_browser, build_user_agent(), config_.allow_popups);
         webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
     if (ai_panel_tab_ && ai_panel_tab_->web_view) apply_media_settings(webkit_web_view_get_settings(ai_panel_tab_->web_view));
@@ -2025,9 +2193,12 @@ void BrowserApp::toggle_reader_mode() {
     if (!current_tab_->reader_mode) {
         // The article reader first; when the page has no article it falls back to the plain CSS reader below.
         BrowserTab* tab = current_tab_;
-        eval_js_bool(tab->web_view, reader_extract_js(), [this, tab](WebKitWebView* v, bool opened) {
+        const bool allow_fallback = !g_reader_auto;
+        g_reader_auto = false;
+        eval_js_bool(tab->web_view, reader_extract_js(), [this, tab, allow_fallback](WebKitWebView* v, bool opened) {
             if (!tab_alive(tab) || tab->web_view != v) return;
             if (opened) { show_status_toast("READER MODE ON (press Esc or the button to close)", 3500); return; }
+            if (!allow_fallback) return;
             tab->reader_mode = true;
             const std::string css_js = port::reader_mode_script(config_.palette(), true);
             webkit_web_view_evaluate_javascript(v, css_js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -2475,6 +2646,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     const bool panel_on = privacy_panel_ && gtk_widget_is_visible(privacy_panel_);
     add(menu_entry("Privacy panel", "", "shield", "s"), panel_on, [this]() { toggle_privacy_panel(); });
     add(menu_entry("Site modes (isolated, Tor, standard)\xE2\x80\xA6"), false, [this]() { open_settings("privacy"); });
+    add(menu_entry("Site settings (zoom, permissions, user agent)", "", "sliders"), false, [this]() { open_tab("horeyeus://site-settings/", true); });
     add(menu_entry("Delete browsing data\xE2\x80\xA6", key("clear_data"), "trash"), false, [this]() { run_action("clear_data"); });
 
     cat("Appearance");
@@ -2725,6 +2897,22 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
                 app->privacy_.remove_saved_domain(domain);
                 app->show_status_toast("Stopped saving browsing data for " + domain + ".", 5000);
             });
+        }
+        if (!tab->isolated && !tab->tor_enabled && !config_.tor_whole_browser && !SitePrefs::host_of(tab->uri).empty()) {
+            // Per-site user agent: stored in Site settings and used for every visit to this site.
+            GtkWidget* uam = submenu("User agent");
+            const std::string site = SitePrefs::host_of(tab->uri);
+            const std::string cur_ua = g_site_prefs.user_agent(site);
+            for (const auto& up : ua_presets()) {
+                const bool on = up.ua == cur_ua;
+                item(uam, (on ? "\xE2\x97\x8F " : "\xE2\x97\x8B ") + up.label, [site, up](BrowserApp* app, BrowserTab* t) {
+                    g_site_prefs.set_user_agent(site, up.ua);
+                    site_prefs_save();
+                    apply_site_view_settings(t->web_view, t->uri, false, false, app->build_user_agent(), app->config_.allow_popups);
+                    app->show_status_toast("User agent for " + site + ": " + up.label, 4000);
+                    if (t->web_view) { app->go_step_view_ = t->web_view; webkit_web_view_reload(t->web_view); }
+                });
+            }
         }
         GtkWidget* modes = submenu("Always open " + domain);
         const std::string cur = site_rules_.mode_for(host);
@@ -4019,7 +4207,82 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
                             reinterpret_cast<GCallback>(on_progress_notify), this);
     refuse_tab_drops(reinterpret_cast<GtkWidget*>(tab->web_view));
     horeyeus_signal_connect(tab->web_view, "decide-policy", reinterpret_cast<GCallback>(on_decide_policy), this);
+    // Web pages: camera, microphone, location and notifications follow the stored site choice or ask on a bar. Connected
+    // first; it returns 0 for goudp:// and built-in pages and for every other kind of request, so the old handler still runs.
+    horeyeus_signal_connect(tab->web_view, "permission-request", reinterpret_cast<GCallback>(+[](WebKitWebView* view, gpointer request, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load() || !request) return 0;
+        const gchar* uri = webkit_web_view_get_uri(view);
+        if (!uri || !is_web_uri(uri)) return 0;
+        using GType = gsize;
+        static const auto is_a = reinterpret_cast<gboolean (*)(gpointer, GType)>(dlsym(RTLD_DEFAULT, "g_type_check_instance_is_a"));
+        auto type_of = [](const char* fn) -> GType {
+            const auto f = reinterpret_cast<GType (*)()>(dlsym(RTLD_DEFAULT, fn));
+            return f ? f() : 0;
+        };
+        static const GType t_media = type_of("webkit_user_media_permission_request_get_type");
+        static const GType t_geo = type_of("webkit_geolocation_permission_request_get_type");
+        static const GType t_notif = type_of("webkit_notification_permission_request_get_type");
+        if (!is_a) return 0;
+        std::vector<std::string> kinds;
+        std::string what;
+        if (t_media && is_a(request, t_media)) {
+            static const auto for_audio = reinterpret_cast<gboolean (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_user_media_permission_is_for_audio_device"));
+            static const auto for_video = reinterpret_cast<gboolean (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_user_media_permission_is_for_video_device"));
+            const bool audio = for_audio && for_audio(request), video = for_video && for_video(request);
+            if (video) kinds.push_back("camera");
+            if (audio) kinds.push_back("microphone");
+            what = audio && video ? "your camera and microphone" : video ? "your camera" : "your microphone";
+        } else if (t_geo && is_a(request, t_geo)) {
+            kinds = {"location"};
+            what = "your location";
+        } else if (t_notif && is_a(request, t_notif)) {
+            kinds = {"notifications"};
+            what = "show notifications";
+        } else {
+            return 0;  // other kinds keep WebKit's default (and the old handler)
+        }
+        BrowserTab* tab = nullptr;
+        for (const auto& t : app->tabs_) if (t->web_view == view) { tab = t.get(); break; }
+        const std::string host = SitePrefs::host_of(uri);
+        const bool tor = tab && (tab->tor_enabled || app->config_.tor_whole_browser);
+        if (!tab || tab->udp || tor || host.empty() || kinds.empty()) { perm_call("webkit_permission_request_deny", request); return 1; }
+        const bool store = !tab->isolated;  // an isolated tab asks every time and remembers nothing
+        bool any_block = false, all_allow = store;
+        if (store) {
+            for (const auto& k : kinds) {
+                const Perm p = g_site_prefs.permission(host, k);
+                if (p == Perm::Block) any_block = true;
+                if (p != Perm::Allow) all_allow = false;
+            }
+        }
+        if (any_block) { perm_call("webkit_permission_request_deny", request); return 1; }
+        if (all_allow) { perm_call("webkit_permission_request_allow", request); return 1; }
+        if (g_perm_queue.size() >= 6) { perm_call("webkit_permission_request_deny", request); return 1; }
+        perm_ensure_bar(app->root_box_, app->site_bar_);
+        g_object_ref(request);
+        g_perm_queue.push_back({request, view, host, kinds, what, store});
+        if (g_perm_queue.size() == 1) perm_show_front();
+        return 1;
+    }), this);
     horeyeus_signal_connect(tab->web_view, "permission-request", reinterpret_cast<GCallback>(on_goudp_permission_request), nullptr);
+    // A page that was allowed to notify: the text is shown as a toast (plain text, cut short).
+    horeyeus_signal_connect(tab->web_view, "show-notification", reinterpret_cast<GCallback>(+[](WebKitWebView* view, gpointer notification, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load() || !notification) return 1;
+        const auto title_fn = reinterpret_cast<const gchar* (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_notification_get_title"));
+        const auto body_fn = reinterpret_cast<const gchar* (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_notification_get_body"));
+        const gchar* uri = webkit_web_view_get_uri(view);
+        const std::string host = uri ? SitePrefs::host_of(uri) : std::string();
+        if (host.empty() || g_site_prefs.permission(host, "notifications") != Perm::Allow) return 1;
+        std::string text = host + ": " + (title_fn && title_fn(notification) ? title_fn(notification) : "");
+        if (body_fn && body_fn(notification) && *body_fn(notification)) text += " - " + std::string(body_fn(notification));
+        std::string clean;
+        for (unsigned char ch : text) clean.push_back(ch < 0x20 ? ' ' : static_cast<char>(ch));
+        if (clean.size() > 160) { clean.resize(160); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
+        app->show_status_toast(clean, 7000);
+        return 1;
+    }), this);
     horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
     horeyeus_signal_connect(tab->web_view, "enter-fullscreen", reinterpret_cast<GCallback>(on_enter_fullscreen), this);
     horeyeus_signal_connect(tab->web_view, "leave-fullscreen", reinterpret_cast<GCallback>(on_leave_fullscreen), this);
@@ -5537,6 +5800,7 @@ void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
     }
     tab->uri = uri;
     apply_js_policy_for_tab(tab);
+    apply_site_view_settings(tab->web_view, uri, tab->isolated, tab->tor_enabled || config_.tor_whole_browser, build_user_agent(), config_.allow_popups);
     if (tab->udp) {
         go_udp_stop(tab->udp, tab->tor_enabled || config_.tor_whole_browser);
         tab->udp.reset();
@@ -7212,8 +7476,20 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
 // ==================== POP-UP WINDOWS ====================
 GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationAction* action, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
-    if (!app->config_.allow_popups) {
-        app->show_status_toast("POP-UP BLOCKED (enable Allow Pop-up Windows in Settings)");
+    bool popups_ok = app->config_.allow_popups;
+    {
+        // A site with its own pop-up choice (Site settings) wins over the global switch; isolated and Tor tabs never have one.
+        for (const auto& t : app->tabs_) {
+            if (t->web_view != view || t->isolated || t->tor_enabled || app->config_.tor_whole_browser) continue;
+            const gchar* ou = webkit_web_view_get_uri(view);
+            const std::string h = ou ? SitePrefs::host_of(ou) : std::string();
+            const Perm p = h.empty() ? Perm::Ask : g_site_prefs.permission(h, "popups");
+            if (p == Perm::Allow) popups_ok = true;
+            else if (p == Perm::Block) popups_ok = false;
+        }
+    }
+    if (!popups_ok) {
+        app->show_status_toast("POP-UP BLOCKED (change it for this site in Site settings, or in Settings)");
         return nullptr;
     }
     WebKitWebView* popup_wv = reinterpret_cast<WebKitWebView*>(
@@ -8131,6 +8407,57 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->update_downloads_button();
         if (g_downloads_push) g_downloads_push(true);
         webkit_web_context_download_uri(app->web_ctx_, old.url.c_str());
+    } else if (trusted && (msg.rfind("site-pref-set:", 0) == 0 || msg.rfind("site-pref-clear:", 0) == 0) &&
+               source_uri.rfind("horeyeus://site-settings", 0) == 0) {
+        // Site settings page. The host must be one the page lists (one we store); the kind and value are checked per kind.
+        const bool clearing = msg.rfind("site-pref-clear:", 0) == 0;
+        std::map<std::string, std::string> f;
+        if (!json_string_members(msg.substr(clearing ? 16 : 14), f)) return;
+        const std::string host = f.count("host") ? f["host"] : std::string();
+        const auto known = g_site_prefs.hosts();
+        if (host.empty() || host.size() > 253 || std::find(known.begin(), known.end(), host) == known.end()) return;
+        std::string what_changed;
+        if (clearing) {
+            g_site_prefs.clear(host);
+            what_changed = "cleared";
+        } else {
+            const std::string kind = f.count("kind") ? f["kind"] : std::string();
+            const std::string value = f.count("value") ? f["value"] : std::string();
+            if (kind == "zoom") {
+                if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos) return;
+                const int pct = std::stoi(value);
+                if (pct < 50 || pct > 250) return;
+                g_site_prefs.set_zoom(host, pct / 100.0);
+            } else if (kind == "camera" || kind == "microphone" || kind == "location" || kind == "notifications" ||
+                       kind == "popups" || kind == "autoplay") {
+                if (value != "ask" && value != "allow" && value != "block") return;
+                g_site_prefs.set_permission(host, kind, value == "allow" ? Perm::Allow : value == "block" ? Perm::Block : Perm::Ask);
+            } else if (kind == "user_agent") {
+                if (value == "default") g_site_prefs.set_user_agent(host, "");
+                else if (const UaPreset* up = find_ua_preset(value)) g_site_prefs.set_user_agent(host, up->ua);
+                else return;
+            } else if (kind == "reader") {
+                if (value != "1" && value != "0") return;
+                g_site_prefs.set_reader_default(host, value == "1");
+            } else if (kind == "hidden") {
+                if (value != "clear") return;
+                g_site_prefs.clear_hidden_selectors(host);
+            } else {
+                return;
+            }
+            what_changed = kind;
+        }
+        site_prefs_save();
+        // Open tabs on that site follow now (zoom, user agent, pop-ups, autoplay); the rest applies on the next load.
+        for (const auto& t : app->tabs_) {
+            if (!t->web_view || t->udp || t->isolated || t->tor_enabled || app->config_.tor_whole_browser) continue;
+            if (SitePrefs::host_of(t->uri) != host) continue;
+            const std::optional<double> z = g_site_prefs.zoom(host);
+            t->zoom_level = std::clamp(z ? *z : app->config_.default_zoom, 0.5, 2.5);
+            webkit_web_view_set_zoom_level(t->web_view, std::clamp(t->zoom_level * app->config_.ui_scale, 0.5, 3.0));
+            apply_site_view_settings(t->web_view, t->uri, false, false, app->build_user_agent(), app->config_.allow_popups);
+        }
+        app->show_status_toast("Site settings for " + host + ": " + what_changed + (what_changed == "user_agent" ? " (reload the site to use it)" : ""), 4000);
     } else if (trusted && msg.rfind("clear-data:", 0) == 0 && source_uri.rfind("horeyeus://clear-data", 0) == 0) {
         // Delete browsing data page: the payload is checked against the page's own item and range names first.
         const std::string payload = msg.substr(11);
@@ -8723,6 +9050,13 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
             webkit_web_view_set_zoom_level(view, std::clamp(want * app->config_.ui_scale, 0.5, 3.0));
         }
     }
+    // The page the view committed to: its own site settings, and nothing may still wait for an answer of the old page.
+    if (ev == WEBKIT_LOAD_COMMITTED) {
+        perm_drop_view(view);
+        if (cur_uri && !tab->udp)
+            apply_site_view_settings(view, cur_uri, tab->isolated, tab->tor_enabled || app->config_.tor_whole_browser,
+                                     app->build_user_agent(), app->config_.allow_popups);
+    }
     // Back or forward to another page ends the goudp:// helper.
     if (ev == WEBKIT_LOAD_COMMITTED && tab->udp && cur_uri && !is_goudp_url(cur_uri)) {
         go_udp_stop(tab->udp, tab->tor_enabled || app->config_.tor_whole_browser);
@@ -8761,6 +9095,23 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         }
         // Two sites that share one icon address give no notify::favicon, so look again at the end.
         if (ev == WEBKIT_LOAD_FINISHED) app->update_tab_icon(tab);
+        // Stored per-site choices (never for isolated or Tor tabs): elements the user hid, and the reader as the site's default.
+        if (!tab->udp && !tab->isolated && !tab->tor_enabled && !app->config_.tor_whole_browser && is_web_uri(tab->uri)) {
+            const std::string site = SitePrefs::host_of(tab->uri);
+            if (ev == WEBKIT_LOAD_COMMITTED && !site.empty()) {
+                const std::string css = element_hide_css(g_site_prefs.hidden_selectors(site));
+                if (!css.empty()) {
+                    const std::string js = site_css_js(css);
+                    webkit_web_view_evaluate_javascript(view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+                }
+            }
+            if (ev == WEBKIT_LOAD_FINISHED && !site.empty() && tab == app->current_tab_ && !tab->reader_mode &&
+                g_site_prefs.reader_default(site)) {
+                g_reader_auto = true;
+                app->toggle_reader_mode();
+                g_reader_auto = false;
+            }
+        }
         // Web pages only (never horeyeus://, goudp://, go://): forced dark mode, and the scroll position after back/forward.
         if (ev == WEBKIT_LOAD_FINISHED && !tab->udp && is_web_uri(tab->uri)) {
             g_force_dark_on = app->config_.force_dark_web;
@@ -8858,6 +9209,18 @@ gboolean BrowserApp::on_decide_policy(WebKitWebView* view,
     // Remember that this navigation is a back/forward step: the page opens at the scroll position it was left at.
     if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)
         tab_extra(view).back_forward = webkit_navigation_action_get_navigation_type(action) == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD;
+    // Per-site settings (user agent, pop-ups, autoplay, camera) for the site this navigation goes to. Script-started
+    // loads without a user gesture are skipped: they are mostly frames and ads, which must not change the page's settings.
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && is_web_uri(uri) &&
+        (webkit_navigation_action_get_navigation_type(action) != WEBKIT_NAVIGATION_TYPE_OTHER ||
+         webkit_navigation_action_is_user_gesture(action))) {
+        for (const auto& t : app->tabs_)
+            if (t->web_view == view) {
+                apply_site_view_settings(view, uri, t->isolated, t->tor_enabled || app->config_.tor_whole_browser,
+                                         app->build_user_agent(), app->config_.allow_popups);
+                break;
+            }
+    }
 
     // A goudp:// app has no network: it may not navigate or open windows. Only the browser moves the tab.
     for (const auto& t : app->tabs_) {
@@ -9013,6 +9376,12 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
                 return 0;
             }, done);
         }).detach();
+        return;
+    }
+    if (host == "site-settings") {
+        std::vector<std::array<std::string, 3>> presets;
+        for (const auto& u : ua_presets()) presets.push_back({u.id, u.label, u.ua});
+        send_html(site_settings_html(g_site_prefs.to_json(), presets, &app->config_));
         return;
     }
     if (host == "clear-data") { send_html(clear_data_html(&app->config_)); return; }

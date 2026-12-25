@@ -9,6 +9,7 @@
 #include "../src/port_common.hpp"
 #include "../src/extensions_manager.hpp"
 #include "../src/tools_pages.hpp"
+#include "../src/site_prefs.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
     const auto* a = horeyeus::keybinds::find_action(action);
@@ -121,5 +122,18 @@ static int run_pkg1_tests() {
     CHECK(!horeyeus::valid_clear_data_payload("{\"items\":[\"passwords\"],\"range\":\"day\"}"), "an unknown clear-data item is refused");
     CHECK(!horeyeus::valid_clear_data_payload("{\"items\":[\"history\"],\"range\":\"year\"}"), "an unknown clear-data range is refused");
     { const auto* m = horeyeus::page_messages::find("clear-data:"); CHECK(m && (m->ports & horeyeus::page_messages::kLinux), "clear-data: is handled on Linux"); }
+
+    // Wiring items 4 and 5: site settings
+    {
+        horeyeus::SitePrefs sp;
+        sp.set_user_agent("example.com", horeyeus::find_ua_preset("firefox-linux")->ua);
+        CHECK(sp.user_agent("example.com").find("Firefox") != std::string::npos, "a site user agent is stored");
+        CHECK(sp.user_agent("other.org").empty(), "other sites keep the default user agent");
+        sp.set_permission("example.com", "camera", horeyeus::Perm::Allow);
+        CHECK(sp.permission("example.com", "camera") == horeyeus::Perm::Allow && sp.permission("example.com", "microphone") == horeyeus::Perm::Ask,
+              "permissions are per kind");
+        CHECK(horeyeus::SitePrefs::host_of("https://www.Example.com:8443/a?b") == "example.com", "site host key drops www, port and case");
+        CHECK(horeyeus::find_ua_preset("nope") == nullptr, "an unknown user agent preset is refused");
+    }
     return 0;
 }

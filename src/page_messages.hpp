@@ -60,7 +60,7 @@ inline const std::vector<Message>& all() {
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
         {"reopen-closed", kLinux}, {"reopen-closed:", kLinux},
-        {"site-pref-set:", kPending}, {"site-pref-clear:", kPending},
+        {"site-pref-set:", kLinux}, {"site-pref-clear:", kLinux},
         {"clear-data", kPending}, {"clear-data:", kLinux}, {"clear-site-data", kPending}, {"clear-site-data:", kPending},
         {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},
         {"bookmark-edit:", kPending}, {"bookmark-move:", kPending},
