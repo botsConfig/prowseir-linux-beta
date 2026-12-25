@@ -227,7 +227,7 @@ static int r2_import_tests() {
         fs::create_directories(ffdir);
         CHECK(make_db(ffdir / "places.sqlite",
                       "CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT, hidden INTEGER DEFAULT 0, last_visit_date INTEGER);"
-                      "CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY, type INTEGER, fk INTEGER, title TEXT);"
+                      "CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY, type INTEGER, fk INTEGER, title TEXT, parent INTEGER, guid TEXT);"
                       "INSERT INTO moz_places VALUES(1,'https://old.example/',NULL,0,1000);"
                       "INSERT INTO moz_places VALUES(2,'https://new.example/',NULL,0,3000);"
                       "INSERT INTO moz_places VALUES(3,'https://never.example/',NULL,0,NULL);"
@@ -237,17 +237,21 @@ static int r2_import_tests() {
                       "INSERT INTO moz_places VALUES(7,'about:reader?url=x',NULL,0,2700);"
                       "INSERT INTO moz_places VALUES(8,'http://mid.example/',NULL,0,2000);"
                       "INSERT INTO moz_places VALUES(9,'javascript:void(0)',NULL,0,2800);"
-                      "INSERT INTO moz_bookmarks VALUES(1,1,3,'Never visited');"
-                      "INSERT INTO moz_bookmarks VALUES(2,1,2,'New');"
-                      "INSERT INTO moz_bookmarks VALUES(3,1,5,'Query');"
-                      "INSERT INTO moz_bookmarks VALUES(4,2,NULL,'a folder');"),
+                      "INSERT INTO moz_bookmarks VALUES(1,1,3,'Never visited',20,'g1');"
+                      "INSERT INTO moz_bookmarks VALUES(2,1,2,'New',20,'g2');"
+                      "INSERT INTO moz_bookmarks VALUES(3,1,5,'Query',20,'g3');"
+                      "INSERT INTO moz_bookmarks VALUES(4,2,NULL,'a folder',20,'g4');"
+                      // Firefox keeps every tag as a folder under the tags root; a tagged page has one entry per tag there.
+                      "INSERT INTO moz_bookmarks VALUES(10,2,NULL,'',1,'tags________');"
+                      "INSERT INTO moz_bookmarks VALUES(11,2,NULL,'news',10,'t1');"
+                      "INSERT INTO moz_bookmarks VALUES(12,1,2,NULL,11,'t2');"),
               "import fixture: firefox db built");
         std::string err;
         const auto fh = di::read_firefox_history(ffdir, &err);
         CHECK(err.empty() && fh.size() == 3 && fh[0] == "https://old.example/" && fh[1] == "http://mid.example/" && fh[2] == "https://new.example/",
               "import firefox history: visited http(s) only, oldest first, never-visited bookmark excluded");
         const auto fb = di::read_firefox_bookmarks(ffdir, &err);
-        CHECK(err.empty() && fb.size() == 2, "import firefox bookmarks: place: queries and folders are not bookmarks");
+        CHECK(err.empty() && fb.size() == 2, "import firefox bookmarks: place: queries, folders and tag entries are not bookmarks");
 
         // Chromium: hidden rows, other schemes, never visited, and the cap.
         const fs::path crdir = root / "cr";

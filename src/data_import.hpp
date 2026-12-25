@@ -639,7 +639,10 @@ inline std::vector<ImportedBookmark> read_firefox_bookmarks(const fs::path& prof
     std::vector<ImportedBookmark> out;
     with_query(profile_dir / "places.sqlite",
                "SELECT p.url, b.title FROM moz_bookmarks b JOIN moz_places p ON b.fk = p.id "
-               "WHERE b.type = 1 AND p.url IS NOT NULL",
+               "WHERE b.type = 1 AND p.url IS NOT NULL "
+               // A tag is a folder under the tags root holding one entry per tagged page: not a bookmark of its own.
+               "AND b.parent NOT IN (SELECT t.id FROM moz_bookmarks t WHERE t.parent = "
+               "(SELECT r.id FROM moz_bookmarks r WHERE r.guid = 'tags________'))",
                [&](Sqlite::sqlite3_stmt* s) {
                    std::string url = col_text(s, 0);
                    if (!url.empty() && url.rfind("place:", 0) != 0) out.push_back({url, col_text(s, 1)});
