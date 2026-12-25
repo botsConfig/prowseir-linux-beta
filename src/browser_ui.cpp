@@ -41,6 +41,7 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "port_common.hpp"
+#include "ui_save.hpp"
 #include "tab_drag.hpp"
 #include "community_api.hpp"
 #include "community_pages.hpp"
@@ -8154,6 +8155,16 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
             }
             webkit_download_set_allow_overwrite(dl, 1);
             webkit_download_set_destination(dl, path_to_file_uri(dest).c_str());
+            {
+                // [save] download defects: the row was built with the placeholder name and an empty path, and the page only
+                // patches the badge and bar of an existing row. Mark this row stale (the page then rebuilds it) and push.
+                const std::string stale = "document.querySelectorAll('#dl-list [data-dl]').forEach(function(r){if(r.dataset.id==='" +
+                                          std::to_string(c->id) + "')delete r.dataset.js;});";
+                for (const auto& t : c->app->tabs_)
+                    if (t->web_view && t->uri.rfind("horeyeus://downloads", 0) == 0)
+                        webkit_web_view_evaluate_javascript(t->web_view, stale.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+                if (g_downloads_push) g_downloads_push(true);
+            }
             return 1;
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -10521,6 +10532,11 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     std::string uri = failing_uri ? failing_uri : "";
     std::string msg = (error && error->message) ? error->message : "Load failed";
     if (msg.find("Load request cancelled") != std::string::npos) return 0;
+    // [save] download defects: a navigation that turned into a download is reported as a failed load: no error page, no error mark.
+    if (error && is_download_handoff_failure(g_quark_to_string(error->domain), error->code)) {
+        debuglog::log("load", "load handed over to a download, code " + std::to_string(error->code));
+        return 1;
+    }
     if (error) debuglog::log("load", "load failed, code " + std::to_string(error->code));
     // An action that reloads its page interrupts the horeyeus://act/ load. Its URL carries the action
     // data (including vault passwords), so it must never be shown on an error page.
