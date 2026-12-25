@@ -2440,6 +2440,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 @property (nonatomic, assign) NSTimeInterval animateInStart;
 @property (nonatomic, strong) id keyMonitor;
 @property (nonatomic, strong) NSString* pendingTap;  // single modifier pressed on its own ("shift_r"), runs on release
+// Links other apps asked this browser to open (default browser): held until the first window has its tab.
+@property (nonatomic, strong) NSMutableArray<NSString*>* pendingOpenUrls;
 // AI drop-down under the toolbar's AI button (ai_panel.hpp): one web view for the whole session, shown in a popover.
 @property (nonatomic, strong) NSPopover* aiPopover;
 @property (nonatomic, strong) WKWebView* aiPanelView;
@@ -2461,6 +2463,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (void)setPinned:(BOOL)pin atIndex:(NSInteger)idx announce:(BOOL)announce;
 - (void)togglePinAtIndex:(NSInteger)idx;
 - (void)fitTabs;
+- (void)openExternalUrls:(NSArray<NSURL*>*)urls;
+- (void)flushPendingOpenUrls;
 @end
 
 // Title area of a tab pill: a press selects the tab and may turn into a drag (reorder / pull out).
@@ -5319,6 +5323,34 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         };
         if (self.impl->window) [panel beginSheetModalForWindow:self.impl->window completionHandler:^(NSModalResponse r) { finish(panel, r); }];
         else finish(panel, [panel runModal]);
+    } else if (trusted && msg == "set-default-browser") {
+        // Settings / start page: make this app the handler of http and https. macOS asks the user to confirm.
+        NSURL* appUrl = [NSBundle mainBundle].bundleURL;
+        if (![appUrl.pathExtension isEqualToString:@"app"]) {
+            self.impl->show_toast("Prowseir is not running from an installed app, so the system default was not changed.");
+        } else if (@available(macOS 12.0, *)) {
+            auto guard = self.impl->alive;
+            __weak HoreyeusBaseMacController* weakSelf = self;
+            __block int waiting = 2;
+            __block BOOL allOk = YES;
+            for (NSString* scheme in @[@"http", @"https"]) {
+                [[NSWorkspace sharedWorkspace] setDefaultApplicationAtURL:appUrl toOpenURLsWithScheme:scheme
+                                                        completionHandler:^(NSError* error) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (error) allOk = NO;
+                        if (--waiting > 0) return;
+                        HoreyeusBaseMacController* me = weakSelf;
+                        if (!guard->load() || !me) return;
+                        me.impl->show_toast(allOk ? "Prowseir is now your default browser"
+                                                  : "macOS did not accept the change. Choose Prowseir under System Settings > Desktop & Dock > Default web browser.");
+                    });
+                }];
+            }
+            self.impl->show_toast("Confirm the question from macOS to make Prowseir your default browser.");
+        } else {
+            [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.general"]];
+            self.impl->show_toast("Choose Prowseir as the default web browser in System Preferences > General.");
+        }
     } else if (msg == "driftline_local_start" && srcStr.rfind("horeyeus://home", 0) == 0) {
         self.impl->local_chatd_start();
     } else if (msg == "driftline_local_stop" && srcStr.rfind("horeyeus://home", 0) == 0) {
@@ -5695,6 +5727,35 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 
 // ==================== CONTROLLER: APP LIFECYCLE ====================
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app { return YES; }
+// Default browser: links from other apps (and .html files) arrive here. Only web and file links are opened.
+- (void)application:(NSApplication*)application openURLs:(NSArray<NSURL*>*)urls { [self openExternalUrls:urls]; }
+- (void)openExternalUrls:(NSArray<NSURL*>*)urls {
+    for (NSURL* u in urls) {
+        NSString* scheme = u.scheme.lowercaseString;
+        if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"file"])) continue;
+        NSString* str = u.absoluteString;
+        if (str.length == 0 || str.length > 8192) continue;
+        if (!self.impl || self.impl->tabs.empty()) {  // no window yet: the link waits for it
+            if (!self.pendingOpenUrls) self.pendingOpenUrls = [NSMutableArray array];
+            [self.pendingOpenUrls addObject:str];
+            continue;
+        }
+        [self createTabWithUrl:str isolated:NO tor:NO];
+    }
+    if (self.impl && !self.impl->tabs.empty()) {
+        [NSApp activateIgnoringOtherApps:YES];
+        [self.impl->window makeKeyAndOrderFront:nil];
+    }
+}
+- (void)flushPendingOpenUrls {
+    if (self.pendingOpenUrls.count == 0 || !self.impl || self.impl->tabs.empty()) return;
+    NSArray<NSString*>* held = [self.pendingOpenUrls copy];
+    [self.pendingOpenUrls removeAllObjects];
+    for (NSString* str in held) {
+        NSURL* u = [NSURL URLWithString:str];
+        if (u) [self openExternalUrls:@[u]];
+    }
+}
 - (void)applicationWillTerminate:(NSNotification*)notification {
     {
         auto* impl = self.impl;
@@ -6006,6 +6067,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                                                 handler:^NSEvent*(NSEvent* e) { return [controller handleKey:e]; }];
         [win makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
+        [ctrl flushPendingOpenUrls];
     }
 }
 
