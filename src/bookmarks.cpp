@@ -194,6 +194,48 @@ bool BookmarkManager::move_to_folder(const std::string& url, const std::string& 
     return false;
 }
 
+std::string BookmarkManager::equivalence_key(const std::string& url) {
+    size_t rest = 0;
+    auto starts_ci = [&](const char* p) {
+        const size_t n = std::char_traits<char>::length(p);
+        if (url.size() < n) return false;
+        for (size_t i = 0; i < n; ++i) {
+            char c = url[i];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (c != p[i]) return false;
+        }
+        return true;
+    };
+    if (starts_ci("https://")) rest = 8;
+    else if (starts_ci("http://")) rest = 7;
+    else return url;  // other schemes: exact match only
+    const size_t auth_end = url.find_first_of("/?#", rest);
+    std::string host = url.substr(rest, auth_end == std::string::npos ? std::string::npos : auth_end - rest);
+    for (char& c : host) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (host.rfind("www.", 0) == 0 && host.size() > 4) host.erase(0, 4);
+    std::string tail = auth_end == std::string::npos ? std::string() : url.substr(auth_end);
+    const size_t frag = tail.find('#');
+    if (frag != std::string::npos) tail.erase(frag);
+    const size_t q = tail.find('?');
+    std::string path = q == std::string::npos ? tail : tail.substr(0, q);
+    const std::string query = q == std::string::npos ? std::string() : tail.substr(q);
+    if (!path.empty() && path.back() == '/') path.pop_back();
+    return "web://" + host + path + query;
+}
+
+const PageBookmark* BookmarkManager::find_equivalent(const std::string& url) const {
+    for (const auto& b : pages_) {
+        if (b.url == url) return &b;
+    }
+    const std::string key = equivalence_key(url);
+    for (const auto& b : pages_) {
+        if (equivalence_key(b.url) == key) return &b;
+    }
+    return nullptr;
+}
+
 bool BookmarkManager::update(const std::string& old_url, const std::string& title, const std::string& new_url) {
     size_t a = 0, b = new_url.size();
     auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };

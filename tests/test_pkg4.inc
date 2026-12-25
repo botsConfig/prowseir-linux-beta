@@ -294,5 +294,30 @@ static int run_pkg4_tests() {
         CHECK(horeyeus::sites_to_purge({"example.com"}, {"https://example.com/path", "*.x.test"}).empty(), "A89: URL and *. entries reduced to host");
     }
 
+    // B75 equivalent bookmark lookup.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_equiv";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        horeyeus::BookmarkManager bm;
+        bm.init(dir.string());
+        bm.add_or_update_page("https://www.example.com/docs/", "Docs");
+        bm.add_or_update_page("https://example.com/search?q=a", "Search");
+        bm.add_or_update_page("javascript:void(0)", "JS");
+        bm.add_or_update_page("file:///tmp/a/", "File");
+        const auto* d = bm.find_equivalent("http://example.com/docs#intro");
+        CHECK(d && d->title == "Docs", "B75: http/https, www, trailing slash and fragment ignored");
+        CHECK(bm.find_equivalent("https://EXAMPLE.com/docs") != nullptr, "B75: host case ignored");
+        CHECK(bm.find_equivalent("https://www.example.com/docs/")->title == "Docs", "B75: exact match found");
+        CHECK(bm.find_equivalent("https://example.com/search?q=a#top") != nullptr, "B75: fragment after query ignored");
+        CHECK(bm.find_equivalent("https://example.com/search?q=b") == nullptr, "B75: different query is not equivalent");
+        CHECK(bm.find_equivalent("https://example.com/search") == nullptr, "B75: missing query is not equivalent");
+        CHECK(bm.find_equivalent("https://example.com/docs/x") == nullptr && bm.find_equivalent("https://other.com/docs") == nullptr, "B75: other path/host not equivalent");
+        CHECK(bm.find_equivalent("file:///tmp/a") == nullptr && bm.find_equivalent("file:///tmp/a/") != nullptr, "B75: file URLs exact only");
+        CHECK(!bm.is_bookmarked("http://example.com/docs"), "B75: is_bookmarked stays exact");
+        CHECK(bm.find_equivalent("") == nullptr, "B75: empty url");
+        pfs::remove_all(dir, ec);
+    }
+
     return 0;
 }

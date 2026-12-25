@@ -37,6 +37,13 @@ public:
     // (after trimming), a new_url with control characters, or a new_url that another bookmark already uses.
     bool update(const std::string& old_url, const std::string& title, const std::string& new_url);
 
+    // First bookmark whose URL equals `url` apart from: http vs https, a leading "www." on the host, host case, a
+    // trailing slash on the path, and a #fragment. The query string must match exactly. An exact match wins over an
+    // equivalent one. Only http(s) URLs are normalised; any other URL must match exactly. is_bookmarked() is unchanged.
+    const PageBookmark* find_equivalent(const std::string& url) const;
+    // The comparison key behind find_equivalent (equal keys = equivalent URLs).
+    static std::string equivalence_key(const std::string& url);
+
     std::string export_all_text() const;
     const std::string& storage_dir() const { return storage_dir_; }
 
