@@ -126,9 +126,10 @@ static int run_b1_08_tests() {
         dl::Keys a, b;
         CHECK(dl::save(root, {}, {}, a) && !fs::exists(dl::path(root)), "nothing to keep, no file");
         CHECK(dl::save(root, {item(1, "completed", "from-a")}, {}, a), "window A saves");
-        CHECK(dl::save(root, {item(1, "completed", "from-b")}, {}, b), "window B saves");
+        CHECK(dl::save(root, {item(2, "completed", "from-b")}, {}, b), "window B saves");  // its own id: one test process, one pid
         const std::string other = dl::read_file(dl::path(root));
-        CHECK(other.find("from-b") != std::string::npos && dl::parse(other).size() >= 1, "the file holds the list");
+        CHECK(other.find("from-a") != std::string::npos && other.find("from-b") != std::string::npos && dl::parse(other).size() == 2,
+              "saving in one window keeps what another wrote");
 #if !defined(_WIN32)
         struct stat sb{};
         CHECK(::stat(dl::path(root).c_str(), &sb) == 0 && (sb.st_mode & 0777) == 0600, "only the user can read the file");
@@ -181,7 +182,7 @@ static int run_b1_08_tests() {
         CHECK(dl::read_file(dl::path(root)).find("over-tor") == std::string::npos, "a Tor download is not written later either");
 
         horeyeus::keybinds::Keymap km;
-        horeyeus::SiteModeStore sr;
+        horeyeus::site_modes::Rules sr;
         int saved_now = 0;
         dl::on_turned_on() = [&saved_now] { ++saved_now; };
         const auto on = horeyeus::port::apply_setting("cfg_remember_downloads:1", cfg, km, sr, root);
@@ -220,7 +221,7 @@ static int run_b1_08_tests() {
         const std::string settings = horeyeus::build_settings_page_html(cfg, horeyeus::ExtensionsManager(), "general");
         CHECK(has(settings, "data-post=\"cfg_remember_downloads\""), "Settings has the switch");
 #endif
-        const auto* m = horeyeus::page_messages::find("cfg_remember_downloads:1");
+        const auto* m = horeyeus::page_messages::find("cfg_remember_downloads:");
         CHECK(m && (m->ports & horeyeus::page_messages::kLinux), "cfg_remember_downloads: is handled on Linux");
         CHECK(has(horeyeus::page_actions::route_script("t"), "'cfg_remember_downloads:'"), "the message keeps the real bridge");
     }
