@@ -1058,6 +1058,15 @@ void gtk_widget_get_pointer(GtkWidget* widget, gint* x, gint* y);
 gboolean gtk_widget_get_realized(GtkWidget* widget);
 GtkOrientation gtk_orientable_get_orientation(GtkOrientable* orientable);
 void gtk_window_move(GtkWindow* window, gint x, gint y);
+// Window geometry for "reopen at the last size and place" (window_state.hpp). GtkAllocation has the layout of GdkRectangle.
+struct GdkDisplay;
+void gtk_window_get_size(GtkWindow* window, gint* width, gint* height);
+void gtk_window_get_position(GtkWindow* window, gint* root_x, gint* root_y);
+void gtk_window_resize(GtkWindow* window, gint width, gint height);
+gint gdk_screen_get_monitor_at_point(GdkScreen* screen, gint x, gint y);
+void gdk_screen_get_monitor_workarea(GdkScreen* screen, gint monitor_num, GtkAllocation* dest);
+GdkDisplay* gdk_display_get_default(void);
+const gchar* gdk_display_get_name(GdkDisplay* display);
 struct GtkAdjustment;
 GtkAdjustment* gtk_scrolled_window_get_hadjustment(GtkScrolledWindow* sw);
 GtkAdjustment* gtk_scrolled_window_get_vadjustment(GtkScrolledWindow* sw);

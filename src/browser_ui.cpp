@@ -82,19 +82,6 @@
 
 namespace fs = std::filesystem;
 
-// Window geometry calls used only for "reopen at the last size and place" (window_state.hpp). They are real GTK3 / GDK3
-// symbols; kept here, not in gtk_webkit_abi.hpp, so that header stays as other work left it.
-struct GdkDisplay;
-extern "C" {
-void gtk_window_get_size(GtkWindow* window, int* width, int* height);
-void gtk_window_get_position(GtkWindow* window, int* root_x, int* root_y);
-void gtk_window_resize(GtkWindow* window, int width, int height);
-int gdk_screen_get_monitor_at_point(GdkScreen* screen, int x, int y);
-void gdk_screen_get_monitor_workarea(GdkScreen* screen, int monitor_num, GtkAllocation* dest);
-GdkDisplay* gdk_display_get_default(void);
-const char* gdk_display_get_name(GdkDisplay* display);
-}
-
 namespace horeyeus {
 
 // ==================== FILE-LOCAL HELPERS ====================
