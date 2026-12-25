@@ -9280,6 +9280,7 @@ void BrowserApp::run_action(const std::string& id) {
     }
     else if (id == "reload") { if (wv) { go_step_view_ = wv; webkit_web_view_reload(wv); } }
     else if (id == "close_window") { if (window_) gtk_window_close(reinterpret_cast<GtkWindow*>(window_)); }  // [keys] B42: the delete-event handler asks first
+    else if (id == "quit_app") { if (window_) gtk_window_close(reinterpret_cast<GtkWindow*>(window_)); }  // [fix5] 3: same as the close button
     else if (id == "caret_browsing" || id == "zoom_text_only") {  // [keys] A85 / A87: session only, every open tab and every new one
         bool& flag = id == "caret_browsing" ? g_caret_browsing : g_zoom_text_only;
         flag = !flag;

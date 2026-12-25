@@ -37,6 +37,8 @@ inline const std::vector<Action>& actions() {
         {"close_tab", "Close tab", {"ctrl+w"}},
         // [keys] B42: closes the window through the same confirmation as the window close button
         {"close_window", "Close window", {"ctrl+shift+w"}},
+        // [fix5] 3: quit through the window close button path (the "Close N tabs?" question and the exit clean-up)
+        {"quit_app", "Quit Prowseir", {"ctrl+q"}},
         {"next_tab", "Next tab", {"ctrl+tab", "ctrl+page_down"}},
         {"prev_tab", "Previous tab", {"ctrl+shift+tab", "ctrl+page_up"}},
         {"move_tab_right", "Move tab right", {"ctrl+shift+page_down"}},
