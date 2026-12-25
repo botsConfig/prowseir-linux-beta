@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <locale>
+#include <sstream>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -139,19 +141,32 @@ inline std::string json_escape(const std::string& s) {
 }
 
 inline std::string num_to_string(double v) {
-    char buf[64];
-    auto r = std::to_chars(buf, buf + sizeof(buf), v);
-    if (r.ec != std::errc()) return "1";
-    return std::string(buf, r.ptr);
+    // Shortest text that round-trips, locale independent (floating-point
+    // std::to_chars is missing on macOS 12 and old libc++).
+    if (!std::isfinite(v)) return "1";
+    for (int prec = 1; prec <= 17; ++prec) {
+        std::ostringstream os;
+        os.imbue(std::locale::classic());
+        os.precision(prec);
+        os << v;
+        const std::string t = os.str();
+        std::istringstream is(t);
+        is.imbue(std::locale::classic());
+        double back = 0;
+        is >> back;
+        if (!is.fail() && back == v) return t;
+    }
+    return "1";
 }
 
 inline bool parse_double(const std::string& s, double& out) {
     if (s.empty()) return false;
-    const char* b = s.data();
-    const char* e = s.data() + s.size();
+    if (s[0] == ' ' || s[0] == '\t' || s[0] == '+') return false;
+    std::istringstream is(s);
+    is.imbue(std::locale::classic());
     double v = 0;
-    auto r = std::from_chars(b, e, v);
-    if (r.ec != std::errc() || r.ptr != e || !std::isfinite(v)) return false;
+    is >> v;
+    if (is.fail() || is.peek() != std::char_traits<char>::eof() || !std::isfinite(v)) return false;
     out = v;
     return true;
 }
