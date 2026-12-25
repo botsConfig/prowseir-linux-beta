@@ -35,6 +35,7 @@
 #include <wincodec.h>
 #include <wrl.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include "WebView2.h"
 
 #include "ai_bridge.hpp"
@@ -63,6 +64,7 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
+#include "ui_data.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -131,6 +133,7 @@ constexpr int kIdMenuHistory = 2003;
 constexpr int kIdMenuBm = 2004;
 constexpr int kIdMenuNotes = 2005;
 constexpr int kIdMenuImport = 2047;
+constexpr int kIdMenuSetup = 2048;       // Set up Prowseir (the setup tour, horeyeus://onboarding/)
 constexpr int kIdMenuAccount = 2006;
 constexpr int kIdMenuSaveSite = 2007;
 constexpr int kIdMenuPrint = 2008;
@@ -618,6 +621,152 @@ std::string extract_json_str_win(const std::string& json, const std::string& key
     return {};
 }
 
+// ==================== DPI ====================
+// The process is made per-monitor DPI aware (manifest first, this call as a fallback) so Windows no longer
+// bitmap-stretches the window on scaled monitors. All DPI APIs newer than Windows 7 are looked up at run time.
+namespace dpi {
+constexpr UINT kBase = 96;
+
+inline HMODULE user32() { return GetModuleHandleW(L"user32.dll"); }
+
+// Called before any window exists. Per-Monitor V2 (Windows 10 1703), else system-aware. The manifest wins when
+// present: the call then fails with access denied, which is ignored.
+inline void make_process_aware() {
+    using SetCtxFn = BOOL(WINAPI*)(void*);
+    if (HMODULE u = user32()) {
+        auto set_ctx = reinterpret_cast<SetCtxFn>(reinterpret_cast<void*>(GetProcAddress(u, "SetProcessDpiAwarenessContext")));
+        if (set_ctx) {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the pseudo handle -4.
+            if (set_ctx(reinterpret_cast<void*>(static_cast<INT_PTR>(-4)))) return;
+            if (GetLastError() == ERROR_ACCESS_DENIED) return;  // already set (manifest)
+        }
+        using SetAwareFn = BOOL(WINAPI*)();
+        auto set_aware = reinterpret_cast<SetAwareFn>(reinterpret_cast<void*>(GetProcAddress(u, "SetProcessDPIAware")));
+        if (set_aware) set_aware();
+    }
+}
+
+inline UINT of_system() {
+    using Fn = UINT(WINAPI*)();
+    if (HMODULE u = user32()) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForSystem")));
+        if (f) if (UINT d = f()) return d;
+    }
+    UINT d = kBase;
+    if (HDC dc = GetDC(nullptr)) {
+        const int v = GetDeviceCaps(dc, LOGPIXELSY);
+        if (v > 0) d = static_cast<UINT>(v);
+        ReleaseDC(nullptr, dc);
+    }
+    return d;
+}
+
+inline UINT of_window(HWND h) {
+    using Fn = UINT(WINAPI*)(HWND);
+    if (h) if (HMODULE u = user32()) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForWindow")));
+        if (f) if (UINT d = f(h)) return d;
+    }
+    return of_system();
+}
+
+// Effective DPI of a monitor (shcore, Windows 8.1); the system DPI when unavailable.
+inline UINT of_monitor(HMONITOR mon) {
+    using Fn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    if (mon) if (HMODULE sh = LoadLibraryW(L"shcore.dll")) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(sh, "GetDpiForMonitor")));
+        UINT dx = 0, dy = 0;
+        const bool ok = f && SUCCEEDED(f(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0;
+        FreeLibrary(sh);
+        if (ok) return dx;
+    }
+    return of_system();
+}
+
+inline int scale(int v, UINT d) { return static_cast<int>(std::lround(static_cast<double>(v) * d / kBase)); }
+} // namespace dpi
+
+// Native "open file" dialog for one bookmarks file (*.html, *.htm). Empty path when cancelled or unavailable.
+// The result is a UTF-16 path; it stays one (fs::path) until it is opened.
+fs::path pick_bookmarks_html_file(HWND owner) {
+    ComPtr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return {};
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    const COMDLG_FILTERSPEC types[] = {{L"Bookmarks files (*.html;*.htm)", L"*.html;*.htm"}, {L"All files", L"*.*"}};
+    dlg->SetFileTypes(2, types);
+    dlg->SetFileTypeIndex(1);
+    dlg->SetTitle(L"Import bookmarks");
+    if (FAILED(dlg->Show(owner))) return {};  // cancelled
+    ComPtr<IShellItem> item;
+    if (FAILED(dlg->GetResult(&item)) || !item) return {};
+    PWSTR raw = nullptr;
+    fs::path out;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) && raw) out = fs::path(std::wstring(raw));
+    if (raw) CoTaskMemFree(raw);
+    return out;
+}
+
+// ==================== WINDOW PLACEMENT FILE ====================
+// window-placement.ini in the data root: where the main window was when it closed (normal rectangle in workspace
+// coordinates, maximized or not, and the DPI it was measured at). Written atomically, read once at start.
+struct SavedPlacement {
+    RECT rc{0, 0, 0, 0};
+    bool maximized = false;
+    UINT dpi = dpi::kBase;
+    bool valid = false;
+};
+
+fs::path placement_file() { return fs::path(UserConfig::data_root_dir()) / "window-placement.ini"; }
+
+void save_window_placement(const WINDOWPLACEMENT& wp, UINT win_dpi) {
+    const RECT& r = wp.rcNormalPosition;
+    if (r.right - r.left < 200 || r.bottom - r.top < 150) return;
+    const bool maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED) != 0;  // never "minimized"
+    std::ostringstream out;
+    out << "left=" << r.left << "\ntop=" << r.top << "\nright=" << r.right << "\nbottom=" << r.bottom
+        << "\nmaximized=" << (maximized ? 1 : 0) << "\ndpi=" << win_dpi << "\n";
+    const fs::path target = placement_file();
+    std::error_code ec;
+    const fs::path tmp = target.wstring() + L".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        f << out.str();
+        if (!f) { f.close(); fs::remove(tmp, ec); return; }
+    }
+    platform::atomic_replace_file(tmp, target, ec);
+    if (ec) fs::remove(tmp, ec);
+}
+
+// The saved placement when it exists and still lies on a monitor; otherwise !valid (the default size is used).
+SavedPlacement load_window_placement() {
+    SavedPlacement sp;
+    std::ifstream f(placement_file(), std::ios::binary);
+    if (!f) return sp;
+    std::string line;
+    int got = 0;
+    while (std::getline(f, line)) {
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos || line.size() > 64) continue;
+        const std::string k = line.substr(0, eq);
+        long v = 0;
+        try { v = std::stol(line.substr(eq + 1)); } catch (...) { continue; }
+        if (k == "left") { sp.rc.left = v; got |= 1; }
+        else if (k == "top") { sp.rc.top = v; got |= 2; }
+        else if (k == "right") { sp.rc.right = v; got |= 4; }
+        else if (k == "bottom") { sp.rc.bottom = v; got |= 8; }
+        else if (k == "maximized") sp.maximized = v != 0;
+        else if (k == "dpi" && v >= 48 && v <= 1000) sp.dpi = static_cast<UINT>(v);
+    }
+    if (got != 15) return sp;
+    const long w = sp.rc.right - sp.rc.left, h = sp.rc.bottom - sp.rc.top;
+    if (w < 200 || h < 150 || w > 20000 || h > 20000) return sp;
+    if (!MonitorFromRect(&sp.rc, MONITOR_DEFAULTTONULL)) return sp;  // that monitor is gone
+    sp.valid = true;
+    return sp;
+}
+
 } // namespace
 
 // ==================== BROWSER WINDOW IMPLEMENTATION ====================
@@ -799,7 +948,9 @@ struct BrowserApp::Impl {
         job->cv.notify_all();
     }
     void hidden_open(const std::shared_ptr<HiddenJob>& job, const std::string& url, const std::shared_ptr<bool>& ia) {  // UI thread
-        job->host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1280, 800, nullptr, nullptr,
+        // 1280 x 800 CSS pixels: the host window is sized in device pixels, so scale by the DPI the process runs at.
+        const UINT host_dpi = dpi::of_system();  // the host sits at 0,0 on the primary monitor
+        job->host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, dpi::scale(1280, host_dpi), dpi::scale(800, host_dpi), nullptr, nullptr,
                                     GetModuleHandleW(nullptr), nullptr);
         hidden_env->CreateCoreWebView2Controller(
             job->host,
@@ -893,7 +1044,11 @@ struct BrowserApp::Impl {
                                 int h = 800;
                                 if (hjson) { try { h = std::stoi(to_utf8(hjson)); } catch (...) {} }
                                 h = std::min(std::max(h, 800), 12000);
-                                if (job->ctrl) { RECT rc{0, 0, 1280, h}; job->ctrl->put_Bounds(rc); }
+                                if (job->ctrl) {
+                                    const UINT hd = job->host ? dpi::of_window(job->host) : win_dpi;
+                                    RECT rc{0, 0, dpi::scale(1280, hd), dpi::scale(h, hd)};
+                                    job->ctrl->put_Bounds(rc);
+                                }
                                 std::thread([this, job, out]() mutable {
                                     Sleep(600);  // let the page draw at the new size
                                     post_ui([this, job, out]() mutable {
@@ -965,9 +1120,13 @@ struct BrowserApp::Impl {
                reskin::build_skin_broadcast_js(config);
     }
 
+    // Design pixels -> device pixels: the interface-size setting times the DPI of the window's monitor (96 = 100%).
+    // The page content is not scaled here: WebView2 follows the monitor DPI itself (see apply_scale).
+    UINT win_dpi = dpi::kBase;
+    void update_dpi() { win_dpi = hwnd ? dpi::of_window(hwnd) : dpi::of_system(); if (win_dpi < 48) win_dpi = dpi::kBase; }
     int px(int v) const {
         const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
-        return std::max(1, static_cast<int>(std::lround(v * sc)));
+        return std::max(1, static_cast<int>(std::lround(v * sc * win_dpi / static_cast<double>(dpi::kBase))));
     }
 
     // ==================== CHROME COLOURS AND FONTS ====================
@@ -986,22 +1145,19 @@ struct BrowserApp::Impl {
         HBRUSH old_bg = br_bg, old_bar = br_bar;
         br_bg = CreateSolidBrush(col.bg);
         br_bar = CreateSolidBrush(col.bar);
-        HDC sdc = GetDC(nullptr);
-        int dpi = sdc ? GetDeviceCaps(sdc, LOGPIXELSY) : 96;
-        if (sdc) ReleaseDC(nullptr, sdc);
-        if (dpi <= 0) dpi = 96;
+        const UINT font_dpi = win_dpi;  // the window's monitor, not the screen DC
         const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
-        const int h = -static_cast<int>(std::lround(13.0 * sc * dpi / 96.0));
+        const int h = -static_cast<int>(std::lround(13.0 * sc * font_dpi / 96.0));
         HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font, old_url = url_font, old_tab = tab_font, old_tab_a = tab_font_active;
         HFONT old_menu = menu_font, old_menu_key = menu_key_font, old_menu_head = menu_head_font;
         mono_font = make_ui_font(h, FW_NORMAL);
         bold_font = make_ui_font(h, FW_BOLD);
-        const int big_h = -static_cast<int>(std::lround(15.0 * sc * dpi / 96.0));
-        const int icon_h = -static_cast<int>(std::lround(18.0 * sc * dpi / 96.0));
+        const int big_h = -static_cast<int>(std::lround(15.0 * sc * font_dpi / 96.0));
+        const int icon_h = -static_cast<int>(std::lround(18.0 * sc * font_dpi / 96.0));
         url_font = make_face_font(big_h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         tab_font = make_face_font(h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         tab_font_active = make_face_font(h, FW_SEMIBOLD, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
-        const int sm_h = -static_cast<int>(std::lround(12.0 * sc * dpi / 96.0));
+        const int sm_h = -static_cast<int>(std::lround(12.0 * sc * font_dpi / 96.0));
         menu_font = make_face_font(h, FW_NORMAL, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         menu_key_font = make_face_font(sm_h, FW_NORMAL, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         menu_head_font = make_face_font(sm_h, FW_SEMIBOLD, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
@@ -1191,7 +1347,7 @@ struct BrowserApp::Impl {
         POINT at{url_outer.left, url_outer.bottom + px(2)};
         ClientToScreen(hwnd, &at);
         const int w = std::max<int>(px(240), url_outer.right - url_outer.left);
-        const int h = static_cast<int>(suggest_items.size()) * suggest_row_h() + 2;
+        const int h = static_cast<int>(suggest_items.size()) * suggest_row_h() + px(2);
         SetWindowPos(suggest_wnd, HWND_TOP, at.x, at.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         const int sr = menu_radius(px(36));
         SetWindowRgn(suggest_wnd, sr > 0 ? CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * sr, 2 * sr) : nullptr, TRUE);
@@ -1396,6 +1552,7 @@ struct BrowserApp::Impl {
         add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
         add(L"Reading list", false, kIdMenuReading, L"\xE8F1");
         add(L"History", false, kIdMenuHistory, L"\xE81C");
+        add(L"Set up Prowseir", false, kIdMenuSetup, L"\xE713");
         add(L"Import data", false, kIdMenuImport, L"\xE896");
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
@@ -1617,6 +1774,19 @@ struct BrowserApp::Impl {
         }
     }
 
+    // The window moved to a monitor with another DPI (or the user changed the scale): fonts and layout follow the new
+    // DPI. The page content is rescaled by WebView2 itself, so the zoom factor is left alone.
+    void on_dpi_changed(UINT new_dpi) {
+        win_dpi = new_dpi >= 48 ? new_dpi : dpi::kBase;
+        hide_menu();
+        hide_suggestions();
+        rebuild_chrome();
+        layout();
+        if (hwnd) InvalidateRect(hwnd, nullptr, TRUE);
+        invalidate_tabbar();
+        if (bmbar) InvalidateRect(bmbar, nullptr, TRUE);
+    }
+
     void apply_scale() {
         for (auto& t : tabs) if (t->controller) t->controller->put_ZoomFactor(config.ui_scale * config.default_zoom);
         rebuild_chrome();
@@ -1661,12 +1831,12 @@ struct BrowserApp::Impl {
         const chrome::ToolbarPlan plan = chrome::toolbar_plan(config.beta.get(beta::kToolbar), config.beta.get(beta::kTabPosition),
                                                               config.beta.get(beta::kNewTabButton));
         const int strip_h = m.strip_h, home_h = m.toolbar_h, btn_h = m.button, url_h = m.address_h, gap = px(4);
-        const int bot_h = config.vim_mode_enabled ? 52 : 24;
+        const int bot_h = config.vim_mode_enabled ? px(52) : px(24);
         const int cap_h = cap_row_h();  // caption row with the window buttons: everything starts below it
         tool_y = cap_h + (place == chrome::Place::Top ? strip_h : 0);
         const int bm_h = bmbar_height();  // the bookmarks bar sits right under the toolbar row
         const int pages_top = tool_y + home_h + bm_h;
-        const int pages_bottom = std::max(pages_top + 100, h - bot_h - (place == chrome::Place::Bottom ? strip_h : 0));
+        const int pages_bottom = std::max(pages_top + px(100), h - bot_h - (place == chrome::Place::Bottom ? strip_h : 0));
         const int pages_left = place == chrome::Place::Left ? m.side_w : 0;
         const int by = tool_y + (home_h - btn_h) / 2;
         const int uby = tool_y + (home_h - url_h) / 2;
@@ -1775,7 +1945,7 @@ struct BrowserApp::Impl {
             MoveWindow(GetDlgItem(hwnd, id), x, by, width_of(id), btn_h, TRUE);
             x += width_of(id) + gap;
         }
-        const int eh = std::min(url_text_h, url_h - 4);
+        const int eh = std::min(url_text_h, url_h - px(4));
         MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24), eh, TRUE);
         if (bmbar) {
             if (bm_h > 0) { MoveWindow(bmbar, 0, tool_y + home_h, w, bm_h, TRUE); ShowWindow(bmbar, SW_SHOW); InvalidateRect(bmbar, nullptr, FALSE); }
@@ -1785,10 +1955,10 @@ struct BrowserApp::Impl {
         const int web_h = pages_bottom - pages_top;
         RECT wrc{pages_left, pages_top, w, pages_bottom};
         place_pages(wrc);
-        if (engine_lbl) MoveWindow(engine_lbl, pages_left + px(24), pages_top + px(24), std::max(100, w - pages_left - 2 * px(24)), std::max(40, web_h - 2 * px(24)), TRUE);
-        MoveWindow(toast_lbl, 6, h - bot_h + 2, w - 12, 18, TRUE);
-        MoveWindow(cmd_edit, 4, h - 28, w - 66, 24, TRUE);
-        MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - 58, h - 28, 54, 24, TRUE);
+        if (engine_lbl) MoveWindow(engine_lbl, pages_left + px(24), pages_top + px(24), std::max(px(100), w - pages_left - 2 * px(24)), std::max(px(40), web_h - 2 * px(24)), TRUE);
+        MoveWindow(toast_lbl, px(6), h - bot_h + px(2), w - px(12), px(18), TRUE);
+        MoveWindow(cmd_edit, px(4), h - px(28), w - px(66), px(24), TRUE);
+        MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - px(58), h - px(28), px(54), px(24), TRUE);
         RECT row{0, 0, w, tool_y + home_h};  // caption row too: its buttons move with the width
         InvalidateRect(hwnd, &row, FALSE);
         invalidate_tabbar();
@@ -1878,12 +2048,25 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config);
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
-            else if (u.find("horeyeus://import") == 0) html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false);
+            else if (u.find("horeyeus://import") == 0) {
+                html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false, import_status);
+                import_status.clear();  // shown once
+            }
             else if (u.find("horeyeus://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
             else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
             else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
             else if (u.find("horeyeus://ai") == 0) html = build_ai_page_html(config, ai_panel::wants_panel_layout(u));
-            else if (u.find("horeyeus://reskins") == 0) html = build_reskins_page_html(config, !config.beta.prompted);
+            else if (u.find("horeyeus://onboarding") == 0) {
+                // The setup tour, always available (Settings, the menu and the start page link here); offers the
+                // "bring your bookmarks" step when another browser's profile was found.
+                const std::vector<std::string> names = ui_data::import_browser_names(data_import::detect_profiles());
+                html = build_onboarding_page_html(config, names.empty() ? nullptr : &names);
+            }
+            else if (u.find("horeyeus://reskins") == 0) {
+                const bool first_run_page = !config.beta.prompted;  // the first-run page offers the import step too
+                const std::vector<std::string> names = first_run_page ? ui_data::import_browser_names(data_import::detect_profiles()) : std::vector<std::string>();
+                html = build_reskins_page_html(config, first_run_page, names.empty() ? nullptr : &names);
+            }
             else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
                 std::string tab = "general";
                 if (u.find("horeyeus://extensions") == 0) tab = "extensions";
@@ -1905,7 +2088,11 @@ struct BrowserApp::Impl {
                 if (page_host == "home" || page_host.empty()) {
                     const EngagementStats eng_stats = engagement_open_home(config);
                     const std::set<std::string> icon_hosts = bookmark_icon_hosts();
-                    html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats, &icon_hosts);
+                    // The "bring your data" card lists the browsers found on this PC, unless the user hid the card.
+                    const std::vector<std::string> import_names = config.is_home_card_hidden("import")
+                        ? std::vector<std::string>() : ui_data::import_browser_names(data_import::detect_profiles());
+                    html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats, &icon_hosts,
+                                                import_names.empty() ? nullptr : &import_names);
                 } else {
                     html = build_load_error_page_html(config, u, "not known: there is no such Prowseir page");
                 }
@@ -2185,6 +2372,7 @@ struct BrowserApp::Impl {
     }
 
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
+    std::string import_status;    // result text of the last import, shown once by the next horeyeus://import/ page
 
     // Re-renders the visible internal page so it picks up the new look.
     void reload_reskin_pages() {
@@ -2731,12 +2919,39 @@ struct BrowserApp::Impl {
                     auto res=data_import::apply_import(profiles[index], flags.find('b')!=std::string::npos,
                         flags.find('h')!=std::string::npos, false, bookmarks, privacy, nullptr);
                     if(res.bookmarks>0)bookmarks_changed();
-                    set_toast(res.error.empty()
-                        ? ("Imported "+std::to_string(res.bookmarks)+" bookmarks, "+std::to_string(res.history)+" history entries")
-                        : res.error);
+                    const std::string summary="Imported "+std::to_string(res.bookmarks)+" bookmarks, "+std::to_string(res.history)+" history entries";
+                    set_toast(res.error.empty() ? summary : res.error);
+                    // The page reloads below: keep what the import said (the note, e.g. what could not be read) for it.
+                    import_status=res.error.empty() ? (res.note.empty() ? summary : summary+". "+res.note) : res.error;
                 }
             }
             navigate_tab(tab,"horeyeus://import/");return;
+        }
+        if(trusted && msg=="import-bookmarks-html" && tab->url.rfind("horeyeus://import",0)==0) {
+            // A bookmarks file of another browser (Netscape HTML). The shared helper reads the links and returns the text the page shows.
+            const fs::path picked=pick_bookmarks_html_file(hwnd);
+            if(picked.empty())return;
+            auto answer=[&](const std::string& text) {
+                if(!tab->webview)return;
+                const std::string js="window.__importDone&&window.__importDone("+ExtensionsManager::js_string_literal(text)+")";
+                tab->webview->ExecuteScript(to_wide(js).c_str(),nullptr);
+            };
+            std::error_code ec;
+            const auto size=fs::is_regular_file(picked,ec)?fs::file_size(picked,ec):static_cast<uintmax_t>(-1);
+            if(ec||size>8u*1024*1024){answer("That file is not a bookmarks file or is larger than 8 MB.");return;}
+            std::ifstream in(picked,std::ios::binary);
+            std::string html((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+            const std::string result=data_import::apply_bookmarks_html(html,bookmarks);
+            bookmarks_changed();
+            answer(result);
+            return;
+        }
+        if(trusted && msg=="set-default-browser") {
+            // Windows only lets the user pick the default browser: open Settings -> Default apps.
+            const HINSTANCE r=ShellExecuteW(nullptr,L"open",L"ms-settings:defaultapps",nullptr,nullptr,SW_SHOWNORMAL);
+            if(reinterpret_cast<INT_PTR>(r)<=32)set_toast("Open Windows Settings -> Apps -> Default apps and choose Prowseir.");
+            else set_toast("Choose Prowseir in Windows Settings -> Default apps");
+            return;
         }
         if(msg=="driftline_local_start" && tab->url.rfind("horeyeus://home",0)==0) {local_chatd_start();return;}
         if(msg=="driftline_local_stop" && tab->url.rfind("horeyeus://home",0)==0) {
@@ -2977,6 +3192,7 @@ struct BrowserApp::Impl {
         std::vector<std::string> reuse;
         if (url.rfind("horeyeus://settings", 0) == 0 || url.rfind("horeyeus://extensions", 0) == 0) reuse = {"horeyeus://settings", "horeyeus://extensions"};
         else if (url.rfind("horeyeus://reskins", 0) == 0) reuse = {"horeyeus://reskins"};
+        else if (url.rfind("horeyeus://onboarding", 0) == 0) reuse = {"horeyeus://onboarding"};
         else if (url.rfind("horeyeus://ai", 0) == 0) reuse = {"horeyeus://ai"};
         for (auto& t : tabs)
             for (const std::string& pre : reuse)
@@ -3166,7 +3382,8 @@ struct BrowserApp::Impl {
                 [this, ia, ta, t, dest, before](HRESULT res, LPCWSTR json) -> HRESULT {
                     if (!*ia) return S_OK;
                     if (!*ta) { screenshot_busy = false; return S_OK; }
-                    const long page_h = (SUCCEEDED(res) && json) ? std::wcstol(json, nullptr, 10) : 0;
+                    const long page_h_css = (SUCCEEDED(res) && json) ? std::wcstol(json, nullptr, 10) : 0;
+                    const long page_h = dpi::scale(static_cast<int>(std::min<long>(page_h_css, 100000)), win_dpi);  // CSS px -> device px
                     const long view_h = before.bottom - before.top;
                     const long want = std::min<long>(page_h, 16000);  // beyond this the picture would be cut by the GPU texture limit
                     if (want <= view_h + 8) { screenshot_capture(t, dest, before, false); return S_OK; }
@@ -3506,7 +3723,12 @@ struct BrowserApp::Impl {
         GetClientRect(hwnd, &cr);
         POINT below{ar.left, ar.bottom};
         ScreenToClient(hwnd, &below);
-        const ai_panel::Size sz = ai_panel::clamp_size(config.ui_scale, cr.right, cr.bottom, below.y);
+        // ai_panel::clamp_size sizes for the interface scale only; scale its result by the monitor DPI and clamp again.
+        ai_panel::Size sz = ai_panel::clamp_size(config.ui_scale, cr.right, cr.bottom, below.y);
+        if (win_dpi != dpi::kBase) {
+            sz.w = std::max(px(220), std::min(dpi::scale(sz.w, win_dpi), static_cast<int>(cr.right) - px(24)));
+            sz.h = std::max(px(220), std::min(dpi::scale(sz.h, win_dpi), static_cast<int>(cr.bottom) - std::max(0, static_cast<int>(below.y)) - px(24)));
+        }
         int x = ar.right - sz.w, y = ar.bottom + px(4);
         x = std::clamp<int>(x, wr.left + px(8), std::max<int>(wr.left + px(8), wr.right - sz.w - px(8)));
         refresh_ai_panel_if_stale();
@@ -3883,7 +4105,7 @@ struct BrowserApp::Impl {
         const int mr = menu_radius(px(36));
         SetWindowRgn(palette_wnd, mr > 0 ? CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * mr, 2 * mr) : nullptr, TRUE);
         if (palette_edit) {
-            const int eh = std::min(url_text_h, palette_edit_h() - 4);
+            const int eh = std::min(url_text_h, palette_edit_h() - px(4));
             MoveWindow(palette_edit, palette_pad() + px(12), palette_pad() + (palette_edit_h() - eh) / 2, w - 2 * palette_pad() - px(24), eh, TRUE);
         }
     }
@@ -5548,6 +5770,16 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             impl->pressed_caption = 0;
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_SIZE: impl->hide_suggestions(); impl->layout(); return 0;
+        case WM_DPICHANGED: {
+            // lParam: the size and position Windows suggests for the new DPI (same physical size on the new monitor).
+            const auto* sug = reinterpret_cast<const RECT*>(lp);
+            impl->win_dpi = HIWORD(wp) ? HIWORD(wp) : dpi::kBase;
+            if (sug && !impl->is_fullscreen && !IsIconic(hwnd))
+                SetWindowPos(hwnd, nullptr, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            impl->on_dpi_changed(HIWORD(wp));
+            return 0;
+        }
         case WM_TIMER:
             if (wp == kIconFetchTimer) {
                 KillTimer(hwnd, kIconFetchTimer);
@@ -5565,7 +5797,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         case WM_GETMINMAXINFO: {
             auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
-            mm->ptMinTrackSize = {560, 320};
+            mm->ptMinTrackSize = {impl->px(560), impl->px(320)};
             return 0;
         }
         case WM_ERASEBKGND: {
@@ -5662,6 +5894,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
             else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
             else if (id == kIdMenuImport) impl->open_page("horeyeus://import/");
+            else if (id == kIdMenuSetup) impl->open_page("horeyeus://onboarding/");
             else if (id == kIdMenuAi) impl->open_ai_panel();
             else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
             else if (id == kIdMenuSaveSite) {
@@ -5739,6 +5972,12 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         }
         case WM_DESTROY: {
+            {
+                WINDOWPLACEMENT wpl{sizeof(WINDOWPLACEMENT)};
+                if (impl->is_fullscreen) wpl = impl->saved_placement;  // the window before full screen, not the monitor-sized one
+                else GetWindowPlacement(hwnd, &wpl);
+                if (wpl.length == sizeof(WINDOWPLACEMENT)) save_window_placement(wpl, impl->win_dpi);
+            }
             std::vector<port::SavedTab> saved;  // never Tor, isolated or goudp:// app tabs; pinned ones are marked
             for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) saved.push_back({tb->url, tb->pinned});
             port::save_open_session(impl->config, saved, UserConfig::data_root_dir());
@@ -5771,7 +6010,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
 
 // ==================== BROWSERAPP PUBLIC API ====================
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
-    : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
+    : impl_((dpi::make_process_aware(), std::make_unique<Impl>(privacy, bookmarks, config))) {}
 BrowserApp::~BrowserApp() {
     impl_->hidden_env.Reset();
     impl_->ai_bridge.reset();  // then the AI service (joins its threads) and its secret store
@@ -5792,6 +6031,7 @@ BrowserApp::~BrowserApp() {
     impl_->privacy.shutdown_and_delete_cache();
 }
 void BrowserApp::init_ui(const std::string& initial_url) {
+    dpi::make_process_aware();  // no-op when the manifest or the constructor already did it; must precede every window
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     impl_->initial_url = initial_url;
     WNDCLASSW wc{};
@@ -5842,9 +6082,42 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     pc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     pc.lpszClassName = L"HoreyeusPalette";
     RegisterClassW(&pc);
+    // 1340 x 860 design pixels, scaled by the DPI of the monitor the window opens on (the primary one) and kept
+    // inside its work area, so a small or highly scaled screen still shows the whole window.
+    int start_w = 1340, start_h = 860;
+    int start_x = CW_USEDEFAULT, start_y = CW_USEDEFAULT;
+    SavedPlacement last = load_window_placement();  // where the window was when it was closed
+    if (last.valid) {
+        // Create the window on that monitor from the start, so it opens with that monitor's DPI and is not rescaled.
+        const HMONITOR mon = MonitorFromRect(&last.rc, MONITOR_DEFAULTTONEAREST);
+        const UINT mon_dpi = dpi::of_monitor(mon);
+        impl_->win_dpi = mon_dpi >= 48 ? mon_dpi : dpi::kBase;
+        // The monitor's scale may have changed since: keep the size in design pixels.
+        if (last.dpi != impl_->win_dpi) {
+            const double f = static_cast<double>(impl_->win_dpi) / last.dpi;
+            last.rc.right = last.rc.left + static_cast<LONG>(std::lround((last.rc.right - last.rc.left) * f));
+            last.rc.bottom = last.rc.top + static_cast<LONG>(std::lround((last.rc.bottom - last.rc.top) * f));
+        }
+        start_x = last.rc.left;
+        start_y = last.rc.top;
+        start_w = last.rc.right - last.rc.left;
+        start_h = last.rc.bottom - last.rc.top;
+    } else {
+        const HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        const UINT mon_dpi = dpi::of_monitor(mon);
+        impl_->win_dpi = mon_dpi >= 48 ? mon_dpi : dpi::kBase;  // px() is right from the first call
+        start_w = dpi::scale(start_w, impl_->win_dpi);
+        start_h = dpi::scale(start_h, impl_->win_dpi);
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(mon, &mi)) {
+            start_w = std::min<int>(start_w, std::max<int>(dpi::scale(560, impl_->win_dpi), mi.rcWork.right - mi.rcWork.left));
+            start_h = std::min<int>(start_h, std::max<int>(dpi::scale(320, impl_->win_dpi), mi.rcWork.bottom - mi.rcWork.top));
+        }
+    }
     impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prowseir // by roman a. s. arco",
-                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
+                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, start_x, start_y, start_w, start_h,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
+    impl_->update_dpi();  // the DPI of the monitor the window really landed on
     SetWindowPos(impl_->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     impl_->tabbar = CreateWindowExW(0, tc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 30,
                                     impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdTabBar)), wc.hInstance, impl_.get());
@@ -5892,6 +6165,13 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                      WS_CHILD | WS_VISIBLE, 0, 0, 600, 18, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
     impl_->engine_lbl = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_CENTER, 0, 0, 100, 100,
                                       impl_->hwnd, nullptr, wc.hInstance, nullptr);
+    if (last.valid) {  // back to where the window was (maximized or its normal rectangle); never starts minimized
+        WINDOWPLACEMENT wpl{sizeof(WINDOWPLACEMENT)};
+        wpl.rcNormalPosition = last.rc;
+        wpl.showCmd = last.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        SetWindowPlacement(impl_->hwnd, &wpl);
+        impl_->update_dpi();
+    }
     impl_->rebuild_chrome();
     impl_->layout();
     impl_->init_webview();
