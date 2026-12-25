@@ -6,6 +6,7 @@
 #include "history_suggest.hpp"
 #include "web_suggest.hpp"
 #include "navigation.hpp"
+#include "search_keywords.hpp"
 #include "browser_ui.hpp"
 
 #include "builtin_pages.hpp"
@@ -7949,6 +7950,30 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("VIM ':' MODE -> ") + (app->config_.vim_mode_enabled ? "ON (press : to open command bar)" : "OFF (DEFAULT)"));
+    } else if (msg.rfind("cfg_confirm_close:", 0) == 0) {
+        app->config_.confirm_close_tabs = (msg.substr(18) == "1");
+        app->config_.save();
+        app->show_status_toast(std::string("CONFIRM CLOSING MANY TABS -> ") + (app->config_.confirm_close_tabs ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_force_dark:", 0) == 0) {
+        app->config_.force_dark_web = (msg.substr(15) == "1");
+        app->config_.save();
+        app->rebuild_user_scripts();
+        // FORCE_DARK_APPLY_HOOK (item 11)
+        app->show_status_toast(std::string("DARK WEBSITES -> ") + (app->config_.force_dark_web ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_search_keywords:", 0) == 0) {
+        // Rows are validated by parse_search_keywords_payload; an empty payload goes back to the built-in keywords ("").
+        std::vector<SearchKeyword> list;
+        for (const auto& r : parse_search_keywords_payload(msg.substr(20))) list.push_back({r.key, r.name, r.url});
+        app->config_.search_keywords = list.empty() ? std::string() : serialize_keywords(list);
+        app->config_.save();
+        app->show_status_toast(list.empty() ? "SEARCH KEYWORDS -> BUILT-IN" : "SEARCH KEYWORDS SAVED");
+    } else if (msg.rfind("top-site-hide:", 0) == 0) {
+        const std::string payload = msg.substr(14);
+        const std::string host = extract_json_string_field(payload, "host");
+        if (!host.empty() && host.size() <= 255) {
+            const bool undo = payload.find("\"undo\"") != std::string::npos && payload.find("true", payload.find("\"undo\"")) != std::string::npos;
+            if (undo ? app->config_.unhide_top_site(host) : app->config_.hide_top_site(host)) app->config_.save();
+        }
     } else if (msg == "cfg_export") {
         app->show_status_toast("CONFIG EXPORTED -> " + app->config_.export_config_to_file(), 8000);
     } else if (msg.rfind("notes_sync:", 0) == 0) {
@@ -8585,7 +8610,11 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
                 if (id == known) { tab = id; break; }
             }
         }
-        send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_, true));
+        std::vector<SettingsKeywordRow> keyword_rows;  // empty = the page lists the built-in keywords
+        if (!app->config_.search_keywords.empty())
+            for (const auto& k : parse_keywords(app->config_.search_keywords)) keyword_rows.push_back({k.key, k.name, k.url_template});
+        send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_, true,
+                                      keyword_rows.empty() ? nullptr : &keyword_rows));
         return;
     }
     send_html(build_load_error_page_html(app->config_, uri, "not known: there is no such Prowseir page"));
