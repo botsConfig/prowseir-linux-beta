@@ -4698,6 +4698,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     addPage(@"Downloads", @"arrow.down.circle", @"horeyeus://downloads/");
     addPage(@"Reading list", @"book", @"horeyeus://reading/");
     addPage(@"Import data", @"square.and.arrow.down", @"horeyeus://import/");
+    addPage(@"Set up Prowseir\xE2\x80\xA6", @"checklist", @"horeyeus://onboarding/");
     addPage(@"Notes", @"doc.text", @"horeyeus://notes/");
     addAction(@"Prowseir AI", @"sparkles", @"ai_panel", -1);
     addPage(@"Extensions", @"square.grid.2x2", @"horeyeus://extensions/");
@@ -5281,6 +5282,43 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
             }
         }
         reply("horeyeus://import/");
+    } else if (trusted && msg == "import-bookmarks-html" && srcStr.rfind("horeyeus://import", 0) == 0) {
+        // Bookmarks exported as an HTML file by any browser: pick the file, import it, tell the page what happened.
+        NSOpenPanel* panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = NO;
+        panel.message = @"Choose a bookmarks file exported by another browser (HTML)";
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        panel.allowedFileTypes = @[@"html", @"htm"];
+#pragma clang diagnostic pop
+        auto guard = self.impl->alive;
+        __weak HoreyeusBaseMacController* weakSelf = self;
+        __weak WKWebView* weakPage = from;
+        auto finish = ^(NSOpenPanel* chosen, NSModalResponse r) {
+            HoreyeusBaseMacController* me = weakSelf;
+            if (!guard->load() || !me || r != NSModalResponseOK || chosen.URL == nil) return;
+            std::string text;
+            if (NSData* data = [NSData dataWithContentsOfURL:chosen.URL]) {
+                if (data.length > 8u * 1024u * 1024u) text = "That file is too large (the limit is 8 MB).";
+                else {
+                    const std::string html(static_cast<const char*>(data.bytes), data.length);
+                    text = horeyeus::data_import::apply_bookmarks_html(html, me.impl->bookmarks);
+                }
+            } else {
+                text = "The file could not be read.";
+            }
+            if (text.empty()) text = "No bookmarks were found in that file.";
+            me.impl->show_toast(text);
+            WKWebView* page = weakPage;
+            if (page) {
+                const std::string js = "window.__importDone&&window.__importDone(" + horeyeus::ExtensionsManager::js_string_literal(text) + ");";
+                [page evaluateJavaScript:[NSString stringWithUTF8String:js.c_str()] completionHandler:nil];
+            }
+        };
+        if (self.impl->window) [panel beginSheetModalForWindow:self.impl->window completionHandler:^(NSModalResponse r) { finish(panel, r); }];
+        else finish(panel, [panel runModal]);
     } else if (msg == "driftline_local_start" && srcStr.rfind("horeyeus://home", 0) == 0) {
         self.impl->local_chatd_start();
     } else if (msg == "driftline_local_stop" && srcStr.rfind("horeyeus://home", 0) == 0) {
