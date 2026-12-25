@@ -1002,7 +1002,10 @@ void keys_zoom_chip_set(double zoom, double default_zoom) {
     const std::string txt = zoom_chip_text(zoom, default_zoom);
     if (txt.empty()) { gtk_widget_hide(g_zoom_box); return; }
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_zoom_chip), txt.c_str());
-    gtk_widget_show_all(g_zoom_box);
+    // [fix2] 2: g_zoom_box is no_show_all, and gtk_widget_show_all() returns at once for such a widget, so the chip was never
+    // shown. Show the label and the box themselves.
+    gtk_widget_show(g_zoom_chip);
+    gtk_widget_show(g_zoom_box);
 }
 std::string g_qr_url;
 void keys_apply_view_settings(WebKitSettings* st) {
@@ -2009,6 +2012,12 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
 
     for (size_t i = 0; i < order.size(); ++i) {
         beta_move_into_box(order[i].w, home_bar_, static_cast<gint>(i), order[i].expand, order[i].pad);
+    }
+    // [fix2] 2: the zoom chip is not part of the plan; keep it right of the address bar (the loop above would leave it at the end).
+    if (g_zoom_box && gtk_widget_get_parent(g_zoom_box) == home_bar_) {
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (order[i].w == url_entry_) { gtk_box_reorder_child(reinterpret_cast<GtkBox*>(home_bar_), g_zoom_box, static_cast<gint>(i) + 1); break; }
+        }
     }
 
     // Address width: centred caps at ~760px between the spacers; inline keeps a usable minimum.
@@ -3148,8 +3157,14 @@ void BrowserApp::update_downloads_button() {
     gtk_widget_set_tooltip_text(downloads_btn_, tip.c_str());
     // Hidden until the first download exists; the narrow-window and minimal-toolbar rules still win.
     const bool room = homebar_fit_tier_ < 2 && config_.beta.get(beta::kToolbar) != "minimal";
-    if (!downloads_.empty() && room) gtk_widget_show(downloads_btn_);
-    else gtk_widget_hide(downloads_btn_);
+    if (!downloads_.empty() && room) {
+        // [fix2] 3: the button is no_show_all, so the window's show_all skipped its children (icon box): show them with it.
+        if (GtkWidget* ic = static_cast<GtkWidget*>(g_object_get_data(downloads_btn_, "icon"))) {
+            if (GtkWidget* box = gtk_widget_get_parent(ic)) gtk_widget_show(box);
+            gtk_widget_show(ic);
+        }
+        gtk_widget_show(downloads_btn_);
+    } else gtk_widget_hide(downloads_btn_);
 }
 
 void BrowserApp::sync_account_to_project_origins(WebKitWebView* view) {
@@ -3666,16 +3681,31 @@ void BrowserApp::rename_tab(BrowserTab* tab) {
     gtk_entry_set_max_length(reinterpret_cast<GtkEntry*>(entry), 80);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), entry, 1, 1, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(pop), box);
-    struct Ren { BrowserApp* app; BrowserTab* tab; GtkWidget* pop; };
-    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
-        auto* r = static_cast<Ren*>(d);
-        if (r->app->tab_alive(r->tab)) {
-            const gchar* t = gtk_entry_get_text(e);
-            r->tab->custom_title = t ? t : "";
-            r->app->update_tab_label(r->tab);
+    // [fix2] 5: one commit function; "activate" and an explicit Return / KP_Enter key press both call it, and it runs once.
+    struct Ren {
+        BrowserApp* app; BrowserTab* tab; GtkWidget* pop; bool done;
+        static void commit(GtkEntry* e, Ren* r) {
+            if (r->done) return;
+            r->done = true;
+            if (r->app->tab_alive(r->tab)) {
+                const gchar* t = gtk_entry_get_text(e);
+                r->tab->custom_title = t ? t : "";
+                r->app->update_tab_label(r->tab);
+            }
+            gtk_popover_popdown(reinterpret_cast<GtkPopover*>(r->pop));
         }
-        gtk_popover_popdown(reinterpret_cast<GtkPopover*>(r->pop));
-    }), new Ren{this, tab, pop}, +[](gpointer d, void*) { delete static_cast<Ren*>(d); }, 0);
+    };
+    auto* ren = new Ren{this, tab, pop, false};
+    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
+        Ren::commit(e, static_cast<Ren*>(d));
+    }), ren, +[](gpointer d, void*) { delete static_cast<Ren*>(d); }, 0);
+    g_signal_connect_data(entry, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget* w, GdkEvent* ev, gpointer d) -> gboolean {
+        guint keyval = 0;
+        gdk_event_get_keyval(ev, &keyval);
+        if (keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter) return 0;
+        Ren::commit(reinterpret_cast<GtkEntry*>(w), static_cast<Ren*>(d));
+        return 1;  // handled: the entry does not also emit "activate"
+    }), ren, nullptr, 0);
     gtk_widget_show_all(pop);
     gtk_popover_popup(reinterpret_cast<GtkPopover*>(pop));
     gtk_widget_grab_focus(entry);
@@ -5272,7 +5302,11 @@ void BrowserApp::life_extend_context_menu(WebKitWebView* view, WebKitContextMenu
     BrowserApp* app = this;
     if (!menu || !hit || !view) return;
     auto life_menu_add = [&](const std::string& label, int kind, const std::string& text) {
-        GSimpleAction* action = g_simple_action_new("prowseir-life", nullptr);
+        // [fix2] 1: WebKit resolves a GAction menu item by its NAME, so every entry needs its own name
+        // (one shared name made every entry run the last one registered).
+        static unsigned life_menu_seq = 0;
+        const std::string action_name = "prowseir-life-" + std::to_string(++life_menu_seq);
+        GSimpleAction* action = g_simple_action_new(action_name.c_str(), nullptr);
         auto* act = new LifeMenuAct{app, view, app_alive_flag(), kind, text};
         g_signal_connect_data(action, "activate", reinterpret_cast<GCallback>(+[](GSimpleAction*, GVariant*, gpointer d) {
             auto* a = static_cast<LifeMenuAct*>(d);
@@ -6944,16 +6978,31 @@ void BrowserApp::tab_group_new(BrowserTab* tab) {
     gtk_entry_set_max_length(reinterpret_cast<GtkEntry*>(entry), static_cast<gint>(uitabs::kGroupNameChars));
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), entry, 1, 1, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(pop), box);
-    struct Nm { BrowserApp* app; BrowserTab* tab; GtkWidget* pop; };
-    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
-        auto* n = static_cast<Nm*>(d);
-        if (app_alive_flag() && app_alive_flag()->load() && n->app->tab_alive(n->tab)) {
-            const gchar* typed = gtk_entry_get_text(e);
-            const int g = n->app->tab_groups_.create(uitabs::clean_group_name(typed ? typed : ""));
-            if (g) n->app->tab_group_assign(n->tab, g);
+    // [fix2] 5: one commit function; "activate" and an explicit Return / KP_Enter key press both call it, and it runs once.
+    struct Nm {
+        BrowserApp* app; BrowserTab* tab; GtkWidget* pop; bool done;
+        static void commit(GtkEntry* e, Nm* n) {
+            if (n->done) return;
+            n->done = true;
+            if (app_alive_flag() && app_alive_flag()->load() && n->app->tab_alive(n->tab)) {
+                const gchar* typed = gtk_entry_get_text(e);
+                const int g = n->app->tab_groups_.create(uitabs::clean_group_name(typed ? typed : ""));
+                if (g) n->app->tab_group_assign(n->tab, g);
+            }
+            gtk_popover_popdown(reinterpret_cast<GtkPopover*>(n->pop));
         }
-        gtk_popover_popdown(reinterpret_cast<GtkPopover*>(n->pop));
-    }), new Nm{this, tab, pop}, +[](gpointer d, void*) { delete static_cast<Nm*>(d); }, 0);
+    };
+    auto* nm = new Nm{this, tab, pop, false};
+    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
+        Nm::commit(e, static_cast<Nm*>(d));
+    }), nm, +[](gpointer d, void*) { delete static_cast<Nm*>(d); }, 0);
+    g_signal_connect_data(entry, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget* w, GdkEvent* ev, gpointer d) -> gboolean {
+        guint keyval = 0;
+        gdk_event_get_keyval(ev, &keyval);
+        if (keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter) return 0;
+        Nm::commit(reinterpret_cast<GtkEntry*>(w), static_cast<Nm*>(d));
+        return 1;  // handled: the entry does not also emit "activate"
+    }), nm, nullptr, 0);
     gtk_widget_show_all(pop);
     gtk_popover_popup(reinterpret_cast<GtkPopover*>(pop));
     gtk_widget_grab_focus(entry);
