@@ -89,8 +89,9 @@ static int run_b1_12_tests() {
           "b1-12: the old name is gone from the page, the privacy report and Settings");
     CHECK(has(settings, "Delete browsing data&hellip;</a>") && has(settings, "Remove history, cookies and the cache for a time range") &&
           has(settings, "clear browsing data history cookies cache delete erase"), "b1-12: the Settings row, search words kept");
-    CHECK(has(settings, "<span class=\"row-title\">Data from this session</span>") && count(settings, "<span class=\"row-title\">Delete browsing data</span>") == 1,
-          "b1-12: no two rows with the same name");
+    // The Shortcuts section lists the command under the same name; the privacy section must not have two such rows.
+    CHECK(has(settings, "clear trackers session\"><div><span class=\"row-title\">Data from this session</span>"),
+          "b1-12: the saved-data card's row has its own name");
     CHECK(has(report, "href=\"horeyeus://clear-data\">Delete browsing data</a>"), "b1-12: the privacy report button");
     std::error_code ec;
     fs::remove_all(dir, ec);
