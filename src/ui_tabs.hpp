@@ -213,4 +213,79 @@ inline std::vector<size_t> rank_tabs(const std::string& query, const std::vector
     return out;
 }
 
+
+// ==================== TAB GROUPS (A55) ====================
+constexpr size_t kGroupNameChars = 40;   // stored name
+constexpr size_t kGroupChipChars = 16;   // shown on the chip
+constexpr size_t kSessionTabCap = 100;   // port_common.hpp keeps at most this many tabs
+
+// Name as typed by the user, made safe to store and show (one line, no control characters).
+inline std::string clean_group_name(const std::string& typed) { return plain_line(typed, kGroupNameChars); }
+
+// Text of the chip on a group's first tab. A group without a name still gets a readable chip.
+inline std::string group_chip_label(const std::string& name) {
+    const std::string t = plain_line(name, kGroupChipChars);
+    return t.empty() ? std::string("Group") : t;
+}
+
+// Where a tab goes when it joins a group: `others` are the strip indexes of the group's other tabs. The tab ends up
+// right behind the last of them; `cur` is returned when the group has no other tab. The result is the index the
+// tab has in the strip after the move (the index to give to a "move tab to index" call).
+inline size_t group_join_slot(size_t cur, const std::vector<size_t>& others) {
+    if (others.empty()) return cur;
+    const size_t last = *std::max_element(others.begin(), others.end());
+    return cur < last ? last : last + 1;
+}
+
+// A collapsed group shows only its first tab (it carries the chip) and the tab that is open.
+inline bool group_tab_visible(bool collapsed, bool first_of_group, bool is_current) {
+    return !collapsed || first_of_group || is_current;
+}
+
+// The order in which a saved session lists its tabs after it is read back (port_common.hpp load_open_session):
+// the tabs that may be saved, at most 100, pinned ones first. Tab groups are saved by position in this order.
+struct SessionTabInfo {
+    uint64_t id = 0;
+    bool pinned = false;
+    bool saveable = false;  // not isolated, not Tor, not a Driftline tab, and an address that is reopened
+};
+inline std::vector<uint64_t> session_order(const std::vector<SessionTabInfo>& strip) {
+    std::vector<SessionTabInfo> keep;
+    for (const auto& t : strip) if (t.saveable && keep.size() < kSessionTabCap) keep.push_back(t);
+    std::vector<uint64_t> out;
+    for (const auto& t : keep) if (t.pinned) out.push_back(t.id);
+    for (const auto& t : keep) if (!t.pinned) out.push_back(t.id);
+    return out;
+}
+
+// ==================== TAB HOVER CARD (A75) ====================
+constexpr int kHoverCardDelayMs = 600;
+constexpr int kHoverSnapshotSeconds = 30;  // a picture of the page is reused this long
+
+// A picture of the page is only taken for normal tabs on web pages and local files: never for private (isolated) or
+// Tor tabs, and never for built-in pages (passwords, passkeys, account, AI and the other pages may show secrets).
+inline bool hover_snapshot_allowed(const std::string& url, bool isolated, bool tor) {
+    if (isolated || tor) return false;
+    return ascii_ieq_prefix(url, "http://") || ascii_ieq_prefix(url, "https://") || ascii_ieq_prefix(url, "file://");
+}
+
+// The host of an address for the card, as plain text; "" when there is none (a local file, about:blank).
+inline std::string hover_host(const std::string& url) {
+    const size_t scheme = url.find("://");
+    if (scheme == std::string::npos || scheme > 12) return std::string();
+    size_t b = scheme + 3;
+    size_t e = url.find_first_of("/?#", b);
+    std::string auth = url.substr(b, e == std::string::npos ? std::string::npos : e - b);
+    const size_t at = auth.rfind('@');
+    if (at != std::string::npos) auth.erase(0, at + 1);
+    if (!auth.empty() && auth[0] != '[') {
+        const size_t colon = auth.rfind(':');
+        if (colon != std::string::npos) auth.erase(colon);
+    }
+    return plain_line(auth, 80);
+}
+
+// A picture taken `age_seconds` ago may be shown again (never a negative age).
+inline bool hover_snapshot_fresh(long long age_seconds) { return age_seconds >= 0 && age_seconds < kHoverSnapshotSeconds; }
+
 }  // namespace horeyeus::uitabs

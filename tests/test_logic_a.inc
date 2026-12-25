@@ -8,6 +8,7 @@
 #include "../src/data_import.hpp"
 #include "../src/passkeys_openssl.hpp"
 #include "../src/ui_tabs.hpp"
+#include "../src/tab_groups.hpp"
 #include "../src/keybinds.hpp"
 
 #include <set>
@@ -660,6 +661,50 @@ static int logic_a_ui_tabs_tests() {
         CHECK(ut::rank_tabs("abc", tie) == std::vector<size_t>({0, 1}), "tabs: equal scores keep strip order");
     }
 
+    // A55: groups.
+    CHECK(ut::group_chip_label("") == "Group" && ut::group_chip_label("  \n ") == "Group", "tabs: unnamed group chip");
+    CHECK(ut::group_chip_label("Work") == "Work", "tabs: chip shows the name");
+    CHECK(ut::group_chip_label("A very long group name indeed") == "A very long gro\xE2\x80\xA6", "tabs: chip name cut to 16");
+    CHECK(ut::group_chip_label("<b>x</b>") == "<b>x</b>", "tabs: chip name is plain text");
+    CHECK(ut::clean_group_name(" a\tb\n") == "a b", "tabs: group name is one line");
+    CHECK(ut::group_join_slot(5, {}) == 5, "tabs: join slot without other tabs stays");
+    CHECK(ut::group_join_slot(5, {1, 2}) == 3, "tabs: tab from the right goes behind the group");
+    CHECK(ut::group_join_slot(0, {2, 3}) == 3, "tabs: tab from the left goes to the last slot of the group");
+    CHECK(ut::group_join_slot(2, {1, 3}) == 3, "tabs: tab between the group's tabs");
+    CHECK(ut::group_tab_visible(false, false, false), "tabs: expanded group shows every tab");
+    CHECK(ut::group_tab_visible(true, true, false) && ut::group_tab_visible(true, false, true), "tabs: collapsed group keeps first and current tab");
+    CHECK(!ut::group_tab_visible(true, false, false), "tabs: collapsed group hides the others");
+    {
+        std::vector<ut::SessionTabInfo> strip = {{10, false, true}, {11, true, true}, {12, false, false}, {13, false, true}, {14, true, true}};
+        CHECK(ut::session_order(strip) == std::vector<uint64_t>({11, 14, 10, 13}), "tabs: session order is pinned first, unsaveable tabs left out");
+        std::vector<ut::SessionTabInfo> many;
+        for (uint64_t i = 1; i <= 150; ++i) many.push_back({i, false, true});
+        CHECK(ut::session_order(many).size() == 100, "tabs: session order is capped at 100");
+        // groups go through serialize_by_position / parse_by_position with that order
+        TabGroups g;
+        const int a = g.create("Work");
+        g.assign(10, a);
+        g.assign(13, a);
+        const std::string text = g.serialize_by_position(ut::session_order(strip));
+        TabGroups back = TabGroups::parse_by_position(text, {101, 102, 103, 104});
+        CHECK(back.tabs_in(back.groups().front()) == std::vector<uint64_t>({103, 104}) && back.name(back.groups().front()) == "Work",
+              "tabs: groups survive a session round trip by position");
+    }
+    // A75: hover card.
+    CHECK(ut::kHoverCardDelayMs == 600, "tabs: hover card delay");
+    CHECK(ut::hover_snapshot_allowed("https://a.test/", false, false), "tabs: snapshot of a normal web tab");
+    CHECK(ut::hover_snapshot_allowed("file:///x.html", false, false), "tabs: snapshot of a local file");
+    CHECK(!ut::hover_snapshot_allowed("https://a.test/", true, false), "tabs: no snapshot for an isolated tab");
+    CHECK(!ut::hover_snapshot_allowed("https://a.test/", false, true), "tabs: no snapshot for a Tor tab");
+    for (const char* u : {"horeyeus://passwords/", "horeyeus://passkeys/", "horeyeus://account/", "horeyeus://ai/", "horeyeus://home/",
+                          "about:blank", "data:text/html,x", "javascript:1", ""})
+        CHECK(!ut::hover_snapshot_allowed(u, false, false), "tabs: no snapshot for an internal or odd address");
+    CHECK(ut::hover_host("https://user:pw@www.example.com:8080/a/b?c#d") == "www.example.com", "tabs: hover host without user and port");
+    CHECK(ut::hover_host("https://example.com") == "example.com", "tabs: hover host without path");
+    CHECK(ut::hover_host("file:///x.html").empty() && ut::hover_host("about:blank").empty(), "tabs: no host for files");
+    CHECK(ut::hover_host("http://[::1]:80/") == "[::1]:80", "tabs: ipv6 host kept as written");
+    CHECK(ut::hover_snapshot_fresh(0) && ut::hover_snapshot_fresh(29) && !ut::hover_snapshot_fresh(30) && !ut::hover_snapshot_fresh(-1),
+          "tabs: snapshot cache lasts 30 seconds");
     // Keybind: tab_search exists, is Ctrl+Shift+E and clashes with nothing.
     {
         const keybinds::Action* a = keybinds::find_action("tab_search");

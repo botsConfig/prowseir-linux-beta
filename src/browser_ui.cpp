@@ -261,6 +261,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".tab-item { background-color: " << tc.fill << "; background-image: none; border: 1px solid " << tc.line << "; border-radius: " << px(8)
         << "px; margin: 0px " << px(2) << "px 0px 0px; min-height: " << px(36) << "px; }\n"
         << ".tab-item:hover { background-color: " << tc.hover << "; }\n"
+        << ".tab-item.tab-grouped { border-top-color: " << accent << "; }\n"  // [tabs] A55: tab group marker, existing accent
         << ".tab-item.tab-active { background-color: " << tc.active << "; border-color: " << accent << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
         // Status dot instead of a coloured border: isolated (info), Tor, split screen (ok).
         << ".tab-dot { min-width: " << px(6) << "px; min-height: " << px(6) << "px; border-radius: 999px; margin: 0px 0px 0px " << px(10)
@@ -3412,6 +3413,22 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
         app->copy_text_to_clipboard(t->uri);
         app->show_status_toast("Link copied.", 2000);
     });
+    // [tabs] A55: tab groups (a pinned tab is never grouped)
+    if (!tab->pinned) {
+        sep(menu);
+        item(menu, "Add to new group...", [](BrowserApp* app, BrowserTab* t) { app->tab_group_new(t); });
+        const std::vector<int> group_ids = tab_groups_.groups();
+        if (!group_ids.empty()) {
+            GtkWidget* sub = submenu("Add to group");
+            size_t shown = 0;
+            for (int g : group_ids) {
+                if (++shown > 20) break;
+                item(sub, uitabs::group_chip_label(tab_groups_.name(g)), [g](BrowserApp* app, BrowserTab* t) { app->tab_group_assign(t, g); });
+            }
+        }
+        if (tab_groups_.group_of(tab->tab_id))
+            item(menu, "Remove from group", [](BrowserApp* app, BrowserTab* t) { app->tab_groups_.unassign(t->tab_id); app->tab_groups_refresh(); });
+    }
     sep(menu);
     item(menu, "Close tab", [](BrowserApp* app, BrowserTab* t) { app->close_tab(t); });
     item(menu, "Close other tabs", [](BrowserApp* app, BrowserTab* t) { app->close_other_tabs(t); });
@@ -3930,10 +3947,13 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     if (!initial_url.empty()) {
         open_tab(initial_url, true);
     } else if (!reopen.empty()) {  // Settings -> Reopen last tabs
+        std::vector<uint64_t> restored_ids;  // [tabs] A55: tab groups come back by position
         for (size_t i = 0; i < reopen.size(); ++i) {
             BrowserTab* t = open_tab(reopen[i], i == 0);
             if (t && session[i].pinned) set_tab_pinned(t, true, false);
+            restored_ids.push_back(t ? t->tab_id : 0);
         }
+        tab_groups_load(restored_ids);
     } else if (!privacy_.restored_tabs().empty()) {
         bool first = true;
         for (const auto& u : privacy_.restored_tabs()) {
@@ -4864,6 +4884,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
                                  bool force_isolated,
                                  bool force_tor) {
     auto tab = std::make_unique<BrowserTab>();
+    tab->tab_id = next_tab_id_++;  // [tabs] A55
     tab->zoom_level = config_.default_zoom;
     tab->uri = url.empty() ? "horeyeus://home/" : url;
 
@@ -4993,6 +5014,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         guint button = 0;
         gdk_event_get_button(ev, &button);
         if (!tc->app->tab_alive(tc->tab)) return 0;
+        tc->app->hover_card_hide();  // [tabs] A75
         if (button == 1) { tc->app->tab_drag_press(tc->tab, ev); return 0; }  // the button still sees the press
         if (button == 2) {  // middle click closes; deferred, because closing destroys the button handling this event
             struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
@@ -5012,6 +5034,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     g_signal_connect_data(raw->tab_btn, "query-tooltip", reinterpret_cast<GCallback>(+[](GtkWidget*, gint, gint, gboolean, GtkTooltip* tip, gpointer d) -> gboolean {
         auto* tc = static_cast<TabClick*>(d);
         if (!app_alive_flag() || !app_alive_flag()->load() || !tc->app->tab_alive(tc->tab)) return 0;
+        if (animations_enabled()) return 0;  // [tabs] A75: the hover card replaces this tooltip (with animations off it stays)
         const BrowserTab* t = tc->tab;
         const std::string text = uitabs::tab_tooltip(!t->custom_title.empty() ? t->custom_title : t->title, t->uri);
         if (text.empty()) return 0;
@@ -5019,6 +5042,18 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         return 1;
     }), new TabClick{this, raw}, +[](gpointer d, void*) { delete static_cast<TabClick*>(d); }, 0);
     gtk_widget_set_has_tooltip(raw->tab_btn, 1);
+    // [tabs] A75: 600 ms over a tab shows the hover card; leaving the tab (or pressing it) hides it.
+    gtk_widget_add_events(raw->tab_btn, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+    g_signal_connect_data(raw->tab_btn, "enter-notify-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
+        auto* tc = static_cast<TabClick*>(d);
+        if (app_alive_flag() && app_alive_flag()->load() && tc->app->tab_alive(tc->tab)) tc->app->hover_card_arm(tc->tab);
+        return 0;
+    }), new TabClick{this, raw}, +[](gpointer d, void*) { delete static_cast<TabClick*>(d); }, 0);
+    g_signal_connect_data(raw->tab_btn, "leave-notify-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
+        auto* tc = static_cast<TabClick*>(d);
+        if (app_alive_flag() && app_alive_flag()->load()) tc->app->hover_card_hide();
+        return 0;
+    }), new TabClick{this, raw}, +[](gpointer d, void*) { delete static_cast<TabClick*>(d); }, 0);
     // Drag to reorder / pull out: motion and release come to the button through its implicit pointer grab.
     gtk_widget_add_events(raw->tab_btn, GDK_BUTTON1_MOTION_MASK);
     g_signal_connect_data(raw->tab_btn, "motion-notify-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
@@ -5105,6 +5140,7 @@ void BrowserApp::close_tab(BrowserTab* tab) {
     if (!tab) return;
     if (tab_drag_.tab == tab) tab_drag_end(false);
     if (tab_dnd_.tab == tab) tab_dnd_reset();
+    if (hover_tab_ == tab) hover_card_hide();  // [tabs] A75
     tab_slide_clear(tab);  // drops the slide offset (provider + reference) before the tab box goes away
     if (is_html_fullscreen_ && tab->web_view == fullscreen_view_) leave_media_fullscreen(false);
     if (split_tab_ && (tab == split_tab_ || tab == current_tab_)) close_split_screen();
@@ -5130,6 +5166,7 @@ void BrowserApp::close_tab(BrowserTab* tab) {
     if (last_web_tab_ == tab) last_web_tab_ = nullptr;
     const bool was_current = (current_tab_ == tab);
     if (was_current) current_tab_ = nullptr;  // select_tab() must not touch the freed tab
+    tab_groups_.unassign(tab->tab_id);  // [tabs] A55: a group with no tab left goes away
     tabs_.erase(it);
 
     if (tabs_.empty()) {
@@ -5955,6 +5992,207 @@ void BrowserApp::restore_closed_entry(const std::string& url, int64_t closed_at,
     show_status_toast("That tab is no longer in the list.");
 }
 
+// ==================== TAB GROUPS (A55) ====================
+// [tabs] A55: the model is tab_groups.hpp. The first tab (in strip order) of a group carries a chip with the group name;
+// a click on it collapses the group to that tab and the open tab, or expands it. Grouped tabs get the class
+// tab-grouped (accent-coloured top edge). Pinned tabs are never grouped. Groups live in memory; they are saved only
+// next to the saved session (tab_groups_save) and never for private or Tor tabs.
+void BrowserApp::tab_groups_refresh() {
+    if (!tab_strip_) return;
+    for (const auto& t : tabs_)
+        if (t->pinned && tab_groups_.group_of(t->tab_id)) tab_groups_.unassign(t->tab_id);
+    std::set<int> met;
+    struct Chip { BrowserApp* app; BrowserTab* tab; };
+    for (const auto& t : tabs_) {
+        if (!t->tab_box) continue;
+        GtkStyleContext* sc = gtk_widget_get_style_context(t->tab_box);
+        const std::optional<int> g = tab_groups_.group_of(t->tab_id);
+        if (!g) {
+            gtk_style_context_remove_class(sc, "tab-grouped");
+            if (t->group_chip) gtk_widget_hide(t->group_chip);
+            gtk_widget_show(t->tab_box);
+            continue;
+        }
+        gtk_style_context_add_class(sc, "tab-grouped");
+        const bool first = met.insert(*g).second;
+        if (first && t->tab_row) {
+            if (!t->group_chip) {
+                t->group_chip = gtk_button_new();
+                gtk_style_context_add_class(gtk_widget_get_style_context(t->group_chip), "plain-btn");
+                gtk_widget_set_focus_on_click(t->group_chip, 0);
+                gtk_widget_set_valign(t->group_chip, GTK_ALIGN_CENTER);
+                GtkWidget* lbl = gtk_label_new("");
+                gtk_widget_show(lbl);
+                gtk_container_add(reinterpret_cast<GtkContainer*>(t->group_chip), lbl);
+                g_object_set_data(t->group_chip, "chip-label", lbl);
+                gtk_widget_set_tooltip_text(t->group_chip, "Collapse or expand this group");
+                g_signal_connect_data(t->group_chip, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+                    auto* c = static_cast<Chip*>(d);
+                    if (!app_alive_flag() || !app_alive_flag()->load() || !c->app->tab_alive(c->tab)) return;
+                    if (const auto grp = c->app->tab_groups_.group_of(c->tab->tab_id)) {
+                        c->app->tab_groups_.set_collapsed(*grp, !c->app->tab_groups_.collapsed(*grp));
+                        c->app->tab_groups_refresh();
+                    }
+                }), new Chip{this, t.get()}, +[](gpointer d, void*) { delete static_cast<Chip*>(d); }, 0);
+                gtk_box_pack_start(reinterpret_cast<GtkBox*>(t->tab_row), t->group_chip, 0, 0, 0);
+                gtk_box_reorder_child(reinterpret_cast<GtkBox*>(t->tab_row), t->group_chip, 0);
+            }
+            gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_object_get_data(t->group_chip, "chip-label")),
+                               uitabs::group_chip_label(tab_groups_.name(*g)).c_str());
+            gtk_widget_show(t->group_chip);
+        } else if (t->group_chip) {
+            gtk_widget_hide(t->group_chip);
+        }
+        gtk_widget_set_visible(t->tab_box, uitabs::group_tab_visible(tab_groups_.collapsed(*g), first, t.get() == current_tab_));
+    }
+}
+
+void BrowserApp::tab_group_assign(BrowserTab* tab, int group) {
+    if (!tab_alive(tab) || tab->pinned) return;
+    tab_groups_.assign(tab->tab_id, group);
+    const std::optional<int> now = tab_groups_.group_of(tab->tab_id);
+    if (!now || *now != group) return;  // the group is gone
+    std::vector<size_t> others;
+    size_t cur = 0;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].get() == tab) cur = i;
+        else if (tab_groups_.group_of(tabs_[i]->tab_id) == group) others.push_back(i);
+    }
+    const size_t slot = uitabs::group_join_slot(cur, others);  // the group's tabs stay side by side
+    if (slot != cur) tab_move_to_index(tab, slot, true);
+    tab_groups_refresh();
+}
+
+void BrowserApp::tab_group_new(BrowserTab* tab) {
+    if (!tab_alive(tab) || tab->pinned || !tab->tab_btn) return;
+    GtkWidget* pop = gtk_popover_new(tab->tab_btn);
+    gtk_style_context_add_class(gtk_widget_get_style_context(pop), "menu-popover");
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(entry), "Group name");
+    gtk_entry_set_width_chars(reinterpret_cast<GtkEntry*>(entry), 24);
+    gtk_entry_set_max_length(reinterpret_cast<GtkEntry*>(entry), static_cast<gint>(uitabs::kGroupNameChars));
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), entry, 1, 1, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(pop), box);
+    struct Nm { BrowserApp* app; BrowserTab* tab; GtkWidget* pop; };
+    g_signal_connect_data(entry, "activate", reinterpret_cast<GCallback>(+[](GtkEntry* e, gpointer d) {
+        auto* n = static_cast<Nm*>(d);
+        if (app_alive_flag() && app_alive_flag()->load() && n->app->tab_alive(n->tab)) {
+            const gchar* typed = gtk_entry_get_text(e);
+            const int g = n->app->tab_groups_.create(uitabs::clean_group_name(typed ? typed : ""));
+            if (g) n->app->tab_group_assign(n->tab, g);
+        }
+        gtk_popover_popdown(reinterpret_cast<GtkPopover*>(n->pop));
+    }), new Nm{this, tab, pop}, +[](gpointer d, void*) { delete static_cast<Nm*>(d); }, 0);
+    gtk_widget_show_all(pop);
+    gtk_popover_popup(reinterpret_cast<GtkPopover*>(pop));
+    gtk_widget_grab_focus(entry);
+}
+
+// Groups are written next to the saved session (same file rules: only when "reopen my tabs" is on, never in whole-browser
+// Tor mode, never a private, Tor or Driftline tab), by position in the order the session is read back.
+void BrowserApp::tab_groups_save() {
+    const fs::path path = fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt";
+    std::error_code ec;
+    std::vector<uitabs::SessionTabInfo> strip;
+    for (const auto& t : tabs_)
+        strip.push_back({t->tab_id, t->pinned, !t->isolated && !t->tor_enabled && !t->udp && port::reopenable_url(t->uri)});
+    const std::string text = tab_groups_.serialize_by_position(uitabs::session_order(strip));
+    if (!config_.restore_tabs || config_.tor_whole_browser || text.find("\nt ") == std::string::npos) {
+        fs::remove(path, ec);
+        return;
+    }
+    {
+        std::ofstream create(path, std::ios::binary | std::ios::trunc);  // created, then closed to restrict it
+    }
+    fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+}
+
+void BrowserApp::tab_groups_load(const std::vector<uint64_t>& new_tab_ids_in_session_order) {
+    if (!config_.restore_tabs || config_.tor_whole_browser) return;
+    std::ifstream in(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", std::ios::binary);
+    if (!in) return;
+    std::string text(65536, '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<size_t>(in.gcount()));
+    tab_groups_ = TabGroups::parse_by_position(text, new_tab_ids_in_session_order);
+    tab_groups_refresh();
+}
+
+// ==================== TAB HOVER CARD (A75) ====================
+// [tabs] A75: a small non-modal popover under the tab: full title, host and, for web pages of normal tabs, a picture of the
+// page (the tab switcher's capture, reused for 30 s, kept in memory only). Not for private or Tor tabs, nor built-in
+// pages (ui_tabs.hpp hover_snapshot_allowed): those show title and host only. With animations off the plain tooltip stays.
+void BrowserApp::hover_card_arm(BrowserTab* tab) {
+    hover_card_hide();
+    if (!tab_alive(tab) || !animations_enabled()) return;
+    hover_tab_ = tab;
+    hover_timer_ = g_timeout_add(static_cast<guint>(uitabs::kHoverCardDelayMs), +[](gpointer d) -> gboolean {
+        if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+        auto* app = static_cast<BrowserApp*>(d);
+        app->hover_timer_ = 0;
+        if (app->hover_tab_) app->hover_card_show(app->hover_tab_);
+        return 0;
+    }, this);
+}
+
+void BrowserApp::hover_card_hide() {
+    if (hover_timer_) { g_source_remove(hover_timer_); hover_timer_ = 0; }
+    if (hover_pop_) gtk_widget_destroy(hover_pop_);
+    hover_pop_ = hover_box_ = hover_img_ = nullptr;
+    hover_tab_ = nullptr;
+}
+
+void BrowserApp::hover_card_show(BrowserTab* tab) {
+    if (!tab_alive(tab) || !tab->tab_btn || tab_drag_.active || tab_dnd_.tab) return;
+    if (hover_pop_) gtk_widget_destroy(hover_pop_);
+    hover_pop_ = hover_box_ = hover_img_ = nullptr;
+    hover_pop_ = gtk_popover_new(tab->tab_btn);
+    auto* pop = reinterpret_cast<GtkPopover*>(hover_pop_);
+    gtk_style_context_add_class(gtk_widget_get_style_context(hover_pop_), "menu-popover");
+    gtk_popover_set_modal(pop, 0);
+    const chrome::Place place = chrome::place_of(config_.beta.get(beta::kTabPosition));
+    gtk_popover_set_position(pop, place == chrome::Place::Bottom ? GTK_POS_TOP : place == chrome::Place::Left ? GTK_POS_RIGHT : GTK_POS_BOTTOM);
+    hover_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    const std::string title = !tab->custom_title.empty() ? tab->custom_title : !tab->title.empty() ? tab->title : tab->uri;
+    GtkWidget* tl = gtk_label_new(uitabs::plain_line(title, 120).c_str());  // gtk_label_new: plain text, never markup
+    gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tl), 0.0f);
+    gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(tl), 3);
+    gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tl), 36);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(hover_box_), tl, 0, 0, 0);
+    const std::string host = tab->uri.rfind("file://", 0) == 0 ? std::string("Local file") : uitabs::hover_host(tab->uri);
+    if (!host.empty()) {
+        GtkWidget* hl = gtk_label_new(host.c_str());
+        gtk_style_context_add_class(gtk_widget_get_style_context(hl), "menu-key");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(hl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(hl), 3);
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(hl), 36);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(hover_box_), hl, 0, 0, 0);
+    }
+    if (tab->web_view && uitabs::hover_snapshot_allowed(tab->uri, tab->isolated, tab->tor_enabled || config_.tor_whole_browser)) {
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - tab->last_thumb).count();
+        if (tab->thumb && uitabs::hover_snapshot_fresh(age)) {
+            hover_img_ = gtk_image_new_from_pixbuf(tab->thumb);
+            gtk_box_pack_start(reinterpret_cast<GtkBox*>(hover_box_), hover_img_, 0, 0, 0);
+        } else {
+            capture_tab_thumb(tab, true);  // the picture joins the open card in hover_card_thumb_ready
+        }
+    }
+    gtk_container_add(reinterpret_cast<GtkContainer*>(hover_pop_), hover_box_);
+    gtk_widget_show_all(hover_box_);
+    gtk_popover_popup(pop);
+}
+
+void BrowserApp::hover_card_thumb_ready(BrowserTab* tab) {
+    if (!tab || tab != hover_tab_ || !hover_pop_ || !hover_box_ || hover_img_ || !tab->thumb) return;
+    if (!uitabs::hover_snapshot_allowed(tab->uri, tab->isolated, tab->tor_enabled || config_.tor_whole_browser)) return;
+    hover_img_ = gtk_image_new_from_pixbuf(tab->thumb);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(hover_box_), hover_img_, 0, 0, 0);
+    gtk_widget_show(hover_img_);
+}
+
 // ==================== TAB ORDER, SELECTION AND STYLES ====================
 // Slot geometry of every tab along the strip axis (without any slide offset). False until every tab is laid out.
 bool BrowserApp::tab_layout(std::vector<int>& starts, std::vector<int>& sizes) const {
@@ -6006,6 +6244,7 @@ void BrowserApp::tab_move_to_index(BrowserTab* tab, size_t target, bool animate)
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(target), std::move(moving));
     gtk_box_reorder_child(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, static_cast<gint>(target));
     if (slid) tab_slide_ensure_tick();
+    tab_groups_refresh();  // [tabs] A55: the first tab of a group may have changed
 }
 
 // Opens `tab`'s page in a new window and closes it here (never the last tab: then the window just gets a copy).
@@ -6074,6 +6313,7 @@ void BrowserApp::update_tab_styles() {
             gtk_style_context_remove_class(sc, "tab-tor");
         }
     }
+    tab_groups_refresh();  // [tabs] A55
     fit_tabs_to_window();
 }
 
@@ -8061,6 +8301,7 @@ void BrowserApp::capture_tab_thumb(BrowserTab* tab, bool force) {
                     if (tab->thumb) g_object_unref(tab->thumb);
                     tab->thumb = small;
                     snap->app->switcher_refresh_card(tab);
+                    snap->app->hover_card_thumb_ready(tab);  // [tabs] A75
                 }
             }
             cairo_surface_destroy(surf);
@@ -8176,6 +8417,7 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
         std::vector<port::SavedTab> saved;  // never Tor or isolated tabs
         for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({t->uri, t->pinned});
         port::save_open_session(app->config_, saved, UserConfig::data_root_dir());
+        app->tab_groups_save();  // [tabs] A55: groups only through the same path and under the same rules
     }
     if (app_alive_flag()) app_alive_flag()->store(false);
     if(app->toast_source_id_) {g_source_remove(app->toast_source_id_);app->toast_source_id_=0;}
