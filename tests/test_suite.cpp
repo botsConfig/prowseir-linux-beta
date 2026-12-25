@@ -81,6 +81,19 @@ static int run_passkey_tests();
         ++g_passed;                                                                            \
     } while (0)
 
+// Ideas packages: each file defines static int run_pkgN_tests().
+#include "test_pkg1.inc"
+#include "test_pkg2.inc"
+#include "test_pkg3.inc"
+#include "test_pkg4.inc"
+#include "test_tools.inc"
+#include "test_scripts.inc"
+#include "test_notes.inc"
+#include "test_logic_a.inc"
+#include "test_logic_b.inc"
+#include "test_logic_c.inc"
+#include "test_logic_d.inc"
+
 // ==================== TEST MAIN ====================
 // Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
 // touch the settings of the person who runs it.
@@ -2878,6 +2891,18 @@ int main(int argc, char** argv) {
     if (run_ai_local_setup_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
+
+    if (run_pkg1_tests() != 0) return 1;
+    if (run_pkg2_tests() != 0) return 1;
+    if (run_pkg3_tests() != 0) return 1;
+    if (run_pkg4_tests() != 0) return 1;
+    if (run_tools_tests() != 0) return 1;
+    if (run_scripts_tests() != 0) return 1;
+    if (run_notes_tests() != 0) return 1;
+    if (run_logic_a_tests() != 0) return 1;
+    if (run_logic_b_tests() != 0) return 1;
+    if (run_logic_c_tests() != 0) return 1;
+    if (run_logic_d_tests() != 0) return 1;
 
     std::cout << "[PASS] All " << g_passed << " Horeyeus Base (No-AI) tests passed!\n";
     return 0;
