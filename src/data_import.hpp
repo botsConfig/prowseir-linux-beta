@@ -472,17 +472,64 @@ inline std::string chromium_profile_name(const passkeys::Json& local_state, cons
     return dir_name;
 }
 
-// Firefox: profiles.ini lists "Name=" and "Path=" per profile. Returns profile directory name -> display name.
+// Firefox names profile folders "<8 random characters>.<name>". Without a known display name the part after the salt
+// is shown ("2zwoKjc3.Profile 3" -> "Profile 3"); anything that does not look salted is returned unchanged.
+inline std::string strip_firefox_salt(const std::string& dir_name) {
+    if (dir_name.size() > 9 && dir_name[8] == '.') {
+        for (size_t i = 0; i < 8; ++i)
+            if (!std::isalnum(static_cast<unsigned char>(dir_name[i]))) return dir_name;
+        return dir_name.substr(9);
+    }
+    return dir_name;
+}
+
+// Last component of a profile path from profiles.ini or the profile-group database (relative like "Profiles/x.y",
+// absolute, with forward or back slashes).
+inline std::string firefox_path_leaf(std::string path) {
+    while (!path.empty() && (path.back() == '/' || path.back() == '\\')) path.pop_back();
+    const size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+// Firefox: profile display names come from the "Profile Groups/<store>.sqlite" database of newer Firefox (the names
+// shown in its profile manager) and from "Name=" / "Path=" pairs in profiles.ini. Returns profile directory name ->
+// display name; the profile-group names come first so they win.
 inline std::vector<std::pair<std::string, std::string>> firefox_profile_names(const fs::path& root) {
     std::vector<std::pair<std::string, std::string>> out;
+    const fs::path bases[] = {root, root.parent_path()};
+
+    for (const fs::path& base : bases) {
+        const fs::path groups = base / "Profile Groups";
+        std::error_code ec;
+        if (!fs::is_directory(groups, ec)) continue;
+        fs::directory_iterator it(groups, fs::directory_options::skip_permission_denied, ec);
+        const fs::directory_iterator end;
+        std::vector<fs::path> dbs;
+        for (; !ec && it != end; it.increment(ec)) {
+            std::error_code e2;
+            if (it->is_regular_file(e2) && !e2 && it->path().extension() == ".sqlite") dbs.push_back(it->path());
+        }
+        std::sort(dbs.begin(), dbs.end());
+        for (const fs::path& db : dbs) {
+            with_query(db, "SELECT path, name FROM Profiles",
+                       [&](Sqlite::sqlite3_stmt* s) {
+                           const std::string leaf = firefox_path_leaf(col_text(s, 0));
+                           std::string name = col_text(s, 1);
+                           if (!leaf.empty() && !name.empty() && name.size() <= 200) out.emplace_back(leaf, std::move(name));
+                       });
+        }
+        if (!out.empty()) break;
+    }
+
     for (const fs::path& ini : {root / "profiles.ini", root.parent_path() / "profiles.ini"}) {
         std::ifstream in(ini, std::ios::binary);
         if (!in) continue;
         std::string line, name, path;
+        bool found = false;
         auto flush = [&]() {
             if (!name.empty() && !path.empty()) {
-                const size_t slash = path.find_last_of('/');
-                out.emplace_back(slash == std::string::npos ? path : path.substr(slash + 1), name);
+                out.emplace_back(firefox_path_leaf(path), name);
+                found = true;
             }
             name.clear();
             path.clear();
@@ -495,7 +542,7 @@ inline std::vector<std::pair<std::string, std::string>> firefox_profile_names(co
             else if (line.compare(0, 5, "Path=") == 0) path = line.substr(5);
         }
         flush();
-        if (!out.empty()) break;
+        if (found) break;
     }
     return out;
 }
@@ -535,9 +582,10 @@ inline std::vector<SourceProfile> detect_profiles(const SearchRoots& roots) {
             SourceProfile p;
             p.family = Family::Firefox;
             p.browser = name;
-            p.profile_label = path_utf8(sub.filename());
+            const std::string leaf = path_utf8(sub.filename());
+            p.profile_label = strip_firefox_salt(leaf);
             for (const auto& n : names)
-                if (n.first == p.profile_label) { p.profile_label = n.second; break; }
+                if (n.first == leaf) { p.profile_label = n.second; break; }
             p.dir = sub;
             p.has_bookmarks = true;
             p.has_history = true;

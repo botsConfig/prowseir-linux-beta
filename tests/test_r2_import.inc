@@ -117,13 +117,55 @@ static int r2_import_tests() {
         CHECK(find("Opera", "Default") && find("Opera", "Default")->dir == home / ".config" / "opera", "import detect: Opera's flat profile directory is found");
         CHECK(find("Google Chrome Beta", "Default") && find("Thorium", "Default"), "import detect: Chrome Beta and Thorium are found");
         CHECK(find("Chromium", "Default") && find("Chromium", "Profile 7"), "import detect: snap Chromium found, folder name is the fallback label");
-        CHECK(find("Firefox", "main") && find("Firefox", "zzzz9999.old"), "import detect: snap Firefox found, profiles.ini names used with fallback");
+        CHECK(find("Firefox", "main") && find("Firefox", "old") && !find("Firefox", "zzzz9999.old"),
+              "import detect: snap Firefox found, profiles.ini names used, unnamed folder shown without its salt");
         CHECK(find("Vivaldi", "Default") && find("Vivaldi", "Profile 9\xC3\xA9"), "import detect: a non-ASCII profile folder name survives as UTF-8");
         size_t chrome_count = 0;
         for (const auto& p : ps) chrome_count += p.browser == "Google Chrome";
         CHECK(chrome_count == 2, "import detect: the same directory is not listed twice");
     }
 #endif
+    {
+        // Firefox profile names: profiles.ini with relative and absolute Path, a folder with no entry, salt stripping,
+        // and the "Profile Groups" database of newer Firefox (names for the "Profile N" folders).
+        CHECK(di::strip_firefox_salt("2zwoKjc3.Profile 3") == "Profile 3" && di::strip_firefox_salt("abcd1234.default-release") == "default-release" &&
+                  di::strip_firefox_salt("default") == "default" && di::strip_firefox_salt("short.name") == "short.name" &&
+                  di::strip_firefox_salt("ab-d1234.x") == "ab-d1234.x" && di::strip_firefox_salt("abcd1234.") == "abcd1234.",
+              "import firefox names: the random salt prefix is stripped, other names are untouched");
+        CHECK(di::firefox_path_leaf("Profiles/abcd1234.main") == "abcd1234.main" && di::firefox_path_leaf("/opt/ff/zzzz9999.abs") == "zzzz9999.abs" &&
+                  di::firefox_path_leaf("C:\\Users\\u\\ff\\wxyz5678.win\\") == "wxyz5678.win" && di::firefox_path_leaf("plain") == "plain",
+              "import firefox names: relative, absolute and Windows paths reduce to the folder name");
+
+#if defined(__linux__)
+        const fs::path ffroot = root / "ffnames" / "firefox";
+        for (const char* d : {"abcd1234.main", "zzzz9999.abs", "qqqq0000.Profile 2", "nnnn1111.noentry", "gggg2222.grp"})
+            write_text(ffroot / d / "places.sqlite", "not a db");
+        write_text(ffroot / "profiles.ini",
+                   "[General]\nVersion=2\n\n[Profile0]\nName=Main one\nIsRelative=1\nPath=abcd1234.main\n\n"
+                   "[Profile1]\r\nName=Absolute one\r\nIsRelative=0\r\nPath=" + (ffroot / "zzzz9999.abs").string() + "\r\n\n"
+                   "[Install1234]\nDefault=abcd1234.main\nLocked=1\n");
+        di::SearchRoots sr;
+        sr.homes = {};
+        sr.xdg_config = root / "ffnames";  // <xdg>/mozilla/firefox is the scanned folder, so mirror that layout
+        fs::create_directories(root / "ffnames" / "mozilla");
+        std::error_code mec;
+        fs::remove_all(root / "ffnames" / "mozilla" / "firefox", mec);
+        fs::copy(ffroot, root / "ffnames" / "mozilla" / "firefox", fs::copy_options::recursive, mec);
+        const bool grouped = have_sqlite && make_db(root / "ffnames" / "mozilla" / "firefox" / "Profile Groups" / "0abc.sqlite",
+                                                     "CREATE TABLE Profiles (id INTEGER NOT NULL, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, avatar TEXT, themeId TEXT);"
+                                                     "INSERT INTO Profiles (id, path, name) VALUES (1, 'gggg2222.grp', 'Grouped name'), (2, 'qqqq0000.Profile 2', 'Work');");
+        const auto ps = di::detect_profiles(sr);
+        auto has = [&](const std::string& label) {
+            for (const auto& p : ps)
+                if (p.browser == "Firefox" && p.profile_label == label) return true;
+            return false;
+        };
+        CHECK(has("Main one") && has("Absolute one"), "import firefox names: profiles.ini names with relative and absolute Path are used");
+        CHECK(has("noentry"), "import firefox names: a folder without an ini entry shows its name without the salt");
+        if (grouped) CHECK(has("Grouped name") && has("Work") && !has("Profile 2"), "import firefox names: the Profile Groups database supplies names");
+        else CHECK(has("grp") && has("Profile 2"), "import firefox names: without a group database the salt-free folder name is used");
+#endif
+    }
     {
         // Every browser detect can return is in the known list the import page shows.
         for (const char* n : {"Google Chrome Beta", "Opera GX", "Thorium", "Arc"}) {
