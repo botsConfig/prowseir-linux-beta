@@ -864,8 +864,6 @@ struct WebKitContextMenuItem;
 struct WebKitHitTestResult;
 struct GAction;
 struct GSimpleAction;
-struct GVariant;
-struct GVariantType;
 GSimpleAction* g_simple_action_new(const gchar* name, const GVariantType* parameter_type);
 WebKitContextMenuItem* webkit_context_menu_item_new_from_gaction(GAction* action, const gchar* label, GVariant* target);
 WebKitContextMenuItem* webkit_context_menu_item_new_separator(void);
