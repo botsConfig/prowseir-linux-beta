@@ -1222,6 +1222,208 @@ struct BrowserApp::Impl {
         });
     }
 
+    // ==================== PASSWORD VAULT ====================
+    // Mirrors the Linux port (browser_ui.cpp: handle_vault_message, fill_password, toggle_password_manager and the
+    // totp / export / generate branches). Nothing here logs, titles or toasts a password, a master password, a key or
+    // a TOTP secret; the std::string copies are wiped after use (an NSString made for a script cannot be).
+    std::chrono::steady_clock::time_point last_pw_generate{};  // password-generate: one answer per 150 ms
+
+    static void wipe_json_secrets(passkeys::Json& j) {
+        Vault::wipe(j.string);
+        for (auto& i : j.items) wipe_json_secrets(i);
+        for (auto& m : j.members) wipe_json_secrets(m.second);
+    }
+
+    static int vault_json_int_field(const std::string& json, const std::string& key, int fallback) {
+        const std::string pat = "\"" + key + "\"";
+        size_t k = json.find(pat);
+        if (k == std::string::npos) return fallback;
+        size_t col = json.find(':', k + pat.size());
+        if (col == std::string::npos) return fallback;
+        size_t i = col + 1;
+        while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
+        size_t j = i;
+        if (j < json.size() && (json[j] == '-' || json[j] == '+')) ++j;
+        while (j < json.size() && std::isdigit(static_cast<unsigned char>(json[j]))) ++j;
+        if (j == i) return fallback;
+        try { return std::stoi(json.substr(i, j - i)); } catch (...) { return fallback; }
+    }
+
+    // Loads the passwords page again in every tab that shows it.
+    void reload_passwords_tabs() {
+        for (WKWebView* wv : tabs)
+            if ([wv.URL.scheme isEqualToString:@"horeyeus"] && [wv.URL.host isEqualToString:@"passwords"]) navigate_in(wv, "horeyeus://passwords/");
+    }
+
+    // vault_create: / vault_unlock: / vault_lock: / vault_add: / vault_update: / vault_delete: of horeyeus://passwords.
+    // The caller has already checked the bridge token and the source page.
+    void handle_vault_message(const std::string& msg) {
+        if (!vault_available() || msg.size() > 16 * 1024) return;
+        if (!config.password_manager_enabled) {
+            show_toast("Password Manager is turned off.");
+            return;
+        }
+        const size_t colon = msg.find(':');
+        if (colon == std::string::npos) return;
+        const std::string action = msg.substr(0, colon);
+        std::vector<std::string> args;
+        for (size_t start = colon + 1; args.size() < 4;) {
+            const size_t amp = msg.find('&', start);
+            args.push_back(page_actions::url_decode(msg.substr(start, amp == std::string::npos ? amp : amp - start)));
+            if (amp == std::string::npos) break;
+            start = amp + 1;
+        }
+        args.resize(4);
+        std::string err, done;
+        if (action == "vault_create") { err = vault->create(args[0]); done = "PASSWORD VAULT CREATED"; }
+        else if (action == "vault_unlock") { err = vault->unlock(args[0]); done = "PASSWORDS UNLOCKED"; }
+        else if (action == "vault_lock") { vault->lock(); done = "PASSWORDS LOCKED"; }
+        else if (action == "vault_add") { err = vault->add(args[0], args[1], args[2]); done = "PASSWORD SAVED"; }
+        else if (action == "vault_update") { err = vault->update(args[0], args[1], args[2], args[3]); done = "PASSWORD UPDATED"; }
+        else if (action == "vault_delete") { err = vault->remove(args[0]); done = "PASSWORD DELETED"; }
+        else { for (auto& a : args) Vault::wipe(a); return; }
+        for (auto& a : args) Vault::wipe(a);
+        show_toast(err.empty() ? done : err);
+        reload_passwords_tabs();
+    }
+
+    // pwm_toggle (settings / extensions page): the built-in Password Manager on or off. Off also locks the vault.
+    void toggle_password_manager() {
+        config.password_manager_enabled = !config.password_manager_enabled;
+        config.save();
+        if (vault) vault->set_enabled(config.password_manager_enabled);
+        show_toast(config.password_manager_enabled ? "PASSWORD MANAGER ON" : "PASSWORD MANAGER OFF");
+        for (WKWebView* wv : tabs) {
+            if (![wv.URL.scheme isEqualToString:@"horeyeus"]) continue;
+            NSString* h = wv.URL.host;
+            if ([h isEqualToString:@"passwords"]) navigate_in(wv, "horeyeus://passwords/");
+            else if ([h isEqualToString:@"extensions"] || [h isEqualToString:@"settings"]) navigate_in(wv, "horeyeus://extensions/");
+        }
+    }
+
+    // totp-refresh: / totp-set: / vault-export of horeyeus://passwords (the caller checked token and source page).
+    void handle_vault_secret_message(std::string msg, WKWebView* from) {
+        if (!vault_available() || !config.password_manager_enabled || !vault->unlocked()) {
+            if (msg != "vault-export" && msg.rfind("totp-refresh:", 0) == 0) { Vault::wipe(msg); return; }  // no answer
+            show_toast("Unlock the vault first.");
+            Vault::wipe(msg);
+            return;
+        }
+        if (msg == "vault-export") { start_vault_export(); return; }
+        const bool setting = msg.rfind("totp-set:", 0) == 0;
+        if (msg.size() > 2048) { Vault::wipe(msg); return; }
+        passkeys::Json j;
+        std::string id, secret;
+        const bool parsed = passkeys::json_parse(msg.substr(setting ? 9 : 13), j, 4) && j.is_object();
+        if (parsed) {
+            const passkeys::Json* ji = j.find("id");
+            if (ji && ji->is_string()) id = ji->string;
+            if (setting) if (const passkeys::Json* js = j.find("secret")) if (js->is_string()) secret = js->string;
+        }
+        wipe_json_secrets(j);
+        Vault::wipe(msg);
+        if (id.empty() || id.size() > 128) { Vault::wipe(secret); return; }
+        if (!setting) {
+            std::string code = vault->totp_now(id, static_cast<int64_t>(std::time(nullptr)));
+            const std::string js = code.empty() ? std::string() : build_totp_code_js(id, code, totp_seconds_left(std::time(nullptr)));
+            Vault::wipe(code);
+            if (!js.empty() && from) [from evaluateJavaScript:[NSString stringWithUTF8String:js.c_str()] completionHandler:nil];
+            return;
+        }
+        if (secret.size() > 1024) { Vault::wipe(secret); return; }
+        const bool ok = vault->set_totp(id, secret);
+        const bool removing = secret.empty();
+        Vault::wipe(secret);
+        show_toast(ok ? (removing ? "2FA SECRET REMOVED" : "2FA SECRET SAVED")
+                      : "NOT A VALID 2FA SECRET (only 6-digit, 30 s codes are supported)");
+        reload_passwords_tabs();
+    }
+
+    // "Export anyway" on the passwords page: the plain text CSV goes where the user picks, written owner-only (0600).
+    void start_vault_export() {
+        std::vector<VaultEntry> all;
+        if (!vault->load(all)) { show_toast("The vault could not be read."); return; }
+        auto csv = std::make_shared<std::string>(export_vault_csv(all));
+        Vault::wipe(all);
+        NSSavePanel* panel = [NSSavePanel savePanel];
+        panel.message = @"Export passwords (plain text, keep the file safe)";
+        panel.nameFieldStringValue = @"prowseir-passwords.csv";
+        panel.canCreateDirectories = YES;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        panel.allowedFileTypes = @[@"csv"];
+#pragma clang diagnostic pop
+        auto guard = alive;
+        __weak NSSavePanel* weakPanel = panel;  // the panel keeps this block: no strong reference back to it
+        auto finish = ^(NSModalResponse r) {
+            NSSavePanel* chosen = weakPanel;
+            std::string picked;
+            if (r == NSModalResponseOK && chosen.URL.path) picked = std::string(chosen.URL.path.UTF8String ?: "");
+            bool ok = false;
+            if (!picked.empty()) ok = platform::write_private_file(picked, *csv);
+            Vault::wipe(*csv);
+            if (!picked.empty() && guard->load())
+                show_toast(ok ? "Passwords exported (plain text, keep the file safe)." : "The passwords could not be exported.");
+        };
+        if (window) [panel beginSheetModalForWindow:window completionHandler:finish];
+        else finish([panel runModal]);
+    }
+
+    // password-generate:{"length":N,"symbols":bool} of the passwords page; the answer goes to window.__pwGenerated.
+    void generate_password_for(const std::string& msg, WKWebView* from) {
+        const std::string payload = msg.substr(18);
+        if (payload.size() > 200 || !from) return;
+        const int len = std::clamp(vault_json_int_field(payload, "length", 20), 8, 64);
+        const bool symbols = payload.find("\"symbols\":false") == std::string::npos;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_pw_generate < std::chrono::milliseconds(150)) return;
+        last_pw_generate = now;
+        std::string pw = generate_password(static_cast<size_t>(len), symbols);
+        if (pw.size() != static_cast<size_t>(len)) { show_toast("Could not make a password: no secure random source."); return; }
+        const std::string js = "window.__pwGenerated&&window.__pwGenerated(" + ExtensionsManager::js_string_literal(pw) + ")";
+        [from evaluateJavaScript:[NSString stringWithUTF8String:js.c_str()] completionHandler:nil];
+        std::fill(pw.begin(), pw.end(), '\0');
+    }
+
+    // "Fill password" (Options menu, File menu): https only, vault unlocked, exact host, the tab shown. Runs in a script
+    // world of its own: the page sees only the filled fields, never the vault. Never in horeyeus:// or goudp app tabs.
+    void fill_password(const std::string& entry_id) {
+        if (!config.password_manager_enabled) { show_toast("Password Manager is turned off."); return; }
+        WKWebView* wv = active_view();
+        if (!wv) return;
+        const size_t index = index_of(wv);
+        if (index < tab_goudp.size() && tab_goudp[index] != nil) { show_toast("Passwords are only filled on https pages."); return; }
+        const std::string uri = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
+        if (uri.rfind("https://", 0) != 0) { show_toast("Passwords are only filled on https pages."); return; }
+        if (!vault_unlocked()) {
+            show_toast("Unlock your passwords first.");
+            if (vault_available() && create_tab) create_tab("horeyeus://passwords/", false, false);
+            return;
+        }
+        const std::string host = Vault::normalize_host(uri);
+        std::vector<VaultEntry> matches = vault->for_host(host);
+        std::string script;
+        for (const auto& e : matches) {
+            if (entry_id.empty() || e.id == entry_id) {
+                script = build_vault_fill_script(host, e.username, e.password);
+                break;
+            }
+        }
+        Vault::wipe(matches);
+        if (script.empty()) { show_toast("No saved password for " + (host.empty() ? std::string("this site") : host)); return; }
+        NSString* js = [NSString stringWithUTF8String:script.c_str()];
+        Vault::wipe(script);
+        auto guard = alive;
+        [wv evaluateJavaScript:js inFrame:nil inContentWorld:[WKContentWorld worldWithName:@"horeyeus_vault"]
+             completionHandler:^(id result, NSError* error) {
+                 if (!guard->load()) return;
+                 NSString* r = [result isKindOfClass:[NSString class]] ? (NSString*)result : nil;
+                 show_toast([r isEqualToString:@"ok"] ? "PASSWORD FILLED"
+                            : [r isEqualToString:@"nofield"] ? "No password field found on this page."
+                                                             : "Password not filled.");
+             }];
+    }
+
     // ==================== CONSTRUCTOR ====================
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
@@ -2206,7 +2408,7 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
         // The result of the last import is shown once, then forgotten.
         const std::string import_status = std::move(self.impl->pending_import_status);
         self.impl->pending_import_status.clear();
-        body = horeyeus::build_import_page_html(horeyeus::data_import::detect_profiles(), self.impl->config, /*vault_available=*/false, /*vault_unlocked=*/false, import_status);
+        body = horeyeus::build_import_page_html(horeyeus::data_import::detect_profiles(), self.impl->config, /*vault_available=*/self.impl->vault_available(), /*vault_unlocked=*/self.impl->vault_unlocked(), import_status);
     }
     else if (host == "onboarding") {
         // The first-run tour, always available (Settings and the start page link here); offers the import step when another browser was found.
@@ -2216,7 +2418,26 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
     else if (host == "notes") { horeyeus::ai::notes_page_opened(); body = horeyeus::build_notes_page_html(self.impl->config); }
-    else if (host == "passwords") { body = horeyeus::build_unavailable_page_html(self.impl->config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here."); }
+    else if (host == "passwords") {
+        if (!self.impl->vault_available()) {
+            // The AES-GCM self-test failed on this machine: nothing is ever stored.
+            body = horeyeus::build_unavailable_page_html(self.impl->config, "Passwords", "The password vault could not start on this Mac: its encryption self-test failed, so nothing is stored here.");
+        } else {
+            std::vector<horeyeus::VaultEntry> entries;
+            std::string err;
+            const bool unlocked = self.impl->vault->unlocked();
+            if (unlocked && !self.impl->vault->load(entries)) err = "Could not read the vault file.";
+            horeyeus::PasswordHealth health;  // reused / weak flags by entry id only, computed here
+            if (unlocked && err.empty()) {
+                const horeyeus::VaultHealth vh = horeyeus::vault_health(entries);
+                health.reused = vh.reused_ids;
+                health.weak = vh.weak_ids;
+            }
+            body = horeyeus::build_passwords_page_html(self.impl->vault->exists(), unlocked, entries, self.impl->config, err,
+                                                       (unlocked && err.empty()) ? &health : nullptr, self.impl->config.autofill_profile);
+            horeyeus::Vault::wipe(entries);
+        }
+    }
     else if (host == "ai") {
         const std::string ai_uri = urlSchemeTask.request.URL.absoluteString ? std::string(urlSchemeTask.request.URL.absoluteString.UTF8String ?: "") : "";
         body = horeyeus::build_ai_page_html(self.impl->config, horeyeus::ai_panel::wants_panel_layout(ai_uri));
@@ -4757,6 +4978,23 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     addItem(@"Print or save as PDF", @"printer", @selector(onPrint:), -1);
     addAction(@"Screenshot\xE2\x80\xA6", @"camera", @"screenshot_full", -1);
     addItem(@"Share page\xE2\x80\xA6", @"square.and.arrow.up", @selector(onShare:), -1);
+    if (impl->config.password_manager_enabled && impl->vault_available()) {
+        // Password fill is user-initiated only; several accounts for this host get one item each (as on Linux).
+        std::vector<horeyeus::VaultEntry> fills;
+        if (impl->vault_unlocked() && cur_url.rfind("https://", 0) == 0)
+            fills = impl->vault->for_host(horeyeus::Vault::normalize_host(cur_url));
+        if (fills.size() < 2) {
+            addItem(@"Fill password on this page", @"key", @selector(onFillPassword:), -1).representedObject = @"";
+        } else {
+            for (const auto& e : fills) {
+                const std::string who = e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40);
+                NSString* title = [NSString stringWithFormat:@"Fill password: %s", who.c_str()] ?: @"Fill password";
+                addItem(title, @"key", @selector(onFillPassword:), -1).representedObject = [NSString stringWithUTF8String:e.id.c_str()] ?: @"";
+            }
+        }
+        horeyeus::Vault::wipe(fills);
+        if (impl->vault_unlocked()) addItem(@"Lock passwords", @"lock", @selector(onLockPasswords:), -1);
+    }
 
     header(@"Library");
     addPage(@"Bookmarks", @"bookmark", @"horeyeus://bookmarks/");
@@ -4771,6 +5009,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     addPage(@"Market", @"bag", @"horeyeus://market/");
     addPage(@"Forum", @"bubble.left.and.bubble.right", @"horeyeus://forum/");
     addPage(@"Passkeys", @"key", @"horeyeus://passkeys/");
+    if (impl->config.password_manager_enabled && impl->vault_available()) addPage(@"Passwords", @"key", @"horeyeus://passwords/");
     addSettings(impl->account.is_signed_in()
                     ? [NSString stringWithFormat:@"Account (@%s)", impl->account.username.c_str()]
                     : @"Account (sign in)",
@@ -5338,16 +5577,37 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
             if (index >= 0 && index < (int)profiles.size()) {
                 auto res = horeyeus::data_import::apply_import(
                     profiles[index], flags.find('b') != std::string::npos, flags.find('h') != std::string::npos,
-                    false, self.impl->bookmarks, self.impl->privacy, nullptr);
-                std::string result = res.error.empty()
-                    ? ("Imported " + std::to_string(res.bookmarks) + " bookmarks, " + std::to_string(res.history) + " history entries")
-                    : res.error;
-                if (res.error.empty() && !res.note.empty()) result += ". " + res.note;
+                    flags.find('p') != std::string::npos, self.impl->bookmarks, self.impl->privacy,
+                    self.impl->vault_available() ? self.impl->vault.get() : nullptr);
+                const std::string result = horeyeus::data_import::summarize(res);  // counts, passwords included, then any note
                 self.impl->show_toast(result);
                 self.impl->pending_import_status = result;  // the import page shows it once after the reload below
             }
         }
         reply(("horeyeus://import/" + horeyeus::safe_page_query(srcStr)).c_str());  // keeps ?from=setup: "Continue setup" stays
+    } else if (trusted && msg.rfind("import_csv:", 0) == 0 && srcStr.rfind("horeyeus://import", 0) == 0) {
+        // A passwords CSV (pasted or loaded by the page itself, URL-encoded) goes into the unlocked vault.
+        std::string csv = horeyeus::page_actions::url_decode(msg.substr(11));
+        horeyeus::data_import::ImportResult res = horeyeus::data_import::apply_passwords_csv(
+            csv, self.impl->vault_available() ? self.impl->vault.get() : nullptr);
+        horeyeus::Vault::wipe(csv);
+        horeyeus::Vault::wipe(msg);
+        const std::string result = horeyeus::data_import::summarize(res);
+        self.impl->show_toast(result);
+        self.impl->pending_import_status = result;  // the import page shows it once after the reload below
+        reply(("horeyeus://import/" + horeyeus::safe_page_query(srcStr)).c_str());
+    } else if (trusted && msg.rfind("vault_", 0) == 0 && srcStr.rfind("horeyeus://passwords", 0) == 0) {
+        self.impl->handle_vault_message(msg);
+        horeyeus::Vault::wipe(msg);
+    } else if (trusted && (msg.rfind("totp-refresh:", 0) == 0 || msg.rfind("totp-set:", 0) == 0 || msg == "vault-export") &&
+               srcStr.rfind("horeyeus://passwords", 0) == 0) {
+        self.impl->handle_vault_secret_message(std::move(msg), from);
+        msg.clear();
+    } else if (trusted && msg.rfind("password-generate:", 0) == 0 && srcStr.rfind("horeyeus://passwords", 0) == 0) {
+        self.impl->generate_password_for(msg, from);
+    } else if (trusted && msg == "pwm_toggle" && (srcStr.rfind("horeyeus://extensions", 0) == 0 ||
+                                                  srcStr.rfind("horeyeus://settings", 0) == 0)) {
+        self.impl->toggle_password_manager();
     } else if (trusted && msg == "import-bookmarks-html" && srcStr.rfind("horeyeus://import", 0) == 0) {
         // Bookmarks exported as an HTML file by any browser: pick the file, import it, tell the page what happened.
         NSOpenPanel* panel = [NSOpenPanel openPanel];
@@ -5536,6 +5796,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     else if (action == "screenshot") [self takeScreenshotFull:NO];
     else if (action == "screenshot_full") [self takeScreenshotFull:YES];
     else if (action == "ai_panel") [self toggleAiPanel];
+    else if (action == "fill_password") impl->fill_password("");
 }
 // Menu items carry the action name in representedObject.
 - (void)onAction:(NSMenuItem*)sender {
@@ -5737,6 +5998,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     action(file, @"Screenshot of the visible page", "screenshot");
     action(file, @"Screenshot of the whole page", "screenshot_full");
     action(file, @"Print or save as PDF", "print");
+    line(file);
+    action(file, @"Fill password on this page", "fill_password");
 
     NSMenu* edit = menu(@"Edit");
     fixed(edit, @"Undo", @selector(undo:), @"z");
@@ -5783,6 +6046,11 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     [NSApp setWindowsMenu:win];
 }
 - (void)onCheckUpdates:(id)sender { self.impl->check_for_updates(); }
+- (void)onFillPassword:(NSMenuItem*)sender {
+    NSString* entry = [sender.representedObject isKindOfClass:[NSString class]] ? (NSString*)sender.representedObject : @"";
+    self.impl->fill_password(std::string(entry.UTF8String ?: ""));
+}
+- (void)onLockPasswords:(id)sender { self.impl->handle_vault_message("vault_lock:"); }
 - (void)onReader:(id)sender { self.impl->toggle_reader_mode(); }
 - (void)onSettingsTab:(id)sender { [self runAction:"settings"]; }
 - (void)onHistoryTab:(id)sender { [self runAction:"history"]; }
