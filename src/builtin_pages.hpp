@@ -1808,6 +1808,17 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     return o.str();
 }
 
+// The name of the search provider that live suggestions go to, as a sentence part ("DuckDuckGo", "your custom search engine").
+inline std::string settings_engine_name(const UserConfig& cfg) {
+    const std::string e = cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine;
+    if (e == "brave") return "Brave Search";
+    if (e == "startpage") return "Startpage";
+    if (e == "wikipedia") return "Wikipedia";
+    if (e == "scholar") return "Google Scholar";
+    if (e == "custom" && UserConfig::valid_custom_search_url(cfg.custom_search_url)) return "your custom search engine";
+    return "DuckDuckGo";
+}
+
 // ==================== DEFAULT ZOOM CHOICES ====================
 // The percentages the default-zoom select offers; picking one posts "cfg_zoom:<percent>" and the browser stores percent / 100
 // in config.default_zoom (limits 0.5 .. 2.5).
@@ -2159,7 +2170,7 @@ document.addEventListener('DOMContentLoaded',()=>{
                         "suggestions animation motion",
                         settings_switch("cfg_suganim", cfg.suggestion_animation_enabled, "Animate suggestions"));
     out << settings_row("Live search suggestions",
-                        "Sends what you type in the address bar to your search provider to get suggestions. Off while Tor mode is on.",
+                        "What you type in the address bar is sent to " + settings_engine_name(cfg) + " to get suggestions. Off while Tor mode is on.",
                         "suggestions live search web provider autocomplete privacy",
                         settings_switch("cfg_websug", cfg.web_suggestions_enabled, "Live search suggestions"));
 #if defined(__linux__) && !defined(__APPLE__)

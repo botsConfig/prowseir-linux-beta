@@ -778,6 +778,20 @@ static int run_pkg2_round2_tests() {
         CHECK(!pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "data-post=\"cfg_gestures\" checked"), "A84: the toggle is off by default");
     }
 
+    // ---- B87: live suggestions say where the text goes ----
+    {
+        for (const auto& [eng, name] : std::vector<std::pair<std::string, std::string>>{{"ddg", "DuckDuckGo"}, {"brave", "Brave Search"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Google Scholar"}}) {
+            horeyeus::UserConfig c;
+            c.search_engine = eng;
+            CHECK(pkg2_has(horeyeus::build_settings_page_html(c, em, "general", &pm), "What you type in the address bar is sent to " + name + " to get suggestions."), "B87: names " + name);
+        }
+        horeyeus::UserConfig custom;
+        custom.search_engine = "custom";
+        custom.custom_search_url = "https://example.com/?q=%s";
+        const std::string html = horeyeus::build_settings_page_html(custom, em, "general", &pm);
+        CHECK(pkg2_has(html, "is sent to your custom search engine to get suggestions.") && pkg2_has(html, "data-post=\"cfg_websug\" checked"), "B87: a custom engine is named, and suggestions stay on by default");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
