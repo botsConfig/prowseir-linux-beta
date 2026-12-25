@@ -1043,7 +1043,6 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << ".addr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:12px}"
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "const E=encodeURIComponent;"
         << "function vCreate(f){const a=f.master.value,b=f.again.value;"
         << "if([...a].length<8){alert('Use at least 8 characters.');return false;}"
@@ -1211,7 +1210,8 @@ inline std::string import_what_text(bool bookmarks, bool history, bool passwords
 
 // The browsers data_import::detect_profiles() looks for (the names it puts in SourceProfile::browser).
 inline const std::vector<std::string>& import_known_browsers() {
-    static const std::vector<std::string> k = {"Google Chrome", "Chromium", "Brave", "Microsoft Edge", "Vivaldi", "Opera",
+    static const std::vector<std::string> k = {"Google Chrome", "Google Chrome Beta", "Chromium", "Brave", "Microsoft Edge",
+                                               "Vivaldi", "Opera", "Opera GX", "Thorium", "Arc",
                                                "Firefox", "LibreWolf", "Floorp", "Zen"};
     return k;
 }
@@ -1233,47 +1233,62 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
         << ".src:hover{background:rgba(127,127,127,.08);}.src .meta{flex:1;}"
         << ".what{display:flex;gap:16px;flex-wrap:wrap;margin:8px 0;}"
         << ".what label{display:flex;align-items:center;gap:6px;}"
-        << "textarea.csv{width:100%;min-height:120px;font-family:monospace;}"
+        << "textarea.csv{width:100%;min-height:120px;font-family:monospace;}[hidden]{display:none!important;}"
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "const E=encodeURIComponent;"
+        << "function say(t){var e=document.getElementById('import-done');if(!e)return;e.textContent=String(t==null?'':t);e.hidden=!e.textContent;if(e.parentNode)e.parentNode.hidden=e.hidden;}"
+        // While a run is pending every button is disabled and the status says "Importing". The browser answers through
+        // window.__importDone (HTML file import) or by reloading this page with the result; if neither arrives in 30 s
+        // the buttons come back, so a cancelled file chooser never leaves the page stuck.
+        << "var busyTimer=0;function busy(on){document.querySelectorAll('button,input[type=file]').forEach(function(x){"
+        << "if(on){x.dataset.was=x.disabled?'1':'';x.disabled=true;}else if(x.dataset.was!==undefined){x.disabled=x.dataset.was==='1';}});"
+        << "clearTimeout(busyTimer);if(on){say('Importing\u2026');busyTimer=setTimeout(function(){busy(false);"
+        << "say('The request was sent. The result appears as a notification in the browser window.');},30000);}}"
+        << "function post(m){if(/^(import_run:" << (vault_available ? "|import_csv:" : "") << "|import-bookmarks-html)/.test(m))busy(true);"
+        << "try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){busy(false);say('The browser did not accept the request.');}}"
         << "function runImport(){const r=document.querySelector('input[name=src]:checked');"
-        << "if(!r){alert('Choose a browser profile to import from.');return;}"
+        << "if(!r){say('Choose a browser profile to import from.');return;}"
         << "let f='';if(document.getElementById('w-bm').checked)f+='b';"
         << "if(document.getElementById('w-hist').checked)f+='h';"
-        << "const pw=document.getElementById('w-pass');if(pw&&pw.checked)f+='p';"
-        << "if(!f){alert('Choose at least one kind of data to import.');return;}"
+        << (vault_available ? "const pw=document.getElementById('w-pass');if(pw&&pw.checked)f+='p';" : "")
+        << "if(!f){say('Choose at least one kind of data to import.');return;}"
         << "post('import_run:'+r.value+'&'+f);}"
         << "function updImportBtn(){const b=document.getElementById('import-btn');if(!b)return;const r=document.querySelector('input[name=src]:checked');"
         << "const has=r?(r.dataset.has||''):'';const want=[];"
         << "if(document.getElementById('w-bm').checked&&has.includes('b'))want.push('bookmarks');"
         << "if(document.getElementById('w-hist').checked&&has.includes('h'))want.push('history');"
-        << "const pw=document.getElementById('w-pass');if(pw&&pw.checked&&has.includes('p'))want.push('passwords');"
+        << (vault_available ? "const pw=document.getElementById('w-pass');if(pw&&pw.checked&&has.includes('p'))want.push('passwords');" : "")
         << "if(!want.length){b.textContent='Choose what to import';return;}"
         << "const last=want.pop();b.textContent='Import '+(want.length?want.join(', ')+' and '+last:last)+(r&&r.dataset.browser?' from '+r.dataset.browser:'');}";
     // The CSV helpers (and the import_csv: message) exist only where a vault can store the passwords.
     if (vault_available)
         out << "function importCsv(){const t=document.getElementById('csv-box').value;"
-            << "if(!t.trim()){alert('Paste a passwords CSV, or choose a file.');return;}post('import_csv:'+E(t));}"
+            << "if(!t.trim()){say('Paste a passwords CSV, or choose a file.');return;}post('import_csv:'+E(t));}"
             << "function loadCsvFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;"
             << "const r=new FileReader();r.onload=()=>{document.getElementById('csv-box').value=String(r.result||'');};r.readAsText(f);}";
     // The browser calls this with the result text of an HTML bookmarks import, e.g. "Imported 12 bookmarks into folder Imported".
-    out << "window.__importDone=function(t){var e=document.getElementById('import-done');if(!e)return;e.textContent=String(t==null?'':t);e.hidden=!e.textContent;};"
+    // The "Continue setup" link only shows when this page was opened from the setup walkthrough (?from=setup).
+    out << "window.__importDone=function(t){var e=document.getElementById('import-done');if(!e)return;e.textContent=String(t==null?'':t);e.hidden=!e.textContent;"
+        << "if(e.parentNode)e.parentNode.hidden=e.hidden;busy(false);};"
+        << "document.addEventListener('DOMContentLoaded',function(){var e=document.getElementById('import-done');if(e&&e.parentNode)e.parentNode.hidden=e.hidden;"
+        << "var n=document.getElementById('setup-next');if(n&&/[?&]from=setup(&|$)/.test(location.search))n.hidden=false;});"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/private", pal.is_light, 112, 91)
         << "<div><h1>Import your data</h1>"
-        << "<div class=\"muted\">Bring bookmarks, history and saved passwords over from another browser</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
+        << "<div class=\"muted\">Bring bookmarks and history" << (vault_available ? ", and saved passwords," : "")
+        << " over from another browser</div></div></div>"
+        << "<div class=\"actions\"><a id=\"setup-next\" class=\"btn btn-primary\" href=\"horeyeus://onboarding/?step=look\" hidden>Continue setup</a>"
+        << "<a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a></div></header>";
 
-    if (!status.empty())
-        out << "<section class=\"card\"><p>" << extra_html_escape(status) << "</p></section>";
+    // One status line for everything: the result of the last run (`status`), "Importing", and the answer to an HTML import.
+    out << "<section class=\"card\"" << (status.empty() ? " hidden" : "") << "><p id=\"import-done\" role=\"status\" aria-live=\"polite\""
+        << (status.empty() ? " hidden" : "") << ">" << extra_html_escape(status) << "</p></section>";
 
     out << "<section class=\"card\" id=\"bookmarks-html\"><h2>Bookmarks from an HTML file</h2>"
         << "<p class=\"muted\">Every browser can export its bookmarks as an HTML file. Choose that file to add them to Prowseir.</p>"
-        << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('import-bookmarks-html')\">Import bookmarks from an HTML file&hellip;</button></div>"
-        << "<p id=\"import-done\" role=\"status\" aria-live=\"polite\" hidden></p></section>";
+        << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('import-bookmarks-html')\">Import bookmarks from an HTML file&hellip;</button></div></section>";
     out << "<section class=\"card\"><h2>Browsers found on this computer</h2>";
     // Browsers with no profile get a muted "Not installed" row, so every supported browser shows a state.
     const auto not_installed_rows = [&]() {
@@ -1290,8 +1305,9 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
     if (profiles.empty()) {
         out << "<div class=\"empty\">" << art::img("empty/history", pal.is_light, 220, 132)
             << "<p class=\"empty-title\">No other browsers detected</p>"
-            << "<p class=\"muted\">Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox, LibreWolf, Floorp and Zen "
-            << "are detected automatically. You can still import a passwords CSV below.</p></div>"
+            << "<p class=\"muted\">Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Thorium, Arc, Firefox, LibreWolf, Floorp and Zen "
+            << "are detected automatically. You can still import a bookmarks file above"
+            << (vault_available ? " or a passwords CSV below." : ".") << "</p></div>"
             << not_installed_rows();
     } else {
         out << "<form onsubmit=\"return false\">";
@@ -1300,8 +1316,8 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
             std::string tags;
             if (p.has_bookmarks) tags += "<span class=\"badge\">bookmarks</span> ";
             if (p.has_history) tags += "<span class=\"badge\">history</span> ";
-            if (p.has_passwords) tags += "<span class=\"badge\">passwords</span> ";
-            const std::string has = std::string(p.has_bookmarks ? "b" : "") + (p.has_history ? "h" : "") + (p.has_passwords ? "p" : "");
+            if (p.has_passwords && vault_available) tags += "<span class=\"badge\">passwords</span> ";
+            const std::string has = std::string(p.has_bookmarks ? "b" : "") + (p.has_history ? "h" : "") + (p.has_passwords && vault_available ? "p" : "");
             out << "<label class=\"src\"><input type=\"radio\" name=\"src\" value=\"" << i << "\" data-has=\"" << has
                 << "\" data-browser=\"" << extra_html_escape(p.browser) << "\" onchange=\"updImportBtn()\""
                 << (i == 0 ? " checked" : "") << "><div class=\"meta\"><strong>" << extra_html_escape(p.browser)
@@ -1340,8 +1356,8 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
 
     out << "<section class=\"card\"><h2>About</h2><p class=\"muted\">"
         << "Bookmarks and history are read from the other browser's own files on this computer; nothing is sent "
-        << "anywhere. Bookmark folders are flattened into one list. Imported passwords are stored in your encrypted "
-        << "Prowseir vault.</p></section>"
+        << "anywhere. Bookmarks go into a folder named after the browser, and links you already have are skipped."
+        << (vault_available ? " Imported passwords are stored in your encrypted Prowseir vault." : "") << "</p></section>"
         << "<footer><span>Prowseir &middot; Import</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
