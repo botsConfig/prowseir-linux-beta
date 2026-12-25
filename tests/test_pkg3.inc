@@ -4,6 +4,7 @@
 #include "../src/ai_core.hpp"
 #include "../src/ai_tiers.hpp"
 #include "../src/builtin_extra_pages.hpp"
+#include "../src/page_actions.hpp"
 #include "../src/page_messages.hpp"
 #include "../src/vault.hpp"
 
@@ -12,6 +13,17 @@ static int run_pkg3_tests() {
     auto has = [](const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; };
     hy::UserConfig cfg;
     cfg.bridge_token = "tokpkg3";
+    // Every message a page posts is on the whitelist, or one of the names that wait for the wiring coder (listed here).
+    auto pm_all_posted_ok = [](const std::string& page) {
+        static const char* const pending_names[] = {"totp-set:"};
+        for (const auto& n : hy::page_messages::posted_by(page)) {
+            if (hy::page_messages::find(n)) continue;
+            bool known = false;
+            for (const char* p : pending_names) known = known || n == p;
+            if (!known) return false;
+        }
+        return true;
+    };
 
     // ---- page message whitelist ----
     {
@@ -418,6 +430,49 @@ static int run_pkg3_tests() {
             CHECK(hy::page_messages::posted_by(page).size() > 0 && [&] { for (const auto& n : hy::page_messages::posted_by(page)) if (!hy::page_messages::find(n)) return false; return true; }(),
                   "every message the import page posts is whitelisted");
         }
+    }
+
+    // ---- A70 two-factor codes on the passwords page ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        hy::VaultEntry with, without;
+        with.id = "id-2fa"; with.host = "with.example"; with.username = "ann"; with.password = "pw1"; with.totp = "JBSWY3DPEHPK3PXP";
+        without.id = "id-plain"; without.host = "plain.example"; without.username = "bob"; without.password = "pw2";
+        const std::vector<hy::VaultEntry> entries{with, without};
+        const std::string page = hy::build_passwords_page_html(true, true, entries, on, "");
+        CHECK(!has(page, "JBSWY3DPEHPK3PXP") && !has(page, "pw1") && !has(page, "pw2"), "no secret and no password is in the page");
+        CHECK(has(page, "<div class=\"muted\" data-totp-id=\"id-2fa\">") && !has(page, "data-totp-id=\"id-plain\""), "only the entry with a secret has a code block");
+        CHECK(has(page, "onclick=\"totpCopy(this)\" disabled>Copy</button>"), "the code has a Copy button, off until a code arrives");
+        CHECK(has(page, "post('totp-refresh:'+JSON.stringify({id:el.dataset.totpId}))") && has(page, "window.__totpCode=function(id,code,left)") &&
+                  has(page, "/^[0-9]{6}$/.test(code)"),
+              "the page asks for codes by id and only accepts six digits");
+        CHECK(has(page, "post('totp-set:'+JSON.stringify({id:f.dataset.id,secret:v}))") && has(page, "secret:''"), "add and remove post totp-set with json");
+        CHECK(has(page, "placeholder=\"Replace the 2FA secret\"") && has(page, "placeholder=\"Add 2FA secret or otpauth:// link\"") &&
+                  has(page, ">Replace 2FA</button>") && has(page, ">Add 2FA</button>") && has(page, "onclick=\"totpRemove(this)\">Remove 2FA</button>"),
+              "edit forms offer Add, Replace and Remove");
+        CHECK(pm_all_posted_ok(page), "every message the passwords page posts is whitelisted or a known new name");
+        {
+            const auto posted = hy::page_messages::posted_by(page);
+            CHECK(std::find(posted.begin(), posted.end(), "totp-set:") != posted.end() && std::find(posted.begin(), posted.end(), "totp-refresh:") != posted.end(),
+                  "the scan sees the two new totp messages");
+        }
+        hy::VaultEntry evil = with;
+        evil.id = "x\"><img src=x>"; evil.host = "<b>h</b>";
+        const std::string ep = hy::build_passwords_page_html(true, true, {evil}, on, "");
+        CHECK(!has(ep, "<img src=x>") && has(ep, "data-totp-id=\"x&quot;&gt;&lt;img src=x&gt;\""), "a hostile id is escaped in the attribute");
+        CHECK(hy::build_totp_code_js("id-2fa", "123456", 17) == "if(window.__totpCode)window.__totpCode(\"id-2fa\",\"123456\",17);", "totp push script");
+        CHECK(hy::build_totp_code_js("a\"</script>", "000123", 99).find("</script>") == std::string::npos && has(hy::build_totp_code_js("i", "000123", 99), ",30);") &&
+                  has(hy::build_totp_code_js("i", "000123", 0), ",1);"),
+              "the id is escaped and seconds are clamped to 1..30");
+        CHECK(hy::build_totp_code_js("i", "12345", 5).empty() && hy::build_totp_code_js("i", "12345a", 5).empty() && hy::build_totp_code_js("i", "1234567", 5).empty() &&
+                  hy::build_totp_code_js("i", "", 5).empty(),
+              "anything but six digits is never pushed");
+        // The browser must keep the real bridge for messages answered into the live page.
+        const std::string rs = hy::page_actions::route_script("tok");
+        for (const char* m : {"websug:", "password-generate:", "totp-refresh:", "import-bookmarks-html", "history-remove:", "download-copy-link:", "download-retry:"})
+            CHECK(has(rs, std::string("'") + m + "'"), std::string("route_script keeps the real bridge for ") + m);
+        CHECK(!has(rs, "'totp-set:'") && !has(rs, "'vault_add:'") && has(rs, "m.length>"), "other messages are still routed, size cap kept");
     }
 
     // ---- B56 import page says what was found and what the button brings in ----

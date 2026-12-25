@@ -934,6 +934,16 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
 // horeyeus://passwords — password vault (all actions go through the privileged bridge). Stored
 // passwords are never written into the page; they only leave the vault through "Fill password".
 // Which saved passwords are worth a look. Entry ids only: a password is never put into the page for this.
+// Script the browser runs on horeyeus://passwords to answer totp-refresh:{"id":..}: shows `code` (exactly 6 digits)
+// for `seconds_left` seconds (1..30) on the entry with that id. "" when the code is not 6 digits, so nothing odd
+// is ever pushed into the page.
+inline std::string build_totp_code_js(const std::string& id, const std::string& code, int seconds_left) {
+    if (code.size() != 6) return std::string();
+    for (char c : code) if (c < '0' || c > '9') return std::string();
+    const int left = seconds_left < 1 ? 1 : (seconds_left > 30 ? 30 : seconds_left);
+    return "if(window.__totpCode)window.__totpCode(" + extra_json_string(id) + "," + extra_json_string(code) + "," + std::to_string(left) + ");";
+}
+
 struct PasswordHealth {
     std::vector<std::string> reused;  // ids of entries whose password is used more than once
     std::vector<std::string> weak;    // ids of entries with a weak password
@@ -996,6 +1006,26 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "post('password-generate:'+JSON.stringify({length:n,symbols:!!f.pwsym.checked}));}"
         << "window.__pwGenerated=function(pw){var f=PW_FORM;if(!f||typeof pw!=='string')return;f.pass.value=pw;f.pass.type='text';pwStrength(f);};"
         << "document.addEventListener('input',function(e){var t=e.target;if(t&&t.name==='pass'&&t.form)pwStrength(t.form);});"
+        // Two-factor codes. Entries with a secret get a [data-totp-id] block; the browser answers each
+        // totp-refresh:{"id":..} with window.__totpCode(id,code,secondsLeft). Secrets never reach this page.
+        << "function totpCopyText(t,ok){function fb(){var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();"
+        << "var r=false;try{r=document.execCommand('copy');}catch(_){}document.body.removeChild(a);if(r)ok();}"
+        << "try{navigator.clipboard.writeText(t).then(ok,fb);}catch(_){fb();}}"
+        << "function totpCopy(b){var el=b.closest('[data-totp-id]'),c=el&&el.dataset.code;if(!c)return;"
+        << "totpCopyText(c,function(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy';},1500);});}"
+        << "window.__totpCode=function(id,code,left){if(typeof id!=='string'||typeof code!=='string'||!/^[0-9]{6}$/.test(code))return;"
+        << "var n=parseInt(left,10);if(!(n>=1))n=1;if(n>30)n=30;"
+        << "document.querySelectorAll('[data-totp-id]').forEach(function(el){if(el.dataset.totpId!==id)return;"
+        << "el.querySelector('.totp-code').textContent=code.slice(0,3)+' '+code.slice(3);el.dataset.code=code;el.dataset.until=String(Date.now()+n*1000);"
+        << "el.querySelector('button').disabled=false;});totpTick();};"
+        << "function totpTick(){var now=Date.now();document.querySelectorAll('[data-totp-id]').forEach(function(el){var left=Math.ceil(((+el.dataset.until||0)-now)/1000);"
+        << "var lt=el.querySelector('.totp-left');if(left>0){lt.textContent=left+' s';return;}"
+        << "if(el.dataset.code){el.dataset.code='';el.querySelector('.totp-code').textContent='------';el.querySelector('button').disabled=true;}lt.textContent='';"
+        << "if(!document.hidden&&now-(+el.dataset.asked||0)>3000){el.dataset.asked=String(now);post('totp-refresh:'+JSON.stringify({id:el.dataset.totpId}));}});}"
+        << "setInterval(totpTick,1000);document.addEventListener('DOMContentLoaded',totpTick);"
+        << "function totpSet(b){var f=b.closest('form'),v=f.totp.value.trim();"
+        << "if(!v){alert('Paste the 2FA secret or an otpauth:// link first.');return;}post('totp-set:'+JSON.stringify({id:f.dataset.id,secret:v}));f.totp.value='';}"
+        << "function totpRemove(b){var f=b.closest('form');if(confirm('Remove the 2FA secret for '+b.dataset.site+'?'))post('totp-set:'+JSON.stringify({id:f.dataset.id,secret:''}));}"
         // Addresses (one profile): fill from the saved JSON, save as JSON, delete.
         << "var ADDR_FIELDS=['name','email','phone','street','city','postcode','country'];"
         << "function addrFill(json){try{var o=JSON.parse(json||'{}')||{};ADDR_FIELDS.forEach(function(k){var i=document.getElementById('addr-'+k);if(i&&typeof o[k]==='string')i.value=o[k];});}catch(_){}}"
@@ -1054,6 +1084,9 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
                 << "<span class=\"badge\">" << (user.empty() ? std::string("no username") : user) << "</span>"
                 << (is_reused ? " <span class=\"badge\" data-health=\"reused\">Reused</span>" : "")
                 << (is_weak ? " <span class=\"badge\" data-health=\"weak\">Weak</span>" : "") << "</div>"
+                << (e.has_totp() ? "<div class=\"muted\" data-totp-id=\"" + id + "\"><span class=\"badge\">2FA</span> <code class=\"totp-code\" aria-label=\"Two-factor code\">------</code> "
+                                   "<span class=\"totp-left\" aria-hidden=\"true\"></span> <button type=\"button\" class=\"btn btn-sm\" onclick=\"totpCopy(this)\" disabled>Copy</button></div>"
+                                 : std::string())
                 << "<div class=\"actions\"><button type=\"button\" class=\"btn\" onclick=\"vEdit(this)\">Edit</button>"
                 << "<button type=\"button\" class=\"btn btn-del\" data-id=\"" << id << "\" data-site=\"" << host
                 << "\" onclick=\"vDelete(this)\">Delete</button></div>"
@@ -1062,7 +1095,12 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
                 << "<input type=\"text\" name=\"user\" value=\"" << user << "\" autocomplete=\"off\">"
                 << "<input type=\"password\" name=\"pass\" placeholder=\"New password (empty keeps it)\" autocomplete=\"off\">"
                 << gen_controls
-                << "<button type=\"submit\" class=\"btn\">Save</button></form></div>";
+                << "<button type=\"submit\" class=\"btn\">Save</button>"
+                << "<input type=\"password\" name=\"totp\" placeholder=\"" << (e.has_totp() ? "Replace the 2FA secret" : "Add 2FA secret or otpauth:// link")
+                << "\" aria-label=\"2FA secret or otpauth link\" autocomplete=\"off\" onkeydown=\"if(event.key==='Enter'){event.preventDefault();totpSet(this);}\">"
+                << "<button type=\"button\" class=\"btn\" onclick=\"totpSet(this)\">" << (e.has_totp() ? "Replace 2FA" : "Add 2FA") << "</button>"
+                << (e.has_totp() ? "<button type=\"button\" class=\"btn btn-del\" data-site=\"" + host + "\" onclick=\"totpRemove(this)\">Remove 2FA</button>" : std::string())
+                << "</form></div>";
         }
         if (!entries.empty() && load_error.empty())
             out << "<div class=\"empty\" id=\"pw-nomatch\" hidden><p class=\"empty-title\" id=\"pw-nomatch-t\"></p>"
