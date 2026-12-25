@@ -197,7 +197,9 @@ static int run_pkg3_tests() {
         CHECK(!has(hy::build_download_row_html({3, "setup.sh", "https://e.org/p", "/d/setup.sh", "downloading", 0.5, 10}), "can run programs"), "no warning while it is still downloading");
         const std::string page = hy::build_downloads_page_html({run}, cfg);
         CHECK(has(page, "a==='open-check'") && has(page, "oa.style.display=''") && !has(page, "confirm("), "the page script reveals the button without a dialog");
-        CHECK(has(hy::build_downloads_rows_json({run}), "\"runnable\":true") && has(hy::build_downloads_rows_json({{4, "a.zip", "u", "/d/a.zip", "completed", 1.0, 1}}), "\"runnable\":false"),
+        const std::vector<hy::DownloadItemInfo> run_rows{run};
+        const std::vector<hy::DownloadItemInfo> zip_rows{{4, "a.zip", "u", "/d/a.zip", "completed", 1.0, 1}};
+        CHECK(has(hy::build_downloads_rows_json(run_rows), "\"runnable\":true") && has(hy::build_downloads_rows_json(zip_rows), "\"runnable\":false"),
               "row json says whether a file is runnable");
         CHECK(has(page, "d.status==='completed'&&d.runnable"), "live rows show the warning too");
     }
