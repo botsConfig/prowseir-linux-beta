@@ -7,6 +7,7 @@
 // kBootUserScript in js_payloads.hpp). Messages follow the "name:payload" convention.
 
 #include <string>
+#include <vector>
 
 namespace horeyeus {
 
@@ -895,6 +896,126 @@ try{
   var A=extractArticle();
   if(!A) return false;
 )JS" + content_scripts_detail::reader_js_part3(back_label);
+}
+
+// ==================== A62: VIDEO SPEED KEYS ====================
+// "[" slower, "]" faster (steps of 0.25, range 0.25..4), "\" back to 1. Acts on the video that is
+// playing (the one that was last interacted with when several play) or else on the last video the
+// user played or clicked; with no such video, while typing in a field, with Ctrl/Alt/Meta held
+// (AltGr is allowed, some keyboards need it for "[" and "]") or when the page already handled the key,
+// the key is left completely alone. Shows a 1 s "1.5x" toast inside a closed shadow root with
+// aria-live. Unlike the other scripts it does not stop at frames: inject it into every frame so
+// embedded players work too (each frame handles its own videos only).
+inline std::string video_speed_js() {
+    return R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.__horeyeusVideoSpeed) return;
+  W.__horeyeusVideoSpeed=true;
+  var last=null,toastHost=null,toastText=null,toastTimer=0;
+  function noteVideo(e){
+    try{
+      var t=e.target;
+      if(t&&t.localName==='video') last=t;
+      else if(t&&t.closest){ var v=t.closest('video'); if(v) last=v; }
+    }catch(_){}
+  }
+  D.addEventListener('play',noteVideo,true);
+  D.addEventListener('playing',noteVideo,true);
+  D.addEventListener('pointerdown',noteVideo,true);
+  D.addEventListener('click',noteVideo,true);
+  function editable(el){
+    try{
+      if(!el||el.nodeType!==1) return false;
+      var t=(el.tagName||'').toUpperCase();
+      if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT') return true;
+      if(el.isContentEditable) return true;
+      var role=el.getAttribute&&el.getAttribute('role');
+      return role==='textbox'||role==='combobox'||role==='searchbox';
+    }catch(_){ return true; }
+  }
+  function typing(e){
+    try{
+      if(D.designMode==='on') return true;
+      var path=e.composedPath?e.composedPath():[];
+      if(path.length&&editable(path[0])) return true;
+      if(editable(e.target)) return true;
+      var a=D.activeElement,g=0;
+      while(a&&g++<20){ if(editable(a)) return true; a=a.shadowRoot?a.shadowRoot.activeElement:null; }
+    }catch(_){ return true; }
+    return false;
+  }
+  function usable(v){
+    try{ return v&&v.isConnected&&v.getClientRects().length>0; }catch(_){ return false; }
+  }
+  function pick(){
+    var vs=D.getElementsByTagName('video'),playing=[];
+    for(var i=0;i<vs.length;i++){
+      var v=vs[i];
+      if(!v.paused&&!v.ended&&v.readyState>2&&usable(v)) playing.push(v);
+    }
+    if(playing.length){
+      if(last&&playing.indexOf(last)>=0) return last;
+      var best=playing[0],area=0;
+      for(var j=0;j<playing.length;j++){
+        var r=playing[j].getBoundingClientRect(),a2=r.width*r.height;
+        if(a2>area){ area=a2; best=playing[j]; }
+      }
+      return best;
+    }
+    return usable(last)?last:null;
+  }
+  function label(rate){ return String(+rate.toFixed(2))+'\u00d7'; }
+  function showToast(text){
+    try{
+      if(!toastHost){
+        toastHost=D.createElement('div');
+        toastHost.setAttribute('style','all:initial!important;position:fixed!important;left:50%!important;bottom:12%!important;'+
+          'transform:translateX(-50%)!important;z-index:2147483647!important;pointer-events:none!important;display:block!important;');
+        var sr=toastHost.attachShadow({mode:'closed'});
+        var st=D.createElement('style');
+        st.textContent='.t{font:600 18px/1 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#fff;background:rgba(20,20,20,.82);'+
+          'padding:10px 16px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35)}';
+        toastText=D.createElement('div');
+        toastText.className='t';
+        toastText.setAttribute('role','status');
+        toastText.setAttribute('aria-live','polite');
+        sr.appendChild(st);
+        sr.appendChild(toastText);
+      }
+      toastText.textContent=text;
+      var fs=D.fullscreenElement||D.webkitFullscreenElement;
+      var parent=(fs&&fs.localName!=='video'&&fs.nodeType===1)?fs:D.documentElement;
+      if(toastHost.parentNode!==parent) parent.appendChild(toastHost);
+      if(toastTimer) W.clearTimeout(toastTimer);
+      toastTimer=W.setTimeout(function(){
+        toastTimer=0;
+        try{ if(toastHost&&toastHost.parentNode) toastHost.parentNode.removeChild(toastHost); }catch(_){}
+      },1000);
+    }catch(_){}
+  }
+  W.addEventListener('keydown',function(e){
+    try{
+      var k=e.key;
+      if(k!=='['&&k!==']'&&k!=='\\') return;
+      if(e.defaultPrevented||e.isComposing) return;
+      var altGr=false;
+      try{ altGr=!!(e.getModifierState&&e.getModifierState('AltGraph')); }catch(_){}
+      if((e.ctrlKey||e.altKey||e.metaKey)&&!altGr) return;
+      if(typing(e)) return;
+      var v=pick();
+      if(!v) return;
+      var rate;
+      if(k==='\\') rate=1;
+      else rate=Math.min(4,Math.max(0.25,Math.round((v.playbackRate+(k===']'?0.25:-0.25))*4)/4));
+      e.preventDefault();
+      last=v;
+      v.playbackRate=rate;
+      showToast(label(v.playbackRate));
+    }catch(_){}
+  },false);
+}catch(_){}
+})();)JS";
 }
 
 }  // namespace horeyeus

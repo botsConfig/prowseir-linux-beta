@@ -132,5 +132,16 @@ static int run_scripts_tests() {
         CHECK(r.find("e.key==='Escape'") != std::string::npos, "Escape still closes the reader");
         for (unsigned char c : t) CHECK(c < 0x80, "translated reader script is ASCII only");
     }
+    // ---- A62 video speed keys ----
+    {
+        const std::string v = video_speed_js();
+        CHECK(v.rfind("(function(){", 0) == 0 && v.find("__horeyeusVideoSpeed") != std::string::npos, "video speed: IIFE with double-injection guard");
+        for (const char* x : {"k!=='['&&k!==']'&&k!=='\\\\'", "0.25", "Math.min(4,", "rate=1", "attachShadow({mode:'closed'})", "aria-live", "setTimeout(function(){",
+                              "},1000)", "\\u00d7", "typing(e)", "e.ctrlKey||e.altKey||e.metaKey", "AltGraph", "if(!v) return;", "e.defaultPrevented"})
+            CHECK(v.find(x) != std::string::npos, std::string("video speed has ") + x);
+        CHECK(v.find("e.stopPropagation") == std::string::npos, "video speed never stops propagation");
+        CHECK(v.find("e.preventDefault()") > v.find("if(!v) return;"), "video speed prevents the key only after finding a video");
+        for (unsigned char c : v) CHECK(c < 0x80, "video speed script is ASCII only");
+    }
     return 0;
 }
