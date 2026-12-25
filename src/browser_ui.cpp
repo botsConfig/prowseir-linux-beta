@@ -12,6 +12,7 @@
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
+#include "ui_sugg.hpp"
 #include "site_prefs.hpp"
 #include "tools_pages.hpp"
 #include "browser_ui.hpp"
@@ -1380,6 +1381,39 @@ void ask_bar_show(GtkWidget* root_box, GtkWidget* after, const std::string& text
     gtk_widget_set_no_show_all(g_ask_bar, 0);
     gtk_widget_show_all(g_ask_bar);
     gtk_widget_set_no_show_all(g_ask_bar, 1);
+}
+
+// [sugg] B93/B63/B83/B86: state of the address-bar suggestion wiring (there is one address bar per process).
+struct SuggState {
+    std::string prev_text;            // entry text before the change being handled
+    bool setting = false;             // true while we insert an inline completion ourselves
+    std::string completed_full;       // entry text right after a completion ("" = none)
+    size_t completed_typed_chars = 0; // characters of it the user typed
+    unsigned long long idle_gen = 0;  // newest scheduled completion; older ones are dropped
+    std::vector<bool> switch_rows;    // per row of the list now shown: "Switch to tab"
+    std::string last_raw, last_url;   // last typed address and what it became (error page search link)
+    long long last_at = 0;
+    bool intranet_bar_shown = false;  // the ask bar now shows our "Did you mean" question
+};
+SuggState g_sugg;
+// What the user typed in the address bar: the entry text without a still-selected inline completion.
+std::string sugg_typed_text(GtkWidget* entry) {
+    const gchar* txt = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(entry));
+    std::string now = txt ? txt : "";
+    if (!g_sugg.completed_full.empty() && now == g_sugg.completed_full) {
+        gint st = 0, en = 0;
+        if (gtk_editable_get_selection_bounds(reinterpret_cast<GtkEditable*>(entry), &st, &en) &&
+            static_cast<size_t>(st) == g_sugg.completed_typed_chars && static_cast<size_t>(en) == sugg_codepoints(now)) {
+            size_t bytes = 0, chars = 0;
+            while (bytes < now.size() && chars < g_sugg.completed_typed_chars) {
+                ++bytes;
+                while (bytes < now.size() && (static_cast<unsigned char>(now[bytes]) & 0xC0) == 0x80) ++bytes;
+                ++chars;
+            }
+            now.resize(bytes);
+        }
+    }
+    return now;
 }
 
 // Short keyword for a search address: the name part of the host ("search.brave.com" -> "brave"), lower case, letters, digits
@@ -4210,6 +4244,14 @@ void BrowserApp::build_window() {
     horeyeus_signal_connect(url_entry_, "populate-popup", reinterpret_cast<GCallback>(+[](GtkEntry*, GtkWidget* popup, gpointer d) {
         if (!popup || !g_type_check_instance_is_a(popup, gtk_menu_shell_get_type())) return;  // touch popovers are not menus
         auto* shell = reinterpret_cast<GtkMenuShell*>(popup);
+        {   // [sugg] A35: "Paste and go" next to the stock Paste entry
+            GtkWidget* pg = gtk_menu_item_new_with_label("Paste and go");
+            g_signal_connect_data(pg, "activate", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer app) {
+                static_cast<BrowserApp*>(app)->sugg_paste_and_go();
+            }), d, nullptr, 0);
+            gtk_widget_show(pg);
+            gtk_menu_shell_append(shell, pg);
+        }
         GtkWidget* sep = gtk_separator_menu_item_new();
         gtk_widget_show(sep);
         gtk_menu_shell_append(shell, sep);
@@ -4219,6 +4261,16 @@ void BrowserApp::build_window() {
         }), d, nullptr, 0);
         gtk_widget_show(mi);
         gtk_menu_shell_append(shell, mi);
+    }), this);
+    // [sugg] A35: Ctrl+Shift+V in the address bar = Paste and go (the key has no other use; a handler of its own so the
+    // suggestion key handler above stays untouched).
+    horeyeus_signal_connect(url_entry_, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* event, gpointer d) -> gboolean {
+        guint keyval = 0, state = 0;
+        gdk_event_get_keyval(event, &keyval);
+        gdk_event_get_state(event, &state);
+        if ((state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK)) != (GDK_CONTROL_MASK | GDK_SHIFT_MASK) || gdk_keyval_to_lower(keyval) != 0x076) return 0;
+        static_cast<BrowserApp*>(d)->sugg_paste_and_go();
+        return 1;
     }), this);
     // Click the address bar when it is not already focused: select all its text (like other browsers), so a
     // click-then-type replaces the URL. Once focused, further clicks place the caret normally.
@@ -6411,8 +6463,16 @@ bool BrowserApp::host_in_history(const std::string& host) {
 // clearnet request. The + button, Ctrl+T, links, history and bookmarks never ask.
 void BrowserApp::navigate_typed(const std::string& raw_input) {
     // Search keywords ("w rust lang"): expanded before the usual address and search rules.
+    if (g_sugg.intranet_bar_shown) { ask_bar_hide(); g_sugg.intranet_bar_shown = false; }  // [sugg] B83: a new address ends the old question
     const std::optional<std::string> keyword_url = expand_keyword(parse_keywords(config_.search_keywords), raw_input);
-    const std::string url = keyword_url ? *keyword_url : normalize_user_input(raw_input, config_);
+    // [sugg] A97: a bookmark keyword ("wiki rust") counts only on an exact first-word match and after the search keywords.
+    const std::optional<std::string> bookmark_url = keyword_url ? std::nullopt : bookmarks_.expand_keyword(raw_input);
+    const std::string url = keyword_url ? *keyword_url : bookmark_url ? normalize_user_input(*bookmark_url, config_) : normalize_user_input(raw_input, config_);
+    if (!keyword_url && !bookmark_url) {  // [sugg] B86: what was typed, for the error page's search link
+        g_sugg.last_raw = raw_input.substr(0, 400);
+        g_sugg.last_url = url;
+        g_sugg.last_at = static_cast<long long>(std::time(nullptr));
+    }
     const std::string host = site_modes::host_of_url(url);
     // The project's own site (account, forum, extensions market) shares the account session with the browser. In an
     // isolated or Tor tab that session is not there, so sign-in and the browser-only pages fail: a site rule or the
@@ -6426,6 +6486,51 @@ void BrowserApp::navigate_typed(const std::string& raw_input) {
         if (mode == "iso" || mode == "tor") return;  // the rebuilt tab already loads the URL
     }
     navigate_active(url);
+    if (!keyword_url && !bookmark_url) sugg_offer_intranet(raw_input, url);  // [sugg] B83
+}
+
+// [sugg] B63: the open tab a "Switch to tab" row stands for: not the current tab, never a Tor or isolated one.
+BrowserTab* BrowserApp::sugg_switch_target(const std::string& url) {
+    if (config_.tor_whole_browser) return nullptr;
+    for (const auto& t : tabs_) {
+        if (t.get() == current_tab_ || t->tor_enabled || t->isolated || t->uri.empty()) continue;
+        if (mark_open_tabs({url}, {t->uri})[0]) return t.get();
+    }
+    return nullptr;
+}
+
+// [sugg] A35: "Paste and go": the clipboard text, cleaned (joined broken URL, first URL of a longer text), opened as if typed.
+void BrowserApp::sugg_paste_and_go() {
+    GtkClipboard* cb = gtk_clipboard_get(gdk_atom_intern("CLIPBOARD", 0));
+    if (!cb) return;
+    struct Ctx { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
+    gtk_clipboard_request_text(cb, +[](GtkClipboard*, const gchar* text, gpointer d) {
+        std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
+        if (!c->alive || !c->alive->load()) return;
+        std::string raw = text ? text : "";
+        if (raw.size() > 20000) {
+            size_t cut = 20000;
+            while (cut > 0 && (static_cast<unsigned char>(raw[cut]) & 0xC0) == 0x80) --cut;
+            raw.resize(cut);
+        }
+        const std::string clean = clean_pasted_input(raw);
+        if (clean.empty()) { c->app->show_status_toast("Nothing to paste and go: the clipboard has no text."); return; }
+        c->app->url_suggest_hide();
+        c->app->url_suggest_quiet_ = true;
+        gtk_entry_set_text(reinterpret_cast<GtkEntry*>(c->app->url_entry_), clean.c_str());
+        c->app->url_suggest_quiet_ = false;
+        c->app->navigate_typed(clean);
+    }, new Ctx{this, app_alive_flag()});
+}
+
+// [sugg] B83: after ONE plain word went to the search engine, ask whether a machine of that name on the local network was meant.
+// It only asks; nothing is opened until the button is pressed.
+void BrowserApp::sugg_offer_intranet(const std::string& raw_input, const std::string& url) {
+    if (!current_tab_ || current_tab_->tor_enabled || config_.tor_whole_browser) return;
+    const auto cand = sugg_intranet_offer(raw_input, url, config_.search_url_for(url_encode(sugg_trim(raw_input))));
+    if (!cand) return;
+    g_sugg.intranet_bar_shown = true;
+    ask_bar_show(root_box_, site_bar_, "Did you mean " + *cand + " ?", "Open", [this, target = cand->substr(7)]() { navigate_typed(target); });  // "router/" is the typed form of http://router/ (a bare http://router/ would be searched)
 }
 
 bool BrowserApp::apply_site_mode_to_tab(BrowserTab* tab, const std::string& mode, const std::string& url) {
@@ -8124,7 +8229,8 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
         reinterpret_cast<GCallback>(+[](WebKitDownload* dl, const gchar* suggested, gpointer d) -> gboolean {
             auto* c = static_cast<DlCtx*>(d);
             if (!c || !c->alive || !c->alive->load()) return 0;
-            fs::path dest = port::unique_download_path(c->app->config_.download_folder(platform::downloads_dir()), suggested ? suggested : "");
+            // [sugg] B54: the suggested name keeps letters of every alphabet; "../", device names and control characters are made safe.
+            fs::path dest = sugg_safe_download_path(c->app->config_.download_folder(platform::downloads_dir()), suggested ? suggested : "");
             if (c->app->config_.ask_download_location) {
                 // Ask where to save: a modal save dialog, started in the download folder with the suggested name.
                 GtkFileChooserNative* dlg = gtk_file_chooser_native_new("Save download", reinterpret_cast<GtkWindow*>(c->app->window_),
@@ -8360,10 +8466,51 @@ void BrowserApp::on_url_activate(GtkEntry* entry, gpointer data) {
 // Text the browser sets itself (the entry is not focused then) shows nothing.
 void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
+    // [sugg] B93: an inline completion we insert ourselves is not a user edit; remember the text before every change.
+    if (g_sugg.setting) return;
+    const std::string sugg_prev = g_sugg.prev_text;
+    {
+        const gchar* t0 = gtk_entry_get_text(entry);
+        g_sugg.prev_text = t0 ? t0 : "";
+    }
+    if (g_sugg.prev_text != g_sugg.completed_full) g_sugg.completed_full.clear();
     if (!app->url_suggest_pop_) return;
     if (app->url_suggest_quiet_ || !gtk_widget_has_focus(reinterpret_cast<GtkWidget*>(entry))) { app->url_suggest_hide(); return; }
     const gchar* txt = gtk_entry_get_text(entry);
     const std::string typed = txt ? txt : "";
+    // [sugg] B93: complete the typed host as a SELECTED suffix, decided once the entry has settled (cursor and selection
+    // are only right after the change). Only plain typing at the end; never while deleting, pasting, or in a Tor/isolated tab.
+    {
+        struct InlineMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; unsigned long long gen; std::string prev, now; };
+        const unsigned long long igen = ++g_sugg.idle_gen;
+        if (sugg_is_typing_append(sugg_prev, typed))
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<InlineMsg> m(static_cast<InlineMsg*>(d));
+                if (!m->alive || !m->alive->load()) return 0;
+                BrowserApp* a = m->app;
+                if (m->gen != g_sugg.idle_gen || !a->url_entry_ || !gtk_widget_has_focus(a->url_entry_) || a->url_suggest_sel_ >= 0) return 0;
+                const gchar* now = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(a->url_entry_));
+                if (m->now != (now ? now : "")) return 0;  // the text moved on
+                auto* ed = reinterpret_cast<GtkEditable*>(a->url_entry_);
+                gint st = 0, en = 0;
+                const bool has_sel = gtk_editable_get_selection_bounds(ed, &st, &en) != 0;
+                const gint chars = static_cast<gint>(sugg_codepoints(m->now));
+                const bool at_end = gtk_editable_get_position(ed) == chars;
+                const bool priv = a->current_tab_ && (a->current_tab_->tor_enabled || a->current_tab_->isolated);
+                const std::string tail = sugg_inline_tail(m->prev, m->now, priv, a->config_.tor_whole_browser, at_end, has_sel,
+                                                          sugg_visit_counts(a->privacy_.history()));
+                if (tail.empty()) return 0;
+                g_sugg.setting = true;
+                gint pos = chars;
+                gtk_editable_insert_text(ed, tail.c_str(), -1, &pos);
+                gtk_editable_select_region(ed, chars, -1);  // selected: typing on replaces it, Backspace removes it
+                g_sugg.setting = false;
+                g_sugg.prev_text = m->now + tail;
+                g_sugg.completed_full = g_sugg.prev_text;
+                g_sugg.completed_typed_chars = static_cast<size_t>(chars);
+                return 0;
+            }, new InlineMsg{app, app_alive_flag(), igen, sugg_prev, typed});
+    }
     std::vector<SuggestBookmark> marks;
     for (const auto& b : app->bookmarks_.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
     std::vector<Suggestion> rows = suggest_combined(app->privacy_.history(), marks, typed, 8);
@@ -8390,8 +8537,7 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
             BrowserApp* a = m->app;
             if (m->gen != a->url_suggest_gen_ || a->url_suggest_quiet_ || a->url_suggest_sel_ >= 0 || !a->url_entry_ ||
                 !gtk_widget_has_focus(a->url_entry_)) return 0;
-            const gchar* now = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(a->url_entry_));
-            if (m->typed != (now ? now : "")) return 0;
+            if (m->typed != sugg_typed_text(a->url_entry_)) return 0;  // [sugg] the typed part, without a selected completion
             if (!web_suggest_wanted(a->config_, m->typed, a->current_tab_ && a->current_tab_->tor_enabled) ||
                 !should_query_web_suggest(m->typed, a->current_tab_ && (a->current_tab_->tor_enabled || a->current_tab_->isolated))) return 0;
             const std::vector<Suggestion> merged = suggest_merge_web(a->url_suggest_local_, m->web, m->typed, 8);
@@ -8418,6 +8564,19 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows, bool anim
     g_list_free(kids);
     url_suggest_values_.clear();
     url_suggest_sel_ = -1;
+    {
+        // [sugg] B63: a page that is already open in another tab shows "Switch to tab" and activates that tab. Tor and
+        // isolated tabs are never a target and the current tab is not offered to itself.
+        std::vector<std::string> vals, open_urls;
+        std::vector<bool> ok;
+        for (const Suggestion& s : rows) {
+            vals.push_back(s.value);
+            ok.push_back((s.kind == SuggestKind::Page || s.kind == SuggestKind::Bookmark) && is_history_web_url(s.value));
+        }
+        if (!config_.tor_whole_browser)
+            for (const auto& t : tabs_) if (t.get() != current_tab_ && !t->tor_enabled && !t->isolated && !t->uri.empty()) open_urls.push_back(t->uri);
+        g_sugg.switch_rows = sugg_switch_rows(vals, ok, open_urls);
+    }
     struct Pick { BrowserApp* app; size_t index; };
     for (size_t i = 0; i < rows.size(); ++i) {
         const Suggestion& s = rows[i];
@@ -8431,6 +8590,7 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows, bool anim
                            : s.kind == SuggestKind::Bookmark ? "star" : "search";
         const char* kind = s.kind == SuggestKind::Past ? "Past search" : s.kind == SuggestKind::Page ? "Page"
                            : s.kind == SuggestKind::Bookmark ? "Bookmark" : "Suggested";
+        if (i < g_sugg.switch_rows.size() && g_sugg.switch_rows[i]) kind = "Switch to tab";  // [sugg] B63
         GtkWidget* b = gtk_button_new();
         gtk_widget_set_can_focus(b, 0);  // a click must not pull the keyboard out of the entry
         gtk_widget_set_focus_on_click(b, 0);
@@ -8509,6 +8669,15 @@ void BrowserApp::url_suggest_pick(size_t index) {
     if (index >= url_suggest_values_.size()) return;
     const std::string target = url_suggest_values_[index];  // copy: the rows are rebuilt while navigating
     url_suggest_hide();
+    if (index < g_sugg.switch_rows.size() && g_sugg.switch_rows[index]) {
+        // [sugg] B63: "Switch to tab" row: activate the open tab; if it is gone by now, open the page as usual.
+        if (BrowserTab* t = sugg_switch_target(target)) {
+            url_suggest_quiet_ = true;  // select_tab writes the tab's address into the entry
+            select_tab(t);
+            url_suggest_quiet_ = false;
+            return;
+        }
+    }
     url_suggest_quiet_ = true;
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(url_entry_), target.c_str());
     url_suggest_quiet_ = false;
@@ -10549,7 +10718,12 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
             }
         }
     }
-    const std::string html = build_load_error_page_html(app->config_, uri, msg);
+    // [sugg] B86: when the failed address is what the user just typed, the page offers to search for that text instead.
+    const std::string typed_for_err = sugg_typed_for_error(uri, g_sugg.last_url, g_sugg.last_raw, static_cast<long long>(std::time(nullptr)), g_sugg.last_at);
+    const std::string html = typed_for_err.empty()
+        ? build_load_error_page_html(app->config_, uri, msg)
+        : build_load_error_page_html(app->config_, uri, msg, typed_for_err, settings_engine_name(app->config_),
+                                     app->config_.search_url_for(url_encode(typed_for_err)));
     g_object_set_data(view, "pw-error-page", reinterpret_cast<gpointer>(static_cast<intptr_t>(1)));  // 2 once the error page commits
     webkit_web_view_load_html(view, html.c_str(), uri.c_str());
     app->show_status_toast("Page did not load: " + msg);

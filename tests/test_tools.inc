@@ -1,6 +1,7 @@
 // Tests for ideas unit "tools". Included by tests/test_suite.cpp after the CHECK macro.
 // Include the headers under test here, the same way test_suite.cpp does.
 #include "../src/tools_pages.hpp"
+#include "../src/ui_sugg.hpp"
 
 static size_t tools_count(const std::string& hay, const std::string& needle) {
     size_t n = 0;
@@ -553,6 +554,90 @@ static int tools_test_privacy_report() {
     return 0;
 }
 
+// [sugg] address-bar suggestion wiring: pure rules in src/ui_sugg.hpp.
+static int tools_test_sugg_inline() {
+    using namespace horeyeus;
+    const std::vector<std::pair<std::string, int>> visits = {{"https://github.com/a", 3}, {"https://www.gitlab.com/", 1}, {"https://example.org/", 5}};
+    CHECK(sugg_is_typing_append("gi", "git"), "typing one character at the end is typing");
+    CHECK(sugg_is_typing_append("", "g"), "the first character is typing");
+    CHECK(!sugg_is_typing_append("git", "gi"), "deleting is not typing");
+    CHECK(!sugg_is_typing_append("github.com/", "git"), "deleting a selected completion is not typing");
+    CHECK(!sugg_is_typing_append("gi", "github"), "a paste is not typing");
+    CHECK(!sugg_is_typing_append("git", "git"), "no change is not typing");
+    CHECK(!sugg_is_typing_append("ab", "xab"), "an edit at the start is not typing");
+    CHECK(sugg_is_typing_append("caf", "caf\xC3\xA9"), "one non-ASCII character is one typed character");
+    CHECK(sugg_codepoints("caf\xC3\xA9") == 4, "code points are counted, not bytes");
+    CHECK(sugg_inline_tail("gi", "git", false, false, true, false, visits) == "hub.com/", "typing 'git' completes the visited host");
+    CHECK(sugg_inline_tail("ww", "www", false, false, true, false, visits).empty(), "'www' alone completes nothing");
+    CHECK(sugg_inline_tail("www.gi", "www.git", false, false, true, false, visits) == "hub.com/" ||
+          sugg_inline_tail("www.gi", "www.git", false, false, true, false, visits) == "lab.com/", "a typed www. stays");
+    CHECK(sugg_inline_tail("Gi", "GiT", false, false, true, false, visits) == "hub.com/", "typed letters keep their case; only the tail is added");
+    CHECK(sugg_inline_tail("gi", "git", true, false, true, false, visits).empty(), "never in a Tor or isolated tab");
+    CHECK(sugg_inline_tail("gi", "git", false, true, true, false, visits).empty(), "never while Tor mode covers the whole browser");
+    CHECK(sugg_inline_tail("gi", "git", false, false, false, false, visits).empty(), "never when the cursor is not at the end");
+    CHECK(sugg_inline_tail("gi", "git", false, false, true, true, visits).empty(), "never over an existing selection");
+    CHECK(sugg_inline_tail("github.com/", "git", false, false, true, false, visits).empty(), "never right after a deletion");
+    CHECK(sugg_inline_tail("gi", "github", false, false, true, false, visits).empty(), "never after a paste");
+    CHECK(sugg_inline_tail("gi", "git", false, false, true, false, {}).empty(), "no history, no completion");
+    CHECK(sugg_inline_tail("do", "doc", false, false, true, false, visits).empty(), "no visited host starts with the text");
+    CHECK(sugg_completion_tail("git", "github.com/") == "hub.com/" && sugg_completion_tail("git", "git").empty() &&
+          sugg_completion_tail("git", "gxthub.com/").empty(), "completion tail rules");
+    const auto counts = sugg_visit_counts({"https://a.org/", "https://b.org/", "https://a.org/", "", "https://a.org/"});
+    CHECK(counts.size() == 2 && counts[0].first == "https://a.org/" && counts[0].second == 3 && counts[1].second == 1, "visit counts per address, first-seen order");
+    return 0;
+}
+
+static int tools_test_sugg_switch_and_hints() {
+    using namespace horeyeus;
+    const std::vector<std::string> vals = {"https://www.Example.com/a#frag", "https://other.org/", "https://example.com/a", "github rust"};
+    const std::vector<bool> ok = {true, true, false, false};
+    const auto marks = sugg_switch_rows(vals, ok, {"http://example.com/a/", "about:blank"});
+    CHECK(marks.size() == 4 && marks[0] && !marks[1] && !marks[2] && !marks[3], "switch-to-tab marks only eligible rows whose page is open");
+    CHECK(!sugg_switch_rows(vals, ok, {})[0], "no open tabs, no marks");
+    UserConfig cfg;
+    const std::string word_search = cfg.search_url_for(url_encode("router"));
+    CHECK(sugg_intranet_offer("router", word_search, word_search) == std::optional<std::string>("http://router/"), "a single word that was searched is offered as an intranet name");
+    CHECK(sugg_intranet_offer("  router ", word_search, word_search).has_value(), "the offer ignores surrounding spaces");
+    CHECK(!sugg_intranet_offer("router", "https://router.example/", word_search).has_value(), "no offer when the input did not become the search");
+    CHECK(!sugg_intranet_offer("two words", cfg.search_url_for(url_encode("two words")), cfg.search_url_for(url_encode("two words"))).has_value(), "no offer for several words");
+    CHECK(!sugg_intranet_offer("Router", cfg.search_url_for(url_encode("Router")), cfg.search_url_for(url_encode("Router"))).has_value(), "no offer for a capitalised word");
+    CHECK(normalize_browser_input("router/", cfg) == "http://router/", "typing the offered name with a slash opens the intranet address");
+    CHECK(clean_pasted_input("  hello world \n") == "hello world", "paste and go trims the clipboard text");
+    CHECK(clean_pasted_input("see https://example.org/x for more") == "https://example.org/x", "paste and go takes the first address of a longer text");
+    CHECK(clean_pasted_input("  \n ").empty(), "paste and go of blank text does nothing");
+    const long long t0 = 1000;
+    CHECK(sugg_typed_for_error("https://nosuch.invalid/", "https://nosuch.invalid", " nosuch.invalid ", t0 + 5, t0) == "nosuch.invalid", "error page: the typed text, trimmed, trailing slash ignored");
+    CHECK(sugg_typed_for_error("https://other.org/", "https://nosuch.invalid", "nosuch.invalid", t0 + 5, t0).empty(), "error page: another address shows no search link");
+    CHECK(sugg_typed_for_error("https://nosuch.invalid/", "https://nosuch.invalid", "nosuch.invalid", t0 + 4000, t0).empty(), "error page: an old typed text is forgotten");
+    CHECK(sugg_typed_for_error("", "", "x", t0, t0).empty(), "error page: nothing without an address");
+    const std::string long_typed(300, 'a');
+    CHECK(sugg_typed_for_error("https://a/", "https://a/", long_typed, t0, t0).size() == 200, "error page: typed text is capped");
+    const std::string cut = sugg_typed_for_error("https://a/", "https://a/", std::string(199, 'a') + "\xC3\xA9\xC3\xA9", t0, t0);
+    CHECK(cut.size() == 199, "error page: the cap never cuts a UTF-8 character");
+    return 0;
+}
+
+static int tools_test_sugg_download_name() {
+    using namespace horeyeus;
+    const std::filesystem::path dir = platform::temp_root_dir() / "sugg-dl-test";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    const auto name_of = [&](const std::string& s) { return sugg_safe_download_path(dir, s).filename().string(); };
+    CHECK(name_of("\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 2026.pdf") == "\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 2026.pdf", "a Cyrillic name with a space survives");
+    CHECK(name_of("../../x") == "x", "path parts are dropped");
+    CHECK(name_of("..\\..\\evil.exe") == "evil.exe", "backslash path parts are dropped");
+    CHECK(name_of("CON.txt") == "_CON.txt" && name_of("nul") == "_nul" && name_of("com1.log") == "_com1.log", "device names are made safe");
+    CHECK(name_of(std::string("a\x01" "b\x7f" "c.txt")) == "abc.txt", "control characters are removed");
+    CHECK(name_of("a<b>:c|d.txt") == "a_b__c_d.txt", "characters Windows forbids become underscores");
+    CHECK(name_of("") == "horeyeus-download.bin" && name_of("...") == "download", "empty and dot-only names get a fallback");
+    CHECK(name_of(std::string(300, 'z') + ".pdf").size() <= 200 && name_of(std::string(300, 'z') + ".pdf").find(".pdf") != std::string::npos, "long names are cut but keep the extension");
+    std::filesystem::create_directories(dir, ec);
+    { std::ofstream(dir / "a.txt") << "x"; }
+    CHECK(name_of("a.txt") == "a-1.txt", "an existing file gets name-1.ext");
+    std::filesystem::remove_all(dir, ec);
+    return 0;
+}
+
 static int run_tools_tests() {
     if (int r = tools_test_source_view()) return r;
     if (int r = tools_test_recently_closed()) return r;
@@ -564,5 +649,8 @@ static int run_tools_tests() {
     if (int r = tools_test_cookies()) return r;
     if (int r = tools_test_qr()) return r;
     if (int r = tools_test_privacy_report()) return r;
+    if (int r = tools_test_sugg_inline()) return r;
+    if (int r = tools_test_sugg_switch_and_hints()) return r;
+    if (int r = tools_test_sugg_download_name()) return r;
     return 0;
 }

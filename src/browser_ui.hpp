@@ -395,6 +395,10 @@ private:
     GtkWidget* site_bar_noask_ = nullptr;
     std::string site_bar_url_, site_bar_host_;
     void navigate_typed(const std::string& raw_input);
+    // [sugg] B63/A35/B83: switch-to-tab target, paste and go, intranet hint (bodies next to navigate_typed).
+    BrowserTab* sugg_switch_target(const std::string& url);
+    void sugg_paste_and_go();
+    void sugg_offer_intranet(const std::string& raw_input, const std::string& url);
     void show_site_mode_bar(const std::string& url, const std::string& host);
     void answer_site_mode_bar(const std::string& mode);
     bool apply_site_mode_to_tab(BrowserTab* tab, const std::string& mode, const std::string& url);
