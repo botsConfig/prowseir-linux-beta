@@ -457,15 +457,18 @@ try{
 // elements: title, byline, paragraphs, headings, images and figures, lists, quotes, code blocks and
 // links. No script, style, event-handler attribute or other attribute of the page is copied; link
 // targets are limited to http, https and mailto and image sources to http, https and data:image.
-// The "Back to page" button (or Escape) removes the layer and the original page is exactly as it was.
+// The back button (label from `back_label`, default "Back to page") or Escape removes the layer and the original
+// page is exactly as it was. The bar also has A- / A+ (5 text sizes) and Narrow / Wide (5 line lengths), kept in
+// sessionStorage for the session (access is guarded, a page may deny storage).
 namespace content_scripts_detail {
 
-inline std::string reader_js_part1() {
-    return R"JS((function(){
-try{
-  var W=window,D=document;
-  if(W.top!==W) return false;
-  if(D.getElementById('__horeyeus_reader_root')) return true;
+// The article finder shared by the reader view and page_to_markdown_js: a JS function declaration
+// `extractArticle()` (needs W and D in scope) that returns false or {title, byline, content} where
+// content is a detached <div> of freshly built, sanitised elements.
+inline std::string article_js_part1() {
+    return R"JS(
+  function extractArticle(){
+  try{
   var body=D.body,html=D.documentElement;
   if(!body||!html) return false;
   var MAXN=40000,visited=0;
@@ -570,7 +573,7 @@ try{
 )JS";
 }
 
-inline std::string reader_js_part2() {
+inline std::string article_js_part2() {
     return R"JS(
   // ---- 3. rebuild the article from fresh elements ----
   var BLOCKQ='p,div,ul,ol,li,h1,h2,h3,h4,h5,h6,blockquote,pre,figure,table,section,article,hr';
@@ -737,12 +740,16 @@ inline std::string reader_js_part2() {
   var content=D.createElement('div');
   walk(cand,content,0);
   if(txt(content.textContent).length<500) return false;
+  return {title:title,byline:byline,content:content};
+  }catch(_){ return false; }
+  }
 )JS";
 }
 
-inline std::string reader_js_part3() {
-    return R"JS(
+inline std::string reader_js_part3(const std::string& back_label) {
+    return std::string(R"JS(
   // ---- 4. show it in a separate layer ----
+  var body=D.body,html=D.documentElement,title=A.title,byline=A.byline,content=A.content;
   var host=D.createElement('div');
   host.id='__horeyeus_reader_root';
   var rtl=false;
@@ -751,28 +758,33 @@ inline std::string reader_js_part3() {
     'right:0!important;bottom:0!important;z-index:2147483647!important;direction:'+(rtl?'rtl':'ltr')+'!important;');
   host.setAttribute('lang',html.getAttribute('lang')||'');
   var root=host.attachShadow({mode:'closed'});
+  var SANS='system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
   var st=D.createElement('style');
   st.textContent=
     ':host{color-scheme:light dark}'+
     '*{box-sizing:border-box}'+
     '.scroller{position:absolute;top:0;left:0;right:0;bottom:0;overflow:auto;background:#fff;color:#1d1d1f;-webkit-text-size-adjust:100%}'+
-    '.bar{position:sticky;top:0;display:flex;padding:10px 16px;background:#fff;border-bottom:1px solid rgba(128,128,128,.3);'+
-      'font:14px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;z-index:1}'+
-    '.back{font:inherit;color:inherit;background:transparent;border:1px solid rgba(128,128,128,.55);border-radius:6px;padding:6px 12px;cursor:pointer}'+
-    '.back:hover,.back:focus-visible{background:rgba(128,128,128,.18)}'+
-    'article{max-width:68ch;margin:0 auto;padding:32px 20px 96px;font:19px/1.7 Charter,"Iowan Old Style",Georgia,"Times New Roman",serif;overflow-wrap:break-word}'+
-    'h1.title{font:700 2rem/1.25 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;margin:0 0 .4em}'+
-    '.byline{font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;opacity:.7;margin:0 0 2em}'+
-    'h2,h3,h4,h5,h6{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;line-height:1.3;margin:1.8em 0 .6em}'+
-    'h2{font-size:1.5rem}h3{font-size:1.25rem}h4,h5,h6{font-size:1.05rem}'+
+    '.bar{position:sticky;top:0;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 16px;background:#fff;'+
+      'border-bottom:1px solid rgba(128,128,128,.3);font:14px/1.3 '+SANS+';z-index:1}'+
+    '.ctl{display:flex;flex-wrap:wrap;gap:6px;margin-inline-start:auto}'+
+    '.back,.opt{font:inherit;color:inherit;background:transparent;border:1px solid rgba(128,128,128,.55);border-radius:6px;padding:6px 12px;cursor:pointer}'+
+    '.opt{min-width:2.6em;padding:6px 10px}'+
+    '.back:hover,.back:focus-visible,.opt:hover,.opt:focus-visible{background:rgba(128,128,128,.18)}'+
+    '.opt:disabled{opacity:.4;cursor:default;background:transparent}'+
+    'article{max-width:var(--mw,68ch);margin:0 auto;padding:32px 20px 96px;font-family:Charter,"Iowan Old Style",Georgia,"Times New Roman",serif;'+
+      'font-size:var(--fs,19px);line-height:1.7;overflow-wrap:break-word}'+
+    'h1.title{font:700 1.7em/1.25 '+SANS+';margin:0 0 .4em}'+
+    '.byline{font:.75em/1.4 '+SANS+';opacity:.7;margin:0 0 2em}'+
+    'h2,h3,h4,h5,h6{font-family:'+SANS+';line-height:1.3;margin:1.8em 0 .6em}'+
+    'h2{font-size:1.3em}h3{font-size:1.15em}h4,h5,h6{font-size:1em}'+
     'p{margin:0 0 1.1em}'+
     'a{color:#0b57d0;text-decoration:underline}'+
     'img{max-width:100%;height:auto;display:block;margin:1.2em auto}'+
     'p img{display:inline;margin:0}'+
     'figure{margin:1.5em 0}'+
-    'figcaption{font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;opacity:.7;text-align:center}'+
+    'figcaption{font:.75em/1.4 '+SANS+';opacity:.7;text-align:center}'+
     'blockquote{margin:1.2em 0;padding:.1em 1.2em;border-inline-start:3px solid rgba(128,128,128,.5);opacity:.9}'+
-    'pre{overflow:auto;padding:14px 16px;background:rgba(128,128,128,.14);border-radius:6px;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:1.2em 0}'+
+    'pre{overflow:auto;padding:14px 16px;background:rgba(128,128,128,.14);border-radius:6px;font:.75em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:1.2em 0}'+
     'code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:rgba(128,128,128,.14);padding:.1em .3em;border-radius:3px}'+
     'pre code{background:none;padding:0;font-size:inherit}'+
     'ul,ol{margin:0 0 1.1em;padding-inline-start:1.6em}li{margin:.3em 0}'+
@@ -782,11 +794,53 @@ inline std::string reader_js_part3() {
   scroller.className='scroller';
   var bar=D.createElement('div');
   bar.className='bar';
-  var btn=D.createElement('button');
-  btn.type='button';
-  btn.className='back';
-  btn.textContent='Back to page';
+  function button(cls,label,aria){
+    var b=D.createElement('button');
+    b.type='button';
+    b.className=cls;
+    b.textContent=label;
+    if(aria) b.setAttribute('aria-label',aria);
+    return b;
+  }
+  var btn=button('back',)JS") + content_scripts_detail::js_literal(back_label) + R"JS(,'');
+  var ctl=D.createElement('div');
+  ctl.className='ctl';
+  ctl.setAttribute('role','group');
+  ctl.setAttribute('aria-label','Reading options');
+  var bSmaller=button('opt','A\u2212','Smaller text');
+  var bLarger=button('opt','A+','Larger text');
+  var bNarrow=button('opt','Narrow','Narrower lines');
+  var bWide=button('opt','Wide','Wider lines');
+  ctl.appendChild(bSmaller); ctl.appendChild(bLarger); ctl.appendChild(bNarrow); ctl.appendChild(bWide);
   bar.appendChild(btn);
+  bar.appendChild(ctl);
+  // Text size and line length: 5 steps each, remembered for the session (storage may be denied).
+  var SIZES=[16,18,19,21,24],WIDTHS=[48,58,68,80,96],KEY_S='__horeyeus_reader_size',KEY_W='__horeyeus_reader_width';
+  function load(k){
+    try{
+      var v=parseInt(W.sessionStorage.getItem(k),10);
+      if(v>=0&&v<=4) return v;
+    }catch(_){}
+    return 2;
+  }
+  function save(k,v){ try{ W.sessionStorage.setItem(k,String(v)); }catch(_){} }
+  var si=load(KEY_S),wi=load(KEY_W);
+  function applyView(){
+    scroller.style.setProperty('--fs',SIZES[si]+'px');
+    scroller.style.setProperty('--mw',WIDTHS[wi]+'ch');
+    bSmaller.disabled=si<=0; bLarger.disabled=si>=4;
+    bNarrow.disabled=wi<=0; bWide.disabled=wi>=4;
+  }
+  function step(which,d){
+    if(which==='s') si=Math.max(0,Math.min(4,si+d)); else wi=Math.max(0,Math.min(4,wi+d));
+    save(which==='s'?KEY_S:KEY_W,which==='s'?si:wi);
+    applyView();
+  }
+  bSmaller.addEventListener('click',function(){ step('s',-1); },false);
+  bLarger.addEventListener('click',function(){ step('s',1); },false);
+  bNarrow.addEventListener('click',function(){ step('w',-1); },false);
+  bWide.addEventListener('click',function(){ step('w',1); },false);
+  applyView();
   var article=D.createElement('article');
   var h=D.createElement('h1');
   h.className='title';
@@ -831,9 +885,16 @@ inline std::string reader_js_part3() {
 
 }  // namespace content_scripts_detail
 
-inline std::string reader_extract_js() {
-    return content_scripts_detail::reader_js_part1() + content_scripts_detail::reader_js_part2() +
-           content_scripts_detail::reader_js_part3();
+inline std::string reader_extract_js(const std::string& back_label = "Back to page") {
+    return std::string("(function(){\nvar W=window,D=document;") + content_scripts_detail::article_js_part1() +
+           content_scripts_detail::article_js_part2() +
+           R"JS(
+try{
+  if(W.top!==W) return false;
+  if(D.getElementById('__horeyeus_reader_root')) return true;
+  var A=extractArticle();
+  if(!A) return false;
+)JS" + content_scripts_detail::reader_js_part3(back_label);
 }
 
 }  // namespace horeyeus

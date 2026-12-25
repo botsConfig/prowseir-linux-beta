@@ -99,7 +99,7 @@ static int run_scripts_tests() {
             CHECK(r.find(skip) != std::string::npos, std::string("reader skips ") + skip);
         for (const char* el : {"createElement('p')", "createElement('figure')", "createElement('blockquote')", "createElement('pre')",
                                "createElement('figcaption')", "createElement(tag)", "createElement('h'+", "createElement('hr')", "createElement('img')",
-                               "createElement('a')", "'Back to page'"})
+                               "createElement('a')", "\"Back to page\""})
             CHECK(r.find(el) != std::string::npos, std::string("reader builds ") + el);
         CHECK(r.find("byline") != std::string::npos && r.find("[rel=\"author\"]") != std::string::npos, "reader finds a byline");
         CHECK(r.find("prefers-color-scheme:dark") != std::string::npos, "reader respects prefers-color-scheme");
@@ -116,6 +116,21 @@ static int run_scripts_tests() {
         CHECK(r.find("e.key==='Escape'") != std::string::npos && r.find("btn.addEventListener('click'") != std::string::npos,
               "reader has a Back to page control and Escape");
         for (unsigned char c : r) CHECK(c < 0x80, "reader script is ASCII only");
+    }
+    // ---- B85 reader controls and translated label ----
+    {
+        const std::string r = reader_extract_js();
+        const std::string t = reader_extract_js("Zp\xC4\x9Bt na str\xC3\xA1nku \"</script>");
+        CHECK(t.find("Zp\\u011bt na str\\u00e1nku \\\"\\u003c/script\\u003e") != std::string::npos, "reader label is escaped into the script");
+        CHECK(t.find("</script>") == std::string::npos, "reader label cannot close a script element");
+        for (const char* x : {"Smaller text", "Larger text", "Narrower lines", "Wider lines", "sessionStorage", "SIZES=[16,18,19,21,24]",
+                              "WIDTHS=[48,58,68,80,96]", "--fs", "--mw"})
+            CHECK(r.find(x) != std::string::npos, std::string("reader controls: ") + x);
+        CHECK(r.find("aria-label") != std::string::npos, "reader controls have aria-labels");
+        CHECK(r.find("try{ var v=parseInt") == std::string::npos && r.find("catch(_){}\n    return 2;") != std::string::npos,
+              "reader storage access is guarded");
+        CHECK(r.find("e.key==='Escape'") != std::string::npos, "Escape still closes the reader");
+        for (unsigned char c : t) CHECK(c < 0x80, "translated reader script is ASCII only");
     }
     return 0;
 }
