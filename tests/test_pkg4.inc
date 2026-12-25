@@ -96,5 +96,21 @@ static int run_pkg4_tests() {
         CHECK(horeyeus::cookies_to_json({bad}).find("\\ufffd\\u0001") != std::string::npos, "A33: invalid UTF-8 and control chars escaped");
     }
 
+    // A48 top blocked trackers.
+    {
+        horeyeus::PrivacyManager pm;
+        CHECK(pm.top_blocked(5).empty(), "A48: empty at start");
+        for (int i = 0; i < 3; ++i) pm.note_blocked("ads.zeta.com");
+        for (int i = 0; i < 5; ++i) pm.note_blocked(".Tracker.Example.net");
+        for (int i = 0; i < 3; ++i) pm.note_blocked("alpha.io");
+        pm.note_blocked("single.org");
+        pm.note_blocked("");
+        const auto top = pm.top_blocked(3);
+        CHECK(top.size() == 3, "A48: limited to n");
+        CHECK(top[0].first == "tracker.example.net" && top[0].second == 5, "A48: highest first, normalised host");
+        CHECK(top[1].first == "ads.zeta.com" && top[1].second == 3 && top[2].first == "alpha.io", "A48: ties alphabetical");
+        CHECK(pm.top_blocked(10).size() == 4 && pm.top_blocked(0).empty(), "A48: all domains, n=0 empty");
+    }
+
     return 0;
 }

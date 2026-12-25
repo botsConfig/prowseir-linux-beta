@@ -4,7 +4,9 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <utility>
@@ -62,6 +64,12 @@ public:
     // Pure classification helpers (unit-tested)
     static bool is_tracker_domain(const std::string& host);
     static bool is_tracker_cookie(const std::string& domain, const std::string& cookie_name);
+
+    // Per-tracker block counters (memory only, never persisted). note_blocked() is called once for each blocked
+    // request with the blocked host (lower-cased, leading dot ignored; empty is ignored). top_blocked(n) returns
+    // up to n (domain, count) pairs, highest count first, ties alphabetical. Safe to call from any thread.
+    void note_blocked(const std::string& domain);
+    std::vector<std::pair<std::string, int>> top_blocked(size_t n) const;
 
     // Record observed third-party hosts and history URLs during browsing
     void observe_third_party_hosts(const std::vector<std::string>& hosts);
@@ -148,6 +156,8 @@ private:
     WebKitWebsiteDataManager* wdm_ = nullptr;
     WebKitCookieManager* cookie_mgr_ = nullptr;
 
+    mutable std::mutex blocked_mu_;
+    std::map<std::string, int> blocked_counts_;
     std::set<std::string> observed_trackers_;
     std::set<std::string> saved_sites_;
     std::vector<std::string> history_;

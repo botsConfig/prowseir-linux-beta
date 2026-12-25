@@ -15,6 +15,7 @@
 #include <map>
 #include <deque>
 #include <filesystem>
+#include <limits>
 #include <fstream>
 #include <sstream>
 
@@ -382,6 +383,26 @@ void PrivacyManager::observe_third_party_hosts(const std::vector<std::string>& h
         }
     }
     stats_.observed_trackers = observed_trackers_.size();
+}
+
+// ==================== BLOCKED TRACKER COUNTS ====================
+void PrivacyManager::note_blocked(const std::string& domain) {
+    const std::string key = trim_dot(domain);
+    if (key.empty()) return;
+    std::lock_guard<std::mutex> lock(blocked_mu_);
+    int& n = blocked_counts_[key];
+    if (n < std::numeric_limits<int>::max()) ++n;
+}
+
+std::vector<std::pair<std::string, int>> PrivacyManager::top_blocked(size_t n) const {
+    std::vector<std::pair<std::string, int>> all;
+    {
+        std::lock_guard<std::mutex> lock(blocked_mu_);
+        all.assign(blocked_counts_.begin(), blocked_counts_.end());
+    }
+    std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    if (all.size() > n) all.resize(n);
+    return all;
 }
 
 // ==================== HISTORY ====================
