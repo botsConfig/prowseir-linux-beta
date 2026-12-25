@@ -589,4 +589,320 @@ inline std::string cookies_html(const std::string& rows_json, const UserConfig* 
     return d::page("Cookies", "Sites that stored cookies in this browser", actions, body.str(), script, "Cookies", cfg);
 }
 
+// ==================== A52: QR CODE (SVG) ====================
+// Byte mode, error correction level M, versions 1-10 (up to 213 bytes of text), Reed-Solomon over GF(256) with
+// polynomial 0x11D, all eight masks scored with the four standard penalty rules, format and version information.
+namespace qr_detail {
+
+struct VersionInfo { int total_cw, ec_per_block, g1_blocks, g1_data, g2_blocks, g2_data; };
+
+// Level M block structure for versions 1..10 (ISO/IEC 18004 table 9).
+inline const VersionInfo& version_info(int v) {
+    static const VersionInfo t[10] = {
+        {26, 10, 1, 16, 0, 0},  {44, 16, 1, 28, 0, 0},  {70, 26, 1, 44, 0, 0},  {100, 18, 2, 32, 0, 0},
+        {134, 24, 2, 43, 0, 0}, {172, 16, 4, 27, 0, 0}, {196, 18, 4, 31, 0, 0}, {242, 22, 2, 38, 2, 39},
+        {292, 22, 3, 36, 2, 37}, {346, 26, 4, 43, 1, 44}};
+    return t[v - 1];
+}
+inline int data_codewords(int v) {
+    const VersionInfo& i = version_info(v);
+    return i.g1_blocks * i.g1_data + i.g2_blocks * i.g2_data;
+}
+// Bytes of text that fit: 4 bits mode, 8 (versions 1-9) or 16 (version 10) bits of length, then 8 bits per byte.
+inline int byte_capacity(int v) { return (data_codewords(v) * 8 - 4 - (v < 10 ? 8 : 16)) / 8; }
+
+struct Gf {
+    unsigned char exp[512];
+    unsigned char log[256];
+    Gf() {
+        int x = 1;
+        for (int i = 0; i < 255; ++i) {
+            exp[i] = static_cast<unsigned char>(x);
+            log[x] = static_cast<unsigned char>(i);
+            x <<= 1;
+            if (x & 0x100) x ^= 0x11D;
+        }
+        for (int i = 255; i < 512; ++i) exp[i] = exp[i - 255];
+        log[0] = 0;
+    }
+    int mul(int a, int b) const { return (a == 0 || b == 0) ? 0 : exp[log[a] + log[b]]; }
+};
+inline const Gf& gf() { static const Gf g; return g; }
+
+// Reed-Solomon: the `ec` check bytes of `data` (generator polynomial prod (x - 2^i), i = 0..ec-1).
+inline std::vector<unsigned char> rs_remainder(const std::vector<unsigned char>& data, int ec) {
+    const Gf& g = gf();
+    std::vector<unsigned char> gen(static_cast<size_t>(ec), 0);
+    gen[static_cast<size_t>(ec) - 1] = 1;
+    int root = 1;
+    for (int i = 0; i < ec; ++i) {
+        for (int j = 0; j < ec; ++j) {
+            gen[static_cast<size_t>(j)] = static_cast<unsigned char>(g.mul(gen[static_cast<size_t>(j)], root));
+            if (j + 1 < ec) gen[static_cast<size_t>(j)] ^= gen[static_cast<size_t>(j) + 1];
+        }
+        root = g.mul(root, 2);
+    }
+    std::vector<unsigned char> rem(static_cast<size_t>(ec), 0);
+    for (unsigned char b : data) {
+        const int factor = b ^ rem[0];
+        rem.erase(rem.begin());
+        rem.push_back(0);
+        for (int j = 0; j < ec; ++j) rem[static_cast<size_t>(j)] ^= static_cast<unsigned char>(g.mul(gen[static_cast<size_t>(j)], factor));
+    }
+    return rem;
+}
+
+// 15 format bits for level M and mask 0..7 (BCH(15,5), generator 0x537, XOR mask 0x5412). Level M is 00.
+inline unsigned format_bits(int mask) {
+    const unsigned data = static_cast<unsigned>(mask);  // (00 << 3) | mask
+    unsigned rem = data;
+    for (int i = 0; i < 10; ++i) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+    return ((data << 10) | rem) ^ 0x5412;
+}
+// 18 version bits (BCH(18,6), generator 0x1F25), versions 7 and up.
+inline unsigned version_bits(int v) {
+    unsigned rem = static_cast<unsigned>(v);
+    for (int i = 0; i < 12; ++i) rem = (rem << 1) ^ ((rem >> 11) * 0x1F25);
+    return (static_cast<unsigned>(v) << 12) | rem;
+}
+
+// Smallest version (1-10) that holds `bytes` bytes at level M, or 0 when it does not fit.
+inline int version_for_length(size_t bytes) {
+    for (int v = 1; v <= 10; ++v) if (bytes <= static_cast<size_t>(byte_capacity(v))) return v;
+    return 0;
+}
+
+using Grid = std::vector<std::vector<unsigned char>>;
+
+struct Builder {
+    int ver, size;
+    Grid dark, fn;  // fn marks function modules (never masked, never carry data)
+    explicit Builder(int v) : ver(v), size(17 + 4 * v), dark(size_t(17 + 4 * v), std::vector<unsigned char>(size_t(17 + 4 * v), 0)),
+                              fn(size_t(17 + 4 * v), std::vector<unsigned char>(size_t(17 + 4 * v), 0)) {}
+    void set_fn(int x, int y, bool d) {
+        dark[size_t(y)][size_t(x)] = d ? 1 : 0;
+        fn[size_t(y)][size_t(x)] = 1;
+    }
+    void finder(int cx, int cy) {
+        for (int dy = -4; dy <= 4; ++dy)
+            for (int dx = -4; dx <= 4; ++dx) {
+                const int x = cx + dx, y = cy + dy;
+                if (x < 0 || y < 0 || x >= size || y >= size) continue;
+                const int dist = std::max(std::abs(dx), std::abs(dy));
+                set_fn(x, y, dist != 2 && dist != 4);
+            }
+    }
+    void alignment(int cx, int cy) {
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) set_fn(cx + dx, cy + dy, std::max(std::abs(dx), std::abs(dy)) != 1);
+    }
+    std::vector<int> align_centers() const {
+        static const int t[10][3] = {{0, 0, 0}, {6, 18, 0}, {6, 22, 0}, {6, 26, 0}, {6, 30, 0}, {6, 34, 0}, {6, 22, 38}, {6, 24, 42}, {6, 26, 46}, {6, 28, 50}};
+        std::vector<int> c;
+        for (int i = 0; i < 3; ++i) if (t[ver - 1][i]) c.push_back(t[ver - 1][i]);
+        return c;
+    }
+    void draw_function_patterns() {
+        for (int i = 0; i < size; ++i) { set_fn(6, i, i % 2 == 0); set_fn(i, 6, i % 2 == 0); }
+        finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+        const std::vector<int> c = align_centers();
+        for (size_t a = 0; a < c.size(); ++a)
+            for (size_t b = 0; b < c.size(); ++b) {
+                if ((a == 0 && b == 0) || (a == 0 && b + 1 == c.size()) || (a + 1 == c.size() && b == 0)) continue;  // finder corners
+                alignment(c[a], c[b]);
+            }
+        draw_format(0);  // reserve the format areas; real bits are written per mask
+        if (ver >= 7) {
+            const unsigned bits = version_bits(ver);
+            for (int i = 0; i < 18; ++i) {
+                const bool d = ((bits >> i) & 1) != 0;
+                const int a = size - 11 + i % 3, b = i / 3;
+                set_fn(a, b, d);
+                set_fn(b, a, d);
+            }
+        }
+    }
+    void draw_format(int mask) {
+        const unsigned bits = format_bits(mask);
+        auto bit = [&](int i) { return ((bits >> i) & 1) != 0; };
+        for (int i = 0; i <= 5; ++i) set_fn(8, i, bit(i));
+        set_fn(8, 7, bit(6));
+        set_fn(8, 8, bit(7));
+        set_fn(7, 8, bit(8));
+        for (int i = 9; i < 15; ++i) set_fn(14 - i, 8, bit(i));
+        for (int i = 0; i < 8; ++i) set_fn(size - 1 - i, 8, bit(i));
+        for (int i = 8; i < 15; ++i) set_fn(8, size - 15 + i, bit(i));
+        set_fn(8, size - 8, true);  // the always-dark module
+    }
+    void place_data(const std::vector<unsigned char>& cw) {
+        size_t i = 0;
+        for (int right = size - 1; right >= 1; right -= 2) {
+            if (right == 6) right = 5;
+            for (int vert = 0; vert < size; ++vert)
+                for (int j = 0; j < 2; ++j) {
+                    const int x = right - j;
+                    const bool upward = ((right + 1) & 2) == 0;
+                    const int y = upward ? size - 1 - vert : vert;
+                    if (!fn[size_t(y)][size_t(x)] && i < cw.size() * 8) {
+                        dark[size_t(y)][size_t(x)] = static_cast<unsigned char>((cw[i >> 3] >> (7 - (i & 7))) & 1);
+                        ++i;
+                    }
+                }
+        }
+    }
+    static bool mask_hit(int mask, int x, int y) {
+        switch (mask) {
+            case 0: return (x + y) % 2 == 0;
+            case 1: return y % 2 == 0;
+            case 2: return x % 3 == 0;
+            case 3: return (x + y) % 3 == 0;
+            case 4: return (x / 3 + y / 2) % 2 == 0;
+            case 5: return x * y % 2 + x * y % 3 == 0;
+            case 6: return (x * y % 2 + x * y % 3) % 2 == 0;
+            default: return ((x + y) % 2 + x * y % 3) % 2 == 0;
+        }
+    }
+    void apply_mask(int mask) {
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x)
+                if (!fn[size_t(y)][size_t(x)] && mask_hit(mask, x, y)) dark[size_t(y)][size_t(x)] ^= 1;
+    }
+    // The four penalty rules of ISO/IEC 18004 section 7.8.3.
+    int penalty() const {
+        int total = 0;
+        auto at = [&](int x, int y) { return dark[size_t(y)][size_t(x)] != 0; };
+        for (int pass = 0; pass < 2; ++pass) {  // rows, then columns: N1 (runs of 5 or more) and N3 (finder-like 1:1:3:1:1)
+            for (int a = 0; a < size; ++a) {
+                // Run lengths along the line, alternating light, dark, light ... (r[0] = -1 when the line starts dark).
+                std::vector<int> r(static_cast<size_t>(size) + 2, 0);
+                auto px = [&](int b) { return pass == 0 ? at(b, a) : at(a, b); };
+                int head = 0;
+                if (px(0)) { r[0] = -1; head = 1; }
+                r[static_cast<size_t>(head)] = 1;
+                for (int b = 1; b < size; ++b) {
+                    if (px(b) != px(b - 1)) r[static_cast<size_t>(++head)] = 1;
+                    else ++r[static_cast<size_t>(head)];
+                }
+                const int length = head + 1;
+                for (int k = 0; k < length; ++k) {
+                    const int len = r[static_cast<size_t>(k)];
+                    if (len >= 5) total += 3 + (len - 5);
+                    if ((k & 1) && k >= 3 && k < length - 2 && len % 3 == 0) {  // a dark run that could be the "3" of 1:1:3:1:1
+                        const int unit = len / 3;
+                        if (r[size_t(k - 2)] == unit && r[size_t(k - 1)] == unit && r[size_t(k + 1)] == unit && r[size_t(k + 2)] == unit) {
+                            const bool light_before = k == 3 || r[size_t(k - 3)] >= 4 * unit;  // line start counts as light
+                            const bool light_after = k + 4 >= length || r[size_t(k + 3)] >= 4 * unit;
+                            if (light_before || light_after) total += 40;
+                        }
+                    }
+                }
+            }
+        }
+        for (int y = 0; y + 1 < size; ++y)  // N2: 2x2 blocks of one colour
+            for (int x = 0; x + 1 < size; ++x) {
+                const bool c = at(x, y);
+                if (at(x + 1, y) == c && at(x, y + 1) == c && at(x + 1, y + 1) == c) total += 3;
+            }
+        long long darks = 0;  // N4: balance of dark and light
+        for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) if (at(x, y)) ++darks;
+        const long long n = static_cast<long long>(size) * size;
+        const long long dev = std::llabs(darks * 100 - 50 * n);
+        total += static_cast<int>(dev / (5 * n)) * 10;
+        return total;
+    }
+};
+
+inline std::vector<unsigned char> codewords_for(const std::string& text, int v) {
+    // bit stream: mode 0100, length, bytes, terminator, byte padding, 0xEC/0x11 filler
+    std::vector<unsigned char> bits;
+    auto put = [&](unsigned value, int count) { for (int i = count - 1; i >= 0; --i) bits.push_back(static_cast<unsigned char>((value >> i) & 1)); };
+    put(4, 4);
+    put(static_cast<unsigned>(text.size()), v < 10 ? 8 : 16);
+    for (unsigned char c : text) put(c, 8);
+    const size_t cap_bits = static_cast<size_t>(data_codewords(v)) * 8;
+    for (int i = 0; i < 4 && bits.size() < cap_bits; ++i) bits.push_back(0);
+    while (bits.size() % 8) bits.push_back(0);
+    std::vector<unsigned char> data;
+    for (size_t i = 0; i < bits.size(); i += 8) {
+        unsigned b = 0;
+        for (size_t k = 0; k < 8; ++k) b = (b << 1) | bits[i + k];
+        data.push_back(static_cast<unsigned char>(b));
+    }
+    for (unsigned char pad = 0xEC; data.size() < static_cast<size_t>(data_codewords(v)); pad = pad == 0xEC ? 0x11 : 0xEC) data.push_back(pad);
+
+    // split into blocks, add Reed-Solomon bytes, interleave
+    const VersionInfo& vi = version_info(v);
+    std::vector<std::vector<unsigned char>> blocks, ecs;
+    size_t at = 0;
+    for (int b = 0; b < vi.g1_blocks + vi.g2_blocks; ++b) {
+        const size_t len = static_cast<size_t>(b < vi.g1_blocks ? vi.g1_data : vi.g2_data);
+        blocks.emplace_back(data.begin() + static_cast<long>(at), data.begin() + static_cast<long>(at + len));
+        at += len;
+        ecs.push_back(rs_remainder(blocks.back(), vi.ec_per_block));
+    }
+    std::vector<unsigned char> out;
+    const size_t longest = static_cast<size_t>(std::max(vi.g1_data, vi.g2_data));
+    for (size_t i = 0; i < longest; ++i)
+        for (const auto& b : blocks) if (i < b.size()) out.push_back(b[i]);
+    for (int i = 0; i < vi.ec_per_block; ++i)
+        for (const auto& e : ecs) out.push_back(e[static_cast<size_t>(i)]);
+    return out;
+}
+
+}  // namespace qr_detail
+
+// The QR module matrix (true = dark) for `text`, chosen version smallest that fits; empty when text is longer than 213
+// bytes. `mask_out`/`version_out` (optional) report the chosen mask and version; `force_mask` 0-7 skips the penalty
+// scoring and uses that mask (for tests).
+inline std::vector<std::vector<bool>> qr_matrix(const std::string& text, int* version_out = nullptr, int* mask_out = nullptr,
+                                                int force_mask = -1) {
+    namespace q = qr_detail;
+    if (text.empty()) return {};
+    const int v = q::version_for_length(text.size());
+    if (v == 0) return {};
+    q::Builder base(v);
+    base.draw_function_patterns();
+    base.place_data(q::codewords_for(text, v));
+    int best = -1, best_score = 0;
+    for (int m = 0; m < 8; ++m) {
+        if (force_mask >= 0 && m != force_mask) continue;
+        q::Builder t = base;
+        t.apply_mask(m);
+        t.draw_format(m);
+        const int score = t.penalty();
+        if (best < 0 || score < best_score) { best = m; best_score = score; }
+    }
+    base.apply_mask(best);
+    base.draw_format(best);
+    if (version_out) *version_out = v;
+    if (mask_out) *mask_out = best;
+    std::vector<std::vector<bool>> out(static_cast<size_t>(base.size), std::vector<bool>(static_cast<size_t>(base.size)));
+    for (int y = 0; y < base.size; ++y)
+        for (int x = 0; x < base.size; ++x) out[size_t(y)][size_t(x)] = base.dark[size_t(y)][size_t(x)] != 0;
+    return out;
+}
+
+// Inline SVG of the QR code (black on white, four-module quiet zone), "" when the text is too long (over 213 bytes).
+inline std::string qr_svg(const std::string& text) {
+    const auto m = qr_matrix(text);
+    if (m.empty()) return "";
+    const int n = static_cast<int>(m.size());
+    const int total = n + 8;
+    std::ostringstream s;
+    s << "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " << total << " " << total
+      << "\" width=\"" << total * 4 << "\" height=\"" << total * 4 << "\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"QR code\">"
+      << "<rect width=\"" << total << "\" height=\"" << total << "\" fill=\"#fff\"/><path fill=\"#000\" d=\"";
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n;) {
+            if (!m[size_t(y)][size_t(x)]) { ++x; continue; }
+            int e = x;
+            while (e < n && m[size_t(y)][size_t(e)]) ++e;
+            s << "M" << x + 4 << " " << y + 4 << "h" << e - x << "v1h-" << e - x << "z";
+            x = e;
+        }
+    }
+    s << "\"/></svg>";
+    return s.str();
+}
+
 } // namespace horeyeus
