@@ -368,12 +368,57 @@ inline std::string reskin_last_favourite(const UserConfig& cfg) {
     return v.substr(0, v.find('|'));
 }
 
+// ==================== SHORTCUT LABELS ====================
+// "Ctrl+Shift+T" as this platform writes it: unchanged on Linux and Windows, the Mac symbols on macOS (Ctrl is the Command key there,
+// so "Ctrl+Shift+T" reads "⇧⌘T"). `apple` is a parameter so the tests can check both spellings on any machine.
+#if defined(__APPLE__)
+inline constexpr bool kShortcutsUseMacKeys = true;
+#else
+inline constexpr bool kShortcutsUseMacKeys = false;
+#endif
+inline std::vector<std::string> shortcut_keys(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    std::vector<std::string> parts, out;
+    std::string cur;
+    for (char c : combo) { if (c == '+' && !cur.empty()) { parts.push_back(cur); cur.clear(); } else cur.push_back(c); }
+    if (!cur.empty()) parts.push_back(cur);
+    if (!apple) return parts;
+    bool ctrl = false, alt = false, shift = false;
+    std::vector<std::string> rest;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const std::string& p = parts[i];
+        if (i + 1 < parts.size() && p == "Ctrl") ctrl = true;
+        else if (i + 1 < parts.size() && p == "Alt") alt = true;
+        else if (i + 1 < parts.size() && p == "Shift") shift = true;
+        else rest.push_back(p);
+    }
+    if (alt) out.push_back("\xE2\x8C\xA5");    // option
+    if (shift) out.push_back("\xE2\x87\xA7");  // shift
+    if (ctrl) out.push_back("\xE2\x8C\x98");   // command
+    out.insert(out.end(), rest.begin(), rest.end());
+    return out;
+}
+// Plain text for a sentence: "Ctrl+J" or "\xE2\x8C\x98J".
+inline std::string shortcut_text(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    const auto keys = shortcut_keys(combo, apple);
+    std::string o;
+    for (size_t i = 0; i < keys.size(); ++i) o += (i && !apple ? "+" : "") + keys[i];
+    return o;
+}
+// The same as <kbd> markup: "<kbd>Ctrl</kbd>+<kbd>T</kbd>" or "<kbd>\xE2\x8C\x98</kbd><kbd>T</kbd>".
+inline std::string shortcut_kbd(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    std::string o;
+    const auto keys = shortcut_keys(combo, apple);
+    for (size_t i = 0; i < keys.size(); ++i) o += (i && !apple ? "+" : "") + ("<kbd>" + html_escape(keys[i]) + "</kbd>");
+    return o;
+}
+
 // ==================== ONBOARDING PAGE ====================
-// First-run onboarding: four skippable steps (welcome, look, search engine, privacy).
-// Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps).
+// Setup walkthrough, eight skippable steps: welcome, import, look, search engine, shortcuts, new tab page, privacy, done.
+// ?step=<name> opens a step (the import page links back to ?step=look). Back / Skip / Skip setup are on every step.
+// Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps); only changed choices are sent.
 // Same bridge calls and first-run flag (beta.prompted, set by reskins_install / reskins_done) as the old chooser.
 // import_browsers: names of other browsers whose bookmarks or history can be imported ("Google Chrome", "Firefox", ...), found by the
-// caller with data_import::detect_profiles(). nullptr or empty = no import step (the usual four steps).
+// caller with data_import::detect_profiles(). The import step is always shown; the names, when there are any, are listed on it.
 inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::vector<std::string>* import_browsers = nullptr) {
     const ThemePalette pal = cfg.palette();
     std::string use = cfg.beta.preset;
@@ -433,36 +478,52 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
     if (import_browsers)
         for (const auto& b : *import_browsers)
             if (!b.empty() && std::find(found.begin(), found.end(), b) == found.end() && found.size() < 6) found.push_back(b);
-    for (size_t i = 0; i < 4 + (found.empty() ? 0 : 1); ++i) o << "<li></li>";
-    o << "</ol><div style=\"height:24px\"></div>";
+    const std::vector<std::string> step_names = {"welcome", "import", "look", "search", "shortcuts", "newtab", "privacy", "done"};
+    for (size_t i = 0; i < step_names.size(); ++i) o << "<li></li>";
+    o << "</ol><p class=\"hint\" id=\"step-count\" role=\"status\" aria-live=\"polite\" style=\"text-align:center\">Step 1 of " << step_names.size() << "</p>"
+      << "<div style=\"height:16px\"></div>";
+    // Buttons under every step. Back is left out on the first step; Skip leaves this step as it was; Skip setup leaves setup altogether.
+    auto actions = [&](bool back, const char* next_attr, const char* next_label, bool with_skip) {
+        std::string a = "<div class=\"onb-actions\">";
+        if (back) a += "<button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>";
+        a += "<div class=\"right\">";
+        if (with_skip) a += "<button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>";
+        else a += "<button type=\"button\" class=\"btn btn-ghost\" data-skip-setup title=\"Leave without applying your choices\">Skip</button>";
+        a += std::string("<button type=\"button\" class=\"btn btn-primary\" ") + next_attr + ">" + next_label + "</button></div></div></section>";
+        return a;
+    };
 
-    // Step 1: welcome. No import button: Prowseir has no bookmark-import bridge action yet.
-    o << "<section class=\"step active\" data-step=\"1\" aria-labelledby=\"h1\"><div class=\"hero\">" << art::img("welcome/hello", pal.is_light, 270, 175) << "</div>"
-      << "<h1 id=\"h1\" tabindex=\"-1\" style=\"text-align:center\">Welcome to Prowseir</h1>"
-      << "<p class=\"lead\" style=\"text-align:center\">A fast browser that keeps you in control. Four quick steps, and you can skip any of them. Everything can be changed later in Settings.</p>"
-      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-primary\" data-next>Get started</button></div></div></section>";
+    // Step: welcome.
+    o << "<section class=\"step active\" data-step=\"welcome\" aria-labelledby=\"h-welcome\"><div class=\"hero\">" << art::img("welcome/hello", pal.is_light, 270, 175) << "</div>"
+      << "<h1 id=\"h-welcome\" tabindex=\"-1\" style=\"text-align:center\">Welcome to Prowseir</h1>"
+      << "<p class=\"lead\" style=\"text-align:center\">A fast browser that keeps you in control. This walkthrough brings over your data from another browser, picks a look, "
+         "sets your shortcuts and what new tabs show. Skip anything you like; everything can be changed later in Settings.</p>"
+      << actions(false, "data-next", "Get started", true);
 
-    // Optional step: only when another browser's data was found. The import itself runs on the import page (it needs the privileged bridge).
-    if (!found.empty()) {
-        std::string names;
-        for (size_t i = 0; i < found.size(); ++i) names += (i ? (i + 1 == found.size() ? " and " : ", ") : "") + html_escape(found[i]);
-        o << "<section class=\"step\" data-step=\"import\" aria-labelledby=\"hi\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
-          << "<div><h1 id=\"hi\" tabindex=\"-1\">Bring your bookmarks</h1>"
-          << "<p class=\"lead\">Prowseir found " << names << " on this computer. Nothing is copied unless you choose it.</p></div></div>"
-          << "<ul class=\"facts\">";
-        for (const auto& b : found)
-            o << "<li><div><b>" << html_escape(b) << "</b><a class=\"btn btn-sm\" href=\"horeyeus://import/\" target=\"_blank\" rel=\"noopener\" data-import-from=\"" << html_escape(b)
-              << "\">Bring your bookmarks and history from " << html_escape(b) << "</a></div></li>";
-        o << "</ul><p class=\"hint\">The import page lets you pick what to bring. You can also do it later in Settings.</p>"
-          << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-          << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>"
-          << "<button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+    // Step: import (always shown). The import itself runs on the import page (it needs the privileged bridge); that page links back to ?step=look.
+    {
+        o << "<section class=\"step\" data-step=\"import\" aria-labelledby=\"h-import\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
+          << "<div><h1 id=\"h-import\" tabindex=\"-1\">Bring your data from another browser</h1>";
+        if (!found.empty()) {
+            std::string names;
+            for (size_t i = 0; i < found.size(); ++i) names += (i ? (i + 1 == found.size() ? " and " : ", ") : "") + html_escape(found[i]);
+            o << "<p class=\"lead\">Prowseir found " << names << " on this computer. Nothing is copied unless you choose it.</p></div></div><ul class=\"facts\">";
+            for (const auto& b : found)
+                o << "<li><div><b>" << html_escape(b) << "</b><a class=\"btn btn-sm\" href=\"horeyeus://import/?from=setup\" data-import-from=\"" << html_escape(b)
+                  << "\">Bring your bookmarks and history from " << html_escape(b) << "</a></div></li>";
+            o << "</ul>";
+        } else {
+            o << "<p class=\"lead\">Prowseir did not find another browser's data on this computer. You can still open the import page, "
+                 "or do it later in Settings, General, Import from another browser.</p></div></div>";
+        }
+        o << "<p class=\"hint\"><a class=\"btn\" href=\"horeyeus://import/?from=setup\" data-import>Open the import page</a></p>"
+          << "<p class=\"hint\">The import page lets you pick what to bring, then brings you back here. Come back to this step any time with Back.</p>"
+          << actions(true, "data-next", "Continue", true);
     }
 
-    // Step 2: look. Light/Dark/System plus the installed reskins (first run: just Original).
-    o << "<section class=\"step\" data-step=\"2\" aria-labelledby=\"h2\"><div class=\"step-head\">" << art::img("welcome/customise", pal.is_light, 148, 96)
-      << "<div><h1 id=\"h2\" tabindex=\"-1\">Choose your look</h1>"
+    // Step: look. Light/Dark/System plus the installed reskins (first run: just Original).
+    o << "<section class=\"step\" data-step=\"look\" aria-labelledby=\"h-look\"><div class=\"step-head\">" << art::img("welcome/customise", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-look\" tabindex=\"-1\">Choose your look</h1>"
       << "<p class=\"lead\">Pick a colour mode. You can fine-tune themes, corners and layouts in Settings.</p></div></div>"
       << "<div class=\"modes\"><div class=\"segmented\" role=\"radiogroup\" aria-label=\"Colour mode\">"
       << "<label><input type=\"radio\" name=\"mode\" value=\"light\"" << (is_light ? " checked" : "") << ">Light</label>"
@@ -475,25 +536,61 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
         o << "<label class=\"choice\"><span>" << reskin_preview_html(p) << "</span><span><input type=\"radio\" name=\"use\" value=\"" << id << "\" data-use=\"" << id << "\""
           << (id == use ? " checked" : "") << "> <b>" << html_escape(reskin_display_name(id)) << "</b><small>" << html_escape(reskin_display_blurb(p)) << "</small></span></label>";
     }
-    o << "</fieldset><p class=\"hint\">More reskins can be installed later in Settings, under Appearance.</p>"
-      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+    o << "</fieldset><p class=\"hint\">More reskins can be installed later in Settings, under Appearance.</p>" << actions(true, "data-next", "Continue", true);
 
-    // Step 3: search engine.
-    o << "<section class=\"step\" data-step=\"3\" aria-labelledby=\"h3\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
-      << "<div><h1 id=\"h3\" tabindex=\"-1\">Pick a search engine</h1>"
+    // Step: search engine.
+    o << "<section class=\"step\" data-step=\"search\" aria-labelledby=\"h-search\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-search\" tabindex=\"-1\">Pick a search engine</h1>"
       << "<p class=\"lead\">Used by the address bar and the start page. Change it any time in Settings.</p></div></div>"
       << "<fieldset class=\"choices\"><legend class=\"sr-only\">Search engine</legend>";
     for (const auto& e : engines) {
         o << "<label class=\"choice\"><input type=\"radio\" name=\"engine\" value=\"" << e.key << "\"" << (engine == e.key ? " checked" : "") << "><span><b>"
           << e.label << "</b><small>" << e.note << "</small></span></label>";
     }
-    o << "</fieldset><div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+    o << "</fieldset>" << actions(true, "data-next", "Continue", true);
 
-    // Step 4: privacy and shortcuts. Truthful about defaults; the only thing it can change is the opt-in session restore.
-    o << "<section class=\"step\" data-step=\"4\" aria-labelledby=\"h4\"><div class=\"step-head\">" << art::img("welcome/protect", pal.is_light, 148, 96)
-      << "<div><h1 id=\"h4\" tabindex=\"-1\">Your privacy</h1>"
+    // Step: shortcuts. A preset (kb_preset), the Vim-style command bar, and the handful of shortcuts worth knowing.
+    o << "<section class=\"step\" data-step=\"shortcuts\" aria-labelledby=\"h-shortcuts\"><div class=\"step-head\">" << art::img("welcome/customise", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-shortcuts\" tabindex=\"-1\">Keyboard shortcuts</h1>"
+      << "<p class=\"lead\">Start from a set that feels familiar. Every shortcut can be changed in Settings.</p></div></div>"
+      << "<fieldset class=\"choices\"><legend class=\"sr-only\">Shortcut set</legend>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"preset\" value=\"keep\" checked><span><b>Keep my current shortcuts</b><small>Nothing changes.</small></span></label>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"preset\" value=\"default\"><span><b>Prowseir default</b><small>The standard set; replaces any shortcut you changed.</small></span></label>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"preset\" value=\"firefox\"><span><b>Firefox</b><small>" << shortcut_kbd("Ctrl+K") << " address bar, "
+      << shortcut_kbd("Ctrl+Shift+P") << " isolated tab, " << shortcut_kbd("Ctrl+Shift+Y") << " downloads.</small></span></label></fieldset>"
+      << "<fieldset class=\"choices\"><legend class=\"sr-only\">Command bar</legend>"
+      << "<label class=\"choice\"><input type=\"checkbox\" name=\"vim\" value=\"1\"" << (cfg.vim_mode_enabled ? " checked" : "") << "><span><b>Vim-style command bar</b>"
+      << "<small>Off by default. Press : to open the command bar.</small></span></label></fieldset>"
+      << "<ul class=\"facts\" aria-label=\"Handy shortcuts\">"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+T") << "</b><span>New tab</span></div></li>"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+L") << "</b><span>Address bar</span></div></li>"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+K") << "</b><span>Quick find</span></div></li>"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+Shift+T") << "</b><span>Reopen closed tab</span></div></li>"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+D") << "</b><span>Bookmark</span></div></li></ul>"
+      << "<p class=\"hint\"><a href=\"horeyeus://settings/?tab=shortcuts\" target=\"_blank\" rel=\"noopener\">See all shortcuts</a> &middot; "
+         "<a href=\"horeyeus://settings/#shortcuts\" target=\"_blank\" rel=\"noopener\">Change shortcuts in Settings</a></p>"
+      << actions(true, "data-next", "Continue", true);
+
+    // Step: new tab page.
+    const bool own_page = cfg.new_tab_page == "homepage";
+    o << "<section class=\"step\" data-step=\"newtab\" aria-labelledby=\"h-newtab\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-newtab\" tabindex=\"-1\">What should a new tab show?</h1>"
+      << "<p class=\"lead\">Choose what you see when you open a tab. You can change it in Settings.</p></div></div>"
+      << "<fieldset class=\"choices\"><legend class=\"sr-only\">New tab page</legend>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"newtab\" value=\"home\"" << (cfg.new_tab_page == "home" || (cfg.new_tab_page != "blank" && !own_page) ? " checked" : "")
+      << "><span><b>The start page</b><small>Search box, top sites and cards.</small></span></label>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"newtab\" value=\"blank\"" << (cfg.new_tab_page == "blank" ? " checked" : "")
+      << "><span><b>A blank page</b><small>Nothing at all.</small></span></label>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"newtab\" value=\"homepage\"" << (own_page ? " checked" : "")
+      << "><span><b>My own page</b><small>Opens the address below, in new tabs and new windows.</small></span></label></fieldset>"
+      << "<input class=\"input\" id=\"hp\" type=\"url\" spellcheck=\"false\" autocomplete=\"off\" placeholder=\"https://example.com/\" aria-label=\"Address of your own page\" value=\""
+      << html_escape(cfg.homepage == "horeyeus://home/" ? std::string() : cfg.homepage) << "\">"
+      << "<p class=\"hint\" id=\"hp-msg\" role=\"status\" aria-live=\"polite\"></p>"
+      << actions(true, "data-next", "Continue", true);
+
+    // Step: privacy. Truthful about defaults; the only thing it can change is the opt-in session restore.
+    o << "<section class=\"step\" data-step=\"privacy\" aria-labelledby=\"h-privacy\"><div class=\"step-head\">" << art::img("welcome/protect", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-privacy\" tabindex=\"-1\">Your privacy</h1>"
       << "<p class=\"lead\">Here is what Prowseir does by default. Nothing here changes unless you choose it.</p></div></div>"
       << "<ul class=\"facts\">"
       << "<li><div><b>The privacy shield shows what it sees</b><span>Trackers on the page you are viewing are counted and listed, so you can see who is watching.</span></div></li>"
@@ -504,57 +601,95 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
       << "<fieldset class=\"choices\"><legend class=\"sr-only\">Start up</legend>"
       << "<label class=\"choice\"><input type=\"checkbox\" name=\"restore\" value=\"1\"" << (cfg.restore_tabs ? " checked" : "") << "><span><b>Reopen my tabs when Prowseir starts</b>"
       << "<small>Tor and isolated tabs never reopen. Change it any time in Settings.</small></span></label></fieldset>"
-      // The five shortcuts worth knowing on day one; the full list lives in Settings.
-      << "<ul class=\"facts\" aria-label=\"Handy shortcuts\">"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>T</kbd></b><span>New tab</span></div></li>"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>L</kbd></b><span>Address bar</span></div></li>"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>K</kbd></b><span>Quick find</span></div></li>"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></b><span>Reopen closed tab</span></div></li>"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>D</kbd></b><span>Bookmark</span></div></li></ul>"
-      << "<p class=\"hint\"><a href=\"horeyeus://settings/?tab=shortcuts\">See all shortcuts</a></p>"
-      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-primary\" data-finish>Start browsing</button></div></div></section>"
+      << actions(true, "data-next", "Continue", true);
+
+    // Step: done. The summary is filled in by the script from what is chosen; "Start browsing" applies it.
+    o << "<section class=\"step\" data-step=\"done\" aria-labelledby=\"h-done\"><div class=\"step-head\">" << art::img("welcome/hello", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-done\" tabindex=\"-1\">You are all set</h1>"
+      << "<p class=\"lead\">Here is what Prowseir will use. Nothing changes until you press Start browsing.</p></div></div>"
+      << "<ul class=\"facts\" id=\"summary\" aria-label=\"Your choices\"></ul>"
+      << "<p class=\"hint\"><button type=\"button\" class=\"btn\" data-default-browser>Make Prowseir my default browser</button> "
+      << "<span class=\"muted\" id=\"defbrowser-msg\" role=\"status\" aria-live=\"polite\"></span></p>"
+      << actions(true, "data-finish", "Start browsing", false)
       << "</div><div class=\"onb-foot\">Prowseir // by roman a. s. arco</div></main><script>"
       << "const PAL_LIGHT=" << pal_json(light_cfg.palette()) << ",PAL_DARK=" << pal_json(dark_cfg.palette()) << ";"
       << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
       << "const START_MODE=" << (is_light ? "'light'" : "'dark'") << ",START_ENGINE=" << ExtensionsManager::js_string_literal(engine)
-      << ",START_RESTORE=" << (cfg.restore_tabs ? "true" : "false") << ",START_USE=" << ExtensionsManager::js_string_literal(use) << ",INSTALLED=" << ExtensionsManager::js_string_literal(installed_csv) << ";"
+      << ",START_RESTORE=" << (cfg.restore_tabs ? "true" : "false") << ",START_USE=" << ExtensionsManager::js_string_literal(use) << ",INSTALLED=" << ExtensionsManager::js_string_literal(installed_csv)
+      << ",START_VIM=" << (cfg.vim_mode_enabled ? "true" : "false") << ",START_NEWTAB=" << ExtensionsManager::js_string_literal(cfg.new_tab_page) << ";"
       << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+      // The name has a dash, so it is built here (the page-message scan reads only [a-z_] names in post('...')).
+      << "const DEFAULT_BROWSER_MSG='set-default-browser';"
       << R"JS(
 const $=s=>document.querySelector(s),$$=s=>Array.from(document.querySelectorAll(s));
-const STEPS=$$('.step'),LAST=STEPS.length;let cur=1,modeTouched=false,engineTouched=false,useTouched=false;
+const STEPS=$$('.step'),LAST=STEPS.length,NAMES=STEPS.map(s=>s.dataset.step);
+let cur=1;const touched={};
 function stepName(){return STEPS[cur-1]?STEPS[cur-1].dataset.step:'';}
-function show(n){cur=Math.max(1,Math.min(LAST,n));
- STEPS.forEach((s,i)=>s.classList.toggle('active',i+1===cur));
- $$('.dots li').forEach((d,i)=>{d.classList.toggle('on',i+1===cur);d.classList.toggle('past',i+1<cur);});
- const h=$('.step.active h1');if(h)h.focus({preventScroll:true});}
+function stepOf(el){const s=el&&el.closest?el.closest('.step'):null;return s?s.dataset.step:'';}
+function chosen(name){const r=$('input[name='+name+']:checked');if(!r)return '';const l=r.closest('label'),b=l?l.querySelector('b'):null;return((b?b.textContent:(l?l.textContent:r.value))||'').trim();}
 function modeValue(){const r=$('input[name=mode]:checked');return r?r.value:START_MODE;}
 function resolvedMode(){const m=modeValue();if(m==='system'){return(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';}return m;}
 function preview(){const pal=resolvedMode()==='light'?PAL_LIGHT:PAL_DARK;for(const k in pal)document.documentElement.style.setProperty('--'+k,pal[k]);}
+// The own page address: https://, http:// or horeyeus:// as typed; a bare name like example.com gets https://. '' = not usable.
+function cleanUrl(v){v=(v||'').trim();if(!v||v.length>2048||/[\s"'<>\\]/.test(v)||/[\u0000-\u001f]/.test(v))return '';
+ if(/^(https?|horeyeus):\/\/[^\/?#]+/i.test(v))return v;
+ if(/^[a-z][a-z0-9+.-]*:/i.test(v))return '';
+ return/^[^\/?#:]+\.[^\/?#:]+/.test(v)?'https://'+v:'';}
+function newtabOk(){const r=$('input[name=newtab]:checked'),m=$('#hp-msg'),i=$('#hp');
+ if(!r||r.value!=='homepage'){if(m)m.textContent='';if(i)i.removeAttribute('aria-invalid');return true;}
+ const u=cleanUrl(i?i.value:'');
+ if(!u){if(m)m.textContent='Type the address of your page, for example https://example.com/';if(i){i.setAttribute('aria-invalid','true');i.focus();}return false;}
+ if(i){i.value=u;i.removeAttribute('aria-invalid');}if(m)m.textContent='';return true;}
+function summary(){const ul=$('#summary');if(!ul)return;ul.textContent='';
+ const rows=[['Look',chosen('mode')+(chosen('use')?', '+chosen('use'):'')],['Search engine',chosen('engine')],
+  ['Shortcuts',chosen('preset')],['Vim-style command bar',($('input[name=vim]')||{}).checked?'On':'Off'],
+  ['New tabs',chosen('newtab')+(($('input[name=newtab]:checked')||{}).value==='homepage'?': '+(cleanUrl(($('#hp')||{}).value)||'(no address yet)'):'')],
+  ['Reopen my tabs when Prowseir starts',($('input[name=restore]')||{}).checked?'Yes':'No']];
+ rows.forEach(r=>{const li=document.createElement('li'),d=document.createElement('div'),b=document.createElement('b'),s=document.createElement('span');
+  b.textContent=r[0];s.textContent=r[1];d.appendChild(b);d.appendChild(s);li.appendChild(d);ul.appendChild(li);});}
+function show(n){cur=Math.max(1,Math.min(LAST,n));
+ STEPS.forEach((s,i)=>s.classList.toggle('active',i+1===cur));
+ $$('.dots li').forEach((d,i)=>{d.classList.toggle('on',i+1===cur);d.classList.toggle('past',i+1<cur);});
+ const c=$('#step-count');if(c)c.textContent='Step '+cur+' of '+LAST;
+ if(stepName()==='done')summary();
+ const h=$('.step.active h1');if(h)h.focus({preventScroll:true});}
+function goHome(){setTimeout(()=>{location.href='horeyeus://home/';},250);}
 function finish(){
+ if(!newtabOk()){show(NAMES.indexOf('newtab')+1);newtabOk();return;}
  // Only touched choices are sent. Order matters: the reskin switch first, so a colour mode chosen here is the last word.
  const use=(($('input[name=use]:checked')||{}).value)||START_USE;
  post('reskins_install:'+INSTALLED);
  post('reskin_switch:'+use);
- if(modeTouched)post('cfg_theme:'+(resolvedMode()==='light'?'light':'obsidian'));
- if(engineTouched){const e=$('input[name=engine]:checked');if(e)post('cfg_engine:'+e.value);}
+ if(touched.look)post('cfg_theme:'+(resolvedMode()==='light'?'light':'obsidian'));
+ if(touched.search){const e=$('input[name=engine]:checked');if(e)post('cfg_engine:'+e.value);}
+ if(touched.shortcuts){const p=$('input[name=preset]:checked');if(p&&p.value!=='keep')post('kb_preset:'+p.value);
+  const v=$('input[name=vim]');if(v&&v.checked!==START_VIM)post('cfg_vim_mode:'+(v.checked?'1':'0'));}
+ if(touched.newtab){const n=$('input[name=newtab]:checked');if(n){if(n.value==='homepage')post('cfg_homepage:'+cleanUrl($('#hp').value));post('cfg_newtab:'+n.value);}}
  const rs=$('input[name=restore]');if(rs&&rs.checked!==START_RESTORE)post('cfg_restore_tabs:'+(rs.checked?'1':'0'));
- post('reskins_done');}
-document.addEventListener('change',e=>{const t=e.target;if(!t||!t.name)return;
- if(t.name==='mode'){modeTouched=true;preview();}
- if(t.name==='engine')engineTouched=true;
- if(t.name==='use')useTouched=true;});
+ post('cfg_home_show:card-setup:0');// the walkthrough is done: its start page card goes away
+ post('reskins_done');goHome();}
+// A skipped step keeps what it had.
+function resetStep(name){const s=STEPS[NAMES.indexOf(name)];if(!s)return;
+ s.querySelectorAll('input').forEach(i=>{if(i.type==='radio'||i.type==='checkbox')i.checked=i.defaultChecked;else i.value=i.defaultValue;});
+ touched[name]=false;if(name==='look')preview();if(name==='newtab')newtabOk();}
+function next(){if(stepName()==='newtab'&&!newtabOk())return;if(cur>=LAST)finish();else show(cur+1);}
+document.addEventListener('change',e=>{const t=e.target;if(!t||!t.name)return;touched[stepOf(t)]=true;if(t.name==='mode')preview();});
+document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='hp')return;touched.newtab=true;const r=$('input[name=newtab][value=homepage]');if(r)r.checked=true;});
 document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('button'):null;if(!b)return;
- if(b.hasAttribute('data-next')||b.hasAttribute('data-skip')){
-  if(b.hasAttribute('data-skip')){// a skipped step keeps what it had
-   if(stepName()==='2'){modeTouched=false;useTouched=false;const r=$('input[name=mode][value='+START_MODE+']');if(r)r.checked=true;const u=$('input[name=use][value='+START_USE+']');if(u)u.checked=true;preview();}
-   if(stepName()==='3'){engineTouched=false;}}
-  show(cur+1);}
- else if(b.hasAttribute('data-skip-setup'))post('reskins_done');// leaves every setting as it is
+ if(b.hasAttribute('data-next'))next();
+ else if(b.hasAttribute('data-skip')){resetStep(stepName());show(cur+1);}
+ else if(b.hasAttribute('data-skip-setup'))post('reskins_done'),goHome();// leaves every setting as it is
  else if(b.hasAttribute('data-back'))show(cur-1);
+ else if(b.hasAttribute('data-default-browser')){post(DEFAULT_BROWSER_MSG);const m=$('#defbrowser-msg');if(m)m.textContent=' Asked your system. Prowseir will say whether it worked.';}
  else if(b.hasAttribute('data-finish'))finish();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&cur>1)show(cur-1);});
-show(1);
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&cur>1){show(cur-1);return;}
+ if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey){const tag=e.target&&e.target.tagName;
+  if(tag==='BUTTON'||tag==='A'||tag==='TEXTAREA'||tag==='SELECT')return;// those use Enter themselves
+  e.preventDefault();next();}});
+// ?step=<name> opens that step (the import page links back to ?step=look).
+(function(){let n='welcome';try{n=new URLSearchParams(location.search).get('step')||'welcome';}catch(_){}
+ const i=NAMES.indexOf(n);show(i<0?1:i+1);})();
 )JS"
       << "</script></body></html>";
     return o.str();
@@ -1159,7 +1294,8 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
                                         const AccountSession& acc = AccountSession(),
                                         const std::vector<HoreyeusExtension>* exts = nullptr,
                                         const EngagementStats* eng = nullptr,
-                                        const std::set<std::string>* icon_hosts = nullptr) {
+                                        const std::set<std::string>* icon_hosts = nullptr,
+                                        const std::vector<std::string>* import_browsers = nullptr) {
     // Start page layout of the reskin ("" for the classic page).
     const std::string layout_css = home_layout_css(cfg.beta.get(beta::kHome));
     const std::string layout = layout_css.empty() ? std::string() : cfg.beta.get(beta::kHome);
@@ -1343,6 +1479,30 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
 
     const std::string progress = ((eng && cfg.engagement_badges_enabled && !cfg.is_home_card_hidden("progress")) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
     std::ostringstream cards;
+    // Switching help: a card naming the other browsers found on this computer (import_browsers, from data_import::detect_profiles()
+    // in the port; nullptr or empty = no card) and a card for the setup walkthrough. Each hides with the usual "Hide this card" row.
+    {
+        std::vector<std::string> found;
+        if (import_browsers)
+            for (const auto& b : *import_browsers)
+                if (!b.empty() && std::find(found.begin(), found.end(), b) == found.end() && found.size() < 6) found.push_back(b);
+        if (!found.empty() && !cfg.is_home_card_hidden("import")) {
+            std::string names;
+            for (size_t i = 0; i < found.size(); ++i) names += (i ? ", " : "") + html_escape(found[i]);
+            cards << "<details class=\"card\" id=\"home-import\" open><summary>Switching from another browser?</summary>"
+                  << "<div class=\"row\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("sync") << "</span><div class=\"grow\"><span class=\"row-title\">Bring your bookmarks and history from "
+                  << names << "</span><span class=\"row-desc\">Nothing is copied until you choose what to bring.</span></div>"
+                  << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"horeyeus://import/\">Import now</a></div></div>"
+                  << home_hide_card_row("import") << "</details>";
+        }
+        if (!cfg.is_home_card_hidden("setup")) {
+            cards << "<details class=\"card\" id=\"home-setup\" open><summary>Set up Prowseir</summary>"
+                  << "<div class=\"row\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("launch") << "</span><div class=\"grow\"><span class=\"row-title\">Make Prowseir yours in a few minutes</span>"
+                  << "<span class=\"row-desc\">Import your browser data, pick a look, choose shortcuts and what new tabs show.</span></div>"
+                  << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"horeyeus://onboarding/\">Set up Prowseir</a></div></div>"
+                  << home_hide_card_row("setup") << "</details>";
+        }
+    }
     if (cfg.home_show_tools && !cfg.is_home_card_hidden("tools")) cards
         << "<details class=\"card\"" << card_open << "><summary>Workspace tools</summary>"
         << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("type") << "</span><div class=\"grow\"><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, checklists, images and mind maps on one board.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
@@ -2195,17 +2355,19 @@ document.addEventListener('DOMContentLoaded',()=>{
                                 "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_startup_url:'+document.getElementById('cfg-startup').value.trim());flashSaved()\">Save</button>")
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>")
-#if defined(__linux__)
             << settings_row("Make Prowseir the default browser", "Links from other programs open in Prowseir. Prowseir asks your system, which may ask you to confirm.",
                             "default browser xdg-settings make default links open",
                             "<button type=\"button\" class=\"btn\" onclick=\"setDefaultBrowser()\">Make default</button>"
                             "<span class=\"muted\" id=\"defbrowser-msg\" role=\"status\" aria-live=\"polite\"></span>")
-#endif
-            << settings_row("Run setup again", "Go through the welcome steps once more: look, search engine and privacy.", "setup welcome onboarding first run again wizard tour",
-                            "<a class=\"btn\" href=\"horeyeus://onboarding/\">Run setup again</a>");
+            << settings_row("Import from another browser", "Bring your bookmarks and history from Chrome, Firefox, Edge and other browsers.",
+                            "import chrome firefox edge brave opera vivaldi safari switch switching move bookmarks history other browser",
+                            "<a class=\"btn\" href=\"horeyeus://import/\">Import</a>")
+            << settings_row("Set up Prowseir", "A short walkthrough: import your data, pick a look, shortcuts, new tab page and default browser.",
+                            "setup set up welcome onboarding first run again wizard tour walkthrough guide",
+                            "<a class=\"btn\" href=\"horeyeus://onboarding/\">Set up Prowseir</a>");
     }
     out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
-        << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
+        << settings_row("Downloads", "See saved files and progress (" + shortcut_text("Ctrl+J") + ")", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
         << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
                         "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +
                             "\" aria-label=\"Download folder\"><button type=\"button\" class=\"btn\" onclick=\"post('cfg_download_dir:'+document.getElementById('cfg-dl-dir').value)\">Save</button>")
@@ -2416,7 +2578,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Make websites dark (experimental)", "Darkens pages that only come in a light theme. Some sites may look odd; turn it off if one does.",
                         "dark mode websites force dark night theme invert experimental",
                         settings_switch("cfg_force_dark", cfg.force_dark_web, "Make websites dark (experimental)"))
-        << settings_row("Split-screen tabs", "View two tabs side by side (Ctrl+\\)", "split screen tabs side by side",
+        << settings_row("Split-screen tabs", "View two tabs side by side (" + shortcut_text("Ctrl+\\") + ")", "split screen tabs side by side",
                         "<button type=\"button\" class=\"btn\" onclick=\"post('split_toggle')\">Toggle split screen</button>")
         << settings_row("Default page zoom (" + std::to_string(zoom_pct) + "%)", "Applied to new tabs", "zoom page size default percent",
                         settings_zoom_select(cfg.default_zoom))
@@ -2432,7 +2594,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Rearrange tabs by dragging", "Drag a tab left or right and the other tabs make room as you go. Off keeps every tab in its place; you can still pull a tab out into its own window.",
                         "tab drag move reorder rearrange order animation slide",
                         settings_choice("cfg_tab_drag", cfg.tab_drag_mode, {{"animated", "Animated"}, {"instant", "No animation"}, {"off", "Off"}}, "Rearrange tabs by dragging"));
-    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar. Ctrl+Shift+B turns it on or off.",
+    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar. " + shortcut_text("Ctrl+Shift+B") + " turns it on or off.",
                         "bookmarks bar toolbar favorites row shortcut",
                         settings_choice("cfg_bmbar_mode", cfg.bookmarks_bar_mode_effective(),
                                         {{"always", "Always"}, {"new_tab_only", "Only on the new tab page"}, {"never", "Never"}}, "Bookmarks bar"));
@@ -2472,7 +2634,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Vim-style command prompt", "Press : to open a command bar. Off by default; every action is also in the menu and Settings",
                         "vim command prompt keyboard power user",
                         settings_switch("cfg_vim_mode", cfg.vim_mode_enabled, "Vim-style command prompt"))
-        << settings_row("Web inspector", "Inspect DOM, network and console on the active tab (F12 or Ctrl+Shift+I)", "devtools developer inspector f12",
+        << settings_row("Web inspector", "Inspect DOM, network and console on the active tab (F12 or " + shortcut_text("Ctrl+Shift+I") + ")", "devtools developer inspector f12",
                         "<button type=\"button\" class=\"btn btn-primary\" onclick=\"post('devtools')\">Open developer tools</button>")
         << "</div></section>";
 
@@ -2569,7 +2731,11 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
             << settings_row("Keyboard shortcuts", "See every shortcut on one page, or change them below.", "keyboard shortcuts show all list edit change keys",
                             "<a class=\"btn\" href=\"horeyeus://shortcuts\">Show all</a><a class=\"btn\" href=\"#kb-edit\">Edit</a>")
             << "<p class=\"muted\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys (Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. "
-            << "A shortcut already used elsewhere moves to the new action. Ctrl+1&hellip;9 always jump to a tab.</p>"
+            << "A shortcut already used elsewhere moves to the new action. " << (kShortcutsUseMacKeys ? "&#8984;1&hellip;9" : "Ctrl+1&hellip;9") << " always jump to a tab.</p>"
+            << settings_row("Shortcut preset", "Replace your shortcuts with a ready-made set. Firefox: " + shortcut_text("Ctrl+K") + " focuses the address bar, " + shortcut_text("Ctrl+Shift+P") + " opens an isolated tab, " + shortcut_text("Ctrl+Shift+Y") + " opens downloads.",
+                            "preset firefox chrome keyboard shortcuts keybinds switch layout",
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('kb_preset:default');setTimeout(()=>location.reload(),150)\">Prowseir default</button>"
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('kb_preset:firefox');setTimeout(()=>location.reload(),150)\">Firefox</button>")
             << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">Reset all to defaults</button></div>"
             << "<div class=\"card\" id=\"kb-edit\">";
         for (const auto& a : keybinds::actions()) {

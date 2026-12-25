@@ -333,7 +333,7 @@ static int run_pkg2_round2_tests() {
     // ---- B32: Run setup again ----
     {
         const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
-        CHECK(pkg2_has(html, "href=\"horeyeus://onboarding/\">Run setup again</a>"), "B32: General has a Run setup again link to horeyeus://onboarding/");
+        CHECK(pkg2_has(html, "href=\"horeyeus://onboarding/\">Set up Prowseir</a>"), "B32: General has a Set up Prowseir link to horeyeus://onboarding/");
         CHECK(pkg2_has(horeyeus::build_onboarding_page_html(cfg), "Welcome to Prowseir"), "B32: the page behind it is the onboarding page");
     }
 
@@ -662,17 +662,17 @@ static int run_pkg2_round2_tests() {
     // ---- B59 + B73: onboarding offers an import and can be left at any step ----
     {
         const std::string plain = horeyeus::build_onboarding_page_html(cfg);
-        CHECK(!pkg2_has(plain, "data-step=\"import\"") && pkg2_has(plain, "data-step=\"4\"") && !pkg2_has(plain, "data-step=\"5\""), "B59: nothing found, no import step (the usual four)");
+        CHECK(pkg2_has(plain, "data-step=\"import\"") && pkg2_has(plain, "data-step=\"done\"") && !pkg2_has(plain, "data-import-from"), "B59/r2: nothing found, the import step is still there but names no browser");
         const std::vector<std::string> found = {"Google Chrome", "Firefox", "Firefox", "<b>Evil</b>"};
         const std::string html = horeyeus::build_onboarding_page_html(cfg, &found);
         CHECK(pkg2_has(html, "data-step=\"import\"") && pkg2_has(html, "Bring your bookmarks and history from Google Chrome") && pkg2_has(html, "Bring your bookmarks and history from Firefox") &&
-                  pkg2_has(html, "href=\"horeyeus://import/\"") && pkg2_has(html, "Prowseir found Google Chrome, Firefox and &lt;b&gt;Evil&lt;/b&gt; on this computer."),
+                  pkg2_has(html, "href=\"horeyeus://import/?from=setup\"") && pkg2_has(html, "Prowseir found Google Chrome, Firefox and &lt;b&gt;Evil&lt;/b&gt; on this computer."),
               "B59: an import step names each browser found, once, escaped");
         size_t dots = 0, pos = html.find("<ol class=\"dots\"");
         const size_t dots_end = html.find("</ol>", pos);
         for (size_t i = pos; (i = html.find("<li></li>", i)) != std::string::npos && i < dots_end; i += 4) ++dots;
-        CHECK(dots == 5, "B59: five progress dots with the import step");
-        CHECK(pkg2_has(html, "const STEPS=$$('.step'),LAST=STEPS.length") && pkg2_has(html, "stepName()==='2'"), "B59: the script counts the steps on the page");
+        CHECK(dots == 8, "B59/r2: eight progress dots, one per step");
+        CHECK(pkg2_has(html, "const STEPS=$$('.step'),LAST=STEPS.length") && pkg2_has(html, "resetStep(stepName())"), "B59: the script counts the steps on the page");
         // B73: Skip setup (leaves every default as it is) and Back on every step
         for (const std::string* page : {&plain, &html}) {
             size_t steps = 0, skip = 0, back = 0, at = 0;
@@ -684,7 +684,7 @@ static int run_pkg2_round2_tests() {
                 if (sec.find("data-back") != std::string::npos) ++back;
                 at = end;
             }
-            CHECK(steps >= 4 && skip == steps && back == steps - 1, "B73: every step has Skip setup, every step after the first has Back");
+            CHECK(steps == 8 && skip == steps && back == steps - 1, "B73: every step has Skip setup, every step after the first has Back");
         }
         CHECK(pkg2_has(plain, "data-skip-setup")  && pkg2_has(plain, "else if(b.hasAttribute('data-skip-setup'))post('reskins_done')"), "B73: Skip setup only ends setup");
         CHECK(pkg2_has(horeyeus::build_reskins_page_html(cfg, true, &found), "data-step=\"import\""), "B59: the first-run reskins page passes the list on");

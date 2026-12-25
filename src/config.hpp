@@ -515,8 +515,10 @@ struct UserConfig {
 
     // ---- Start page: hidden cards (hidden_home_cards) ----
     // The cards of the start page, in the order they are listed in the config. Nothing else is accepted.
+    // "import" (switching from another browser) and "setup" (the setup walkthrough) have no Settings switch; they are hidden
+    // with their own x and come back with Settings -> Start page -> Show hidden cards.
     static const std::vector<std::string>& home_card_ids() {
-        static const std::vector<std::string> ids = {"tools", "driftline", "progress", "extensions"};
+        static const std::vector<std::string> ids = {"tools", "driftline", "progress", "extensions", "import", "setup"};
         return ids;
     }
 

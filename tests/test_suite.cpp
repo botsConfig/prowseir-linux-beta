@@ -125,6 +125,7 @@ static fs::path test_tmp_path(const std::string& name) {
 #include "test_logic_c.inc"
 #include "test_logic_d.inc"
 #include "test_logic_e.inc"
+#include "test_r2_pages.inc"
 
 // ==================== TEST MAIN ====================
 // Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
@@ -1528,12 +1529,12 @@ int main(int argc, char** argv) {
             horeyeus::UserConfig fresh;
             CHECK(!fresh.beta.prompted, "A fresh config has not been prompted yet");
             const std::string onboarding = horeyeus::build_reskins_page_html(fresh, !fresh.beta.prompted);
-            CHECK(onboarding.find("data-step=\"1\"") != std::string::npos && onboarding.find("data-step=\"4\"") != std::string::npos &&
+            CHECK(onboarding.find("data-step=\"welcome\"") != std::string::npos && onboarding.find("data-step=\"done\"") != std::string::npos &&
                       onboarding.find("data-step=\"5\"") == std::string::npos && onboarding.find("class=\"dots\"") != std::string::npos &&
                       onboarding.find("Welcome to Prowseir") != std::string::npos && onboarding.find("name=\"engine\"") != std::string::npos &&
                       onboarding.find("name=\"mode\"") != std::string::npos && onboarding.find("Start browsing") != std::string::npos &&
                       onboarding.find("data-skip") != std::string::npos,
-                  "Fresh config renders the 4-step skippable onboarding");
+                  "Fresh config renders the 8-step skippable setup walkthrough");
             CHECK(onboarding.find("reskins_done") != std::string::npos && onboarding.find("reskins_install:") != std::string::npos &&
                       onboarding.find("reskin_switch:") != std::string::npos && onboarding.find("cfg_theme:") != std::string::npos &&
                       onboarding.find("cfg_engine:") != std::string::npos && onboarding.find("text-transform:uppercase") == std::string::npos,
@@ -3054,6 +3055,7 @@ int main(int argc, char** argv) {
     if (run_logic_c_tests() != 0) return 1;
     if (run_logic_d_tests() != 0) return 1;
     if (run_logic_e_tests() != 0) return 1;
+    if (run_r2_pages_tests() != 0) return 1;
 
     std::cout << "[PASS] All " << g_passed << " Horeyeus Base (No-AI) tests passed!\n";
     return 0;
