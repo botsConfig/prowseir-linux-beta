@@ -583,6 +583,8 @@ inline std::vector<size_t> rank_by_fuzzy(const std::string& query, const std::ve
 }
 
 // ==================== HISTORY SEARCH OPERATORS ====================
+// The Linux history page filters in its own JavaScript (histParse / histMatch in builtin_extra_pages.hpp, same rules);
+// these C++ twins are kept for the Windows and macOS ports, which build the history list natively.
 // What a person typed in the history search box: plain words plus `site:example.com`, `before:YYYY-MM-DD` and
 // `after:YYYY-MM-DD`. Words that are not a valid operator (a bad date, an empty site:) stay in `text`.
 // `after` is the start of that day, `before` too: a visit matches `after` when it happened at or after the start
