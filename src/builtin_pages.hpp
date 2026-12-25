@@ -1076,7 +1076,7 @@ inline std::string home_background_css(const UserConfig& cfg) {
 }
 
 // "Hide this card" at the bottom of a start page card. The click handler (home script) posts the existing cfg_home_show message
-// with "card-<id>:0" and removes the card; Settings -> Start page -> "Show hidden cards" brings every hidden card back.
+// ("tools:0" or "driftline:0": the Settings switch itself; "card-<id>:0" for cards without a switch) and removes the card; Settings -> Start page -> "Show hidden cards" brings back the cards that have no switch.
 inline std::string home_hide_card_row(const std::string& id) {
     return "<div class=\"row\"><span class=\"row-desc\">You can show it again in Settings.</span><button type=\"button\" class=\"btn btn-ghost btn-sm\" data-hide-card=\"" + id +
            "\">Hide this card</button></div>";
@@ -1225,9 +1225,10 @@ document.addEventListener('click',e=>{const d=document.getElementById('eng');if(
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.getElementById('eng');if(d&&d.open){d.open=false;document.getElementById('q').focus();}}});
 // Hide tips: the link under the search box posts the cfg_home_show switch with tips:0 and drops the tip at once.
 function hideTips(){post('cfg_home_show:tips:0');const t=document.getElementById('home-tip');if(t)t.remove();return false;}
-// Hide a card: "Hide this card" posts the cfg_home_show switch with card-<id>:0 and removes the card at once.
+// Hide a card: "Hide this card" posts the cfg_home_show switch (tools:0 / driftline:0 for the two cards that have a Settings switch,
+// card-<id>:0 for the others) and removes the card at once.
 document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('[data-hide-card]'):null;if(!b)return;e.preventDefault();
- const id=b.dataset.hideCard||'';if(!/^[a-z]{1,16}$/.test(id))return;post('cfg_home_show:card-'+id+':0');const c=b.closest('details.card,section.prog');if(c)c.remove();});
+ const id=b.dataset.hideCard||'';if(!/^[a-z]{1,16}$/.test(id))return;post('cfg_home_show:'+(id==='tools'||id==='driftline'?id:'card-'+id)+':0');const c=b.closest('details.card,section.prog');if(c)c.remove();});
 // Remove a top site: the x on a tile hides it; Undo stays for 5 seconds. Both post the same message.
 const TOP_SITE_MSG='top-site-hide';let tsTimer=0,tsLast=null;
 function tsPost(host,undo){post(TOP_SITE_MSG+':'+JSON.stringify(undo?{host:host,undo:true}:{host:host}));}
@@ -1872,7 +1873,7 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
       << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
       << settings_row("Hidden cards", "Cards you hid with Hide this card on the start page", "hidden cards show restore start page",
                       std::string("<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_show:cards:1');this.disabled=true;flashSaved()\"") +
-                          (UserConfig::sanitize_hidden_home_cards(cfg.hidden_home_cards).empty() ? " disabled" : "") + ">Show hidden cards</button>")
+                          (UserConfig::without_switch_cards(cfg.hidden_home_cards).empty() ? " disabled" : "") + ">Show hidden cards</button>")
       << settings_row("Background colour", "Replaces the theme colour behind the start page", "background colour color start page",
                       "<input id=\"cfg-home-bg\" type=\"color\" aria-label=\"Start page background colour\" value=\"" +
                           html_escape(cfg.home_background.empty() ? cfg.palette().bg : cfg.home_background) + "\">"

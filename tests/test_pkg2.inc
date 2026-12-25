@@ -1031,21 +1031,22 @@ static int run_pkg2_round2_tests() {
         CHECK(horeyeus::UserConfig::sanitize_hidden_home_cards(" Progress,bogus,driftline , PROGRESS,,<b>") == "driftline,progress", "B70: the list keeps known ids once, in order");
         CHECK(horeyeus::UserConfig::sanitize_hidden_home_cards("") == "" && horeyeus::UserConfig::sanitize_hidden_home_cards("x,y") == "", "B70: nothing known gives an empty list");
         horeyeus::UserConfig c;
-        CHECK(c.hide_home_card("driftline") && c.hide_home_card("progress") && c.hide_home_card("driftline") && c.hidden_home_cards == "driftline,progress", "B70: hiding is one entry per card");
-        CHECK(!c.hide_home_card("../x") && !c.hide_home_card("") && c.hidden_home_cards == "driftline,progress", "B70: an unknown id changes nothing");
+        CHECK(c.hide_home_card("driftline") && c.hide_home_card("progress") && c.hide_home_card("driftline") && c.hide_home_card("progress") && c.hidden_home_cards == "progress" && !c.home_show_driftline,
+              "B70/Clean3: a card without a switch is one list entry; the Driftline card is its Settings switch");
+        CHECK(!c.hide_home_card("../x") && !c.hide_home_card("") && c.hidden_home_cards == "progress" && !c.home_show_driftline && c.home_show_tools, "B70: an unknown id changes nothing");
         CHECK(c.is_home_card_hidden("driftline") && c.is_home_card_hidden("progress") && !c.is_home_card_hidden("tools") && !c.is_home_card_hidden("extensions"),
               "B70: is_home_card_hidden names exactly the hidden ones");
         // round trip through the config text
         const std::string text = c.export_config_text();
-        CHECK(pkg2_has(text, "hidden_home_cards=driftline,progress\n"), "B70: the list is written to the config text");
+        CHECK(pkg2_has(text, "hidden_home_cards=progress\n") && pkg2_has(text, "home_show_driftline=0\n"), "B70/Clean3: the list and the Driftline switch are written to the config text");
         horeyeus::UserConfig back;
         back.import_config_text(text);
-        CHECK(back.hidden_home_cards == "driftline,progress", "B70: the hidden cards survive a round trip");
+        CHECK(back.hidden_home_cards == "progress" && !back.home_show_driftline && back.is_home_card_hidden("driftline"), "B70/Clean3: the hidden cards survive a round trip");
         horeyeus::UserConfig junk;
         junk.import_config_text("hidden_home_cards=Tools,evil<script>,tools\n");
-        CHECK(junk.hidden_home_cards == "tools", "B70: a hand-edited list is cleaned on load");
+        CHECK(junk.hidden_home_cards.empty() && !junk.home_show_tools && junk.home_show_driftline, "B70/Clean3: a hand-edited list is cleaned on load; a listed tools card turns its switch off");
         // restore
-        CHECK(back.show_home_card("driftline") && back.hidden_home_cards == "progress" && !back.show_home_card("driftline"), "B70: show_home_card brings one card back");
+        CHECK(back.show_home_card("driftline") && back.home_show_driftline && back.hidden_home_cards == "progress" && !back.show_home_card("driftline"), "B70: show_home_card brings one card back");
         CHECK(back.show_all_home_cards() && back.hidden_home_cards.empty() && !back.show_all_home_cards(), "B70: show_all_home_cards clears the list");
         horeyeus::UserConfig reset = c;
         reset.reset_to_defaults();
@@ -1062,7 +1063,8 @@ static int run_pkg2_round2_tests() {
             CHECK(pkg2_has(all, std::string("data-hide-card=\"") + id + "\""), std::string("B70: the ") + id + " card has a Hide this card link");
         CHECK(pkg2_has(all, "<summary>Driftline</summary>") && pkg2_has(all, "<summary>Workspace tools</summary>") && pkg2_has(all, "id=\"prog-h\"") && pkg2_has(all, ">Hide this card</"),
               "B70: with nothing hidden every card is on the page");
-        CHECK(pkg2_has(all, "post('cfg_home_show:card-'+id+':0')"), "B70: the link posts cfg_home_show with card-<id>:0");
+        CHECK(pkg2_has(all, "post('cfg_home_show:'+(id==='tools'||id==='driftline'?id:'card-'+id)+':0')"),
+              "Clean3: the link posts cfg_home_show with the switch name for tools and driftline and card-<id> for the others");
         const std::string sky = home(reskin);
         CHECK(pkg2_has(sky, "data-hide-card=\"extensions\"") && pkg2_has(sky, "<summary>Extensions</summary>"), "B70: the reskin start page has a Hide link on its Extensions card");
         for (const char* id : {"driftline", "tools", "progress"}) {
@@ -1113,6 +1115,70 @@ static int run_pkg2_round2_tests() {
             CHECK(pkg2_has(js, "\"" + en + "\":\""), std::string("Clean2: the cookie row text is translated into ") + lang);
             CHECK(!pkg2_has(js, "Sites in the list below keep theirs.\":"), std::string("Clean2: no stale cookie row key in ") + lang);
         }
+    }
+
+    // ==================== Clean3: "Hide this card" and the Settings switches are one thing ====================
+    {
+        namespace port = horeyeus::port;
+        horeyeus::keybinds::Keymap km;
+        horeyeus::site_modes::Rules sr;
+        const std::string root = (horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_clean3").string();
+        fs::remove_all(root, ec);
+        fs::create_directories(root, ec);
+        horeyeus::UserConfig c;
+        auto run = [&](const std::string& m) { return port::apply_setting(m, c, km, sr, root); };
+        auto switch_checked = [&](const std::string& page, const std::string& key) {
+            const size_t at = page.find("data-post=\"" + key + "\"");
+            if (at == std::string::npos) return false;
+            return page.substr(at, page.find("</label>", at) - at).find(" checked") != std::string::npos;
+        };
+        auto settings = [&](const horeyeus::UserConfig& cf) { return horeyeus::build_settings_page_html(cf, em, "general", &pm, horeyeus::AccountSession(), true); };
+        horeyeus::EngagementStats eng;
+        std::vector<horeyeus::HoreyeusExtension> none_exts;
+        auto home = [&](const horeyeus::UserConfig& cf) { return horeyeus::build_home_page_html(bm, cf, &pm, horeyeus::AccountSession(), &none_exts, &eng); };
+
+        // the two cards that have a switch: the card posts exactly the message the switch posts for off
+        const std::string h0 = home(c);
+        CHECK(pkg2_has(h0, "'cfg_home_show:'+(id==='tools'||id==='driftline'?id:'card-'+id)+':0'"), "Clean3: the card link picks the switch name for tools and driftline");
+        for (const char* id : {"driftline", "tools"}) {
+            const std::string key = std::string("cfg_home_show:") + id;
+            horeyeus::UserConfig fresh;
+            CHECK(switch_checked(settings(fresh), key), std::string("Clean3: the ") + id + " switch reads on at first");
+            const std::string off_msg = key + ":0";  // what the card link and the switch both post
+            CHECK(run(off_msg).pages_changed, std::string("Clean3: ") + off_msg + " is handled");
+            CHECK(!(std::string(id) == "driftline" ? c.home_show_driftline : c.home_show_tools), std::string("Clean3: hiding the ") + id + " card turns its switch off");
+            CHECK(c.hidden_home_cards.empty(), std::string("Clean3: hiding the ") + id + " card writes nothing to hidden_home_cards");
+            CHECK(!switch_checked(settings(c), key), std::string("Clean3: the Settings switch now reads off for ") + id);
+            CHECK(!pkg2_has(home(c), std::string("data-hide-card=\"") + id + "\""), std::string("Clean3: the ") + id + " card is gone from the start page");
+            CHECK(run(key + ":1").handled && (std::string(id) == "driftline" ? c.home_show_driftline : c.home_show_tools), std::string("Clean3: turning the ") + id + " switch on");
+            CHECK(switch_checked(settings(c), key) && pkg2_has(home(c), std::string("data-hide-card=\"") + id + "\""), std::string("Clean3: the ") + id + " switch is on and the card is back");
+        }
+        // the config API does the same for a caller that hides by card id
+        horeyeus::UserConfig api;
+        CHECK(api.hide_home_card("driftline") && !api.home_show_driftline && api.hidden_home_cards.empty() && !switch_checked(settings(api), "cfg_home_show:driftline"), "Clean3: hide_home_card(driftline) turns the switch off");
+        CHECK(api.show_home_card("driftline") && api.home_show_driftline, "Clean3: show_home_card(driftline) turns the switch on");
+        CHECK(!api.show_home_card("driftline"), "Clean3: nothing to show twice");
+
+        // the cards without a switch keep the list, and Show hidden cards restores them
+        horeyeus::UserConfig lst;
+        CHECK(lst.hide_home_card("progress") && lst.hide_home_card("extensions") && lst.hidden_home_cards == "progress,extensions" && lst.home_show_driftline && lst.home_show_tools,
+              "Clean3: progress and extensions stay in hidden_home_cards");
+        const std::string st = settings(lst);
+        const size_t b = st.find("post('cfg_home_show:cards:1')");
+        CHECK(b != std::string::npos && st.substr(b, st.find("</button>", b) - b).find(" disabled>") == std::string::npos, "Clean3: Show hidden cards is enabled for them");
+        CHECK(lst.show_all_home_cards() && lst.hidden_home_cards.empty() && !lst.show_all_home_cards(), "Clean3: Show hidden cards restores them");
+        // a switch that is off alone does not light up Show hidden cards (it has its own switch)
+        horeyeus::UserConfig only_sw;
+        only_sw.home_show_tools = false;
+        const std::string st2 = settings(only_sw);
+        const size_t b2 = st2.find("post('cfg_home_show:cards:1')");
+        CHECK(b2 != std::string::npos && st2.substr(b2, st2.find("</button>", b2) - b2).find(" disabled>") != std::string::npos, "Clean3: Show hidden cards stays disabled when only a switch is off");
+        CHECK(!only_sw.show_all_home_cards() && !only_sw.home_show_tools, "Clean3: Show hidden cards leaves the switches alone");
+        // an older config that listed the card turns the switch off on load and cleans the list
+        horeyeus::UserConfig old;
+        old.import_config_text("hidden_home_cards=driftline,progress\n");
+        CHECK(!old.home_show_driftline && old.hidden_home_cards == "progress", "Clean3: an old list entry for driftline becomes the switch");
+        fs::remove_all(root, ec);
     }
 
     fs::remove_all(dir, ec);
