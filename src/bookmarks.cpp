@@ -3,6 +3,8 @@
 #include "platform.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <initializer_list>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -227,6 +229,254 @@ std::string BookmarkManager::export_all_text() const {
         out << "[BOOKMARK] " << p.title << " — " << p.url << " (" << p.added_at << ")\n";
     }
     return out.str();
+}
+
+// ==================== HTML BOOKMARK IMPORT ====================
+namespace {
+
+std::string ascii_lower(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
+
+void append_utf8(std::string& out, unsigned cp) {
+    if (cp < 0x80) out.push_back(static_cast<char>(cp));
+    else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+std::string decode_entities(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '&') { out.push_back(s[i]); continue; }
+        const size_t semi = s.find(';', i + 1);
+        if (semi == std::string::npos || semi - i > 12) { out.push_back('&'); continue; }
+        const std::string name = s.substr(i + 1, semi - i - 1);
+        bool done = true;
+        if (name == "amp") out.push_back('&');
+        else if (name == "lt") out.push_back('<');
+        else if (name == "gt") out.push_back('>');
+        else if (name == "quot") out.push_back('"');
+        else if (name == "apos") out.push_back('\'');
+        else if (name == "nbsp") out.push_back(' ');
+        else if (name.size() >= 2 && name[0] == '#') {
+            const bool hex = name[1] == 'x' || name[1] == 'X';
+            const std::string digits = name.substr(hex ? 2 : 1);
+            unsigned long cp = 0;
+            bool ok = !digits.empty();
+            for (char c : digits) {
+                int d;
+                if (c >= '0' && c <= '9') d = c - '0';
+                else if (hex && c >= 'a' && c <= 'f') d = c - 'a' + 10;
+                else if (hex && c >= 'A' && c <= 'F') d = c - 'A' + 10;
+                else { ok = false; break; }
+                cp = cp * (hex ? 16 : 10) + static_cast<unsigned long>(d);
+                if (cp > 0x10FFFF) { ok = false; break; }
+            }
+            if (ok && cp != 0 && !(cp >= 0xD800 && cp <= 0xDFFF)) append_utf8(out, static_cast<unsigned>(cp));
+            else if (ok) append_utf8(out, 0xFFFD);
+            else done = false;
+        } else done = false;
+        if (done) i = semi;
+        else out.push_back('&');
+    }
+    return out;
+}
+
+struct HtmlTag {
+    std::string name;  // lower-case, "/" prefix for closing tags
+    std::vector<std::pair<std::string, std::string>> attrs;  // lower-case name, raw value
+    size_t end = std::string::npos;  // index just past the tag (or where to resume if broken)
+    bool ok = false;
+    const std::string* attr(const char* n) const {
+        for (const auto& a : attrs) if (a.first == n) return &a.second;
+        return nullptr;
+    }
+};
+
+// Parses the tag starting at html[pos] == '<'. A tag that never closes or has a runaway quote is returned with
+// ok=false and `end` at the next '<' (npos when there is none), so the caller can resume there.
+HtmlTag parse_html_tag(const std::string& h, size_t pos) {
+    HtmlTag t;
+    const size_t n = h.size();
+    auto broken = [&]() {
+        t.ok = false;
+        t.end = h.find('<', pos + 1);
+        return t;
+    };
+    size_t i = pos + 1;
+    if (i < n && h[i] == '/') { t.name = "/"; ++i; }
+    const size_t name_start = i;
+    while (i < n && (std::isalnum(static_cast<unsigned char>(h[i])) || h[i] == '-' || h[i] == ':')) ++i;
+    if (i == name_start) return broken();
+    t.name += ascii_lower(h.substr(name_start, i - name_start));
+    while (true) {
+        while (i < n && std::isspace(static_cast<unsigned char>(h[i]))) ++i;
+        if (i >= n) return broken();
+        if (h[i] == '>') { t.ok = true; t.end = i + 1; return t; }
+        if (h[i] == '/') { ++i; continue; }
+        if (h[i] == '<') return broken();
+        const size_t an = i;
+        while (i < n && !std::isspace(static_cast<unsigned char>(h[i])) && h[i] != '=' && h[i] != '>' && h[i] != '/' &&
+               h[i] != '<') ++i;
+        if (i == an) { ++i; continue; }
+        std::string aname = ascii_lower(h.substr(an, i - an));
+        std::string value;
+        size_t j = i;
+        while (j < n && std::isspace(static_cast<unsigned char>(h[j]))) ++j;
+        if (j < n && h[j] == '=') {
+            ++j;
+            while (j < n && std::isspace(static_cast<unsigned char>(h[j]))) ++j;
+            if (j < n && (h[j] == '"' || h[j] == '\'')) {
+                const size_t close = h.find(h[j], j + 1);
+                if (close == std::string::npos) return broken();
+                value = h.substr(j + 1, close - j - 1);
+                if (value.find('<') != std::string::npos) return broken();
+                i = close + 1;
+            } else {
+                const size_t vs = j;
+                while (j < n && !std::isspace(static_cast<unsigned char>(h[j])) && h[j] != '>' && h[j] != '<') ++j;
+                value = h.substr(vs, j - vs);
+                i = j;
+            }
+        }
+        t.attrs.emplace_back(std::move(aname), std::move(value));
+    }
+}
+
+// Collects text from `pos` up to (not including) the next tag that is one of the terminators; other tags are dropped.
+std::string html_text_until(const std::string& h, size_t& pos, std::initializer_list<const char*> stop) {
+    std::string raw;
+    while (pos < h.size()) {
+        if (h[pos] != '<') { raw.push_back(h[pos++]); continue; }
+        const HtmlTag t = parse_html_tag(h, pos);
+        if (t.ok) {
+            for (const char* s : stop) if (t.name == s) return decode_entities(raw);
+            pos = t.end;
+        } else {
+            if (t.end == std::string::npos) { pos = h.size(); break; }
+            // not a tag: keep the '<' as text only when it does not start something tag-like
+            pos = t.end;
+        }
+    }
+    return decode_entities(raw);
+}
+
+std::string collapse_spaces(const std::string& s) {
+    std::string out;
+    bool pending = false;
+    for (char c : s) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x20 || u == 0x7f || c == ' ') { pending = !out.empty(); continue; }
+        if (pending) out.push_back(' ');
+        pending = false;
+        out.push_back(c);
+    }
+    return out;
+}
+
+bool importable_url(const std::string& url) {
+    const std::string low = ascii_lower(url.substr(0, 8));
+    if (low.rfind("http://", 0) != 0 && low.rfind("https://", 0) != 0 && low.rfind("file:", 0) != 0) return false;
+    for (char c : url) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u <= 0x20 || u == 0x7f || c == '<' || c == '>') return false;
+    }
+    return true;
+}
+
+std::string add_date_text(const std::string& raw) {
+    if (raw.empty() || raw.size() > 18) return "";
+    long long v = 0;
+    for (char c : raw) {
+        if (c < '0' || c > '9') return "";
+        v = v * 10 + (c - '0');
+    }
+    if (v <= 0) return "";
+    if (v > 100000000000000LL) v /= 1000000;  // microseconds
+    else if (v > 100000000000LL) v /= 1000;   // milliseconds
+    if (v > 253402300799LL) return "";
+    std::time_t t = static_cast<std::time_t>(v);
+    std::tm tm_buf{};
+    platform::local_time_safe(t, tm_buf);
+    std::ostringstream ss;
+    ss << std::put_time(&tm_buf, "%Y-%m-%d %H:%M");
+    return ss.str();
+}
+
+} // namespace
+
+std::vector<PageBookmark> parse_netscape_bookmarks(const std::string& html) {
+    std::vector<PageBookmark> out;
+    std::vector<std::string> stack;  // folder name per open <DL>
+    std::string pending_folder;
+    bool have_pending = false;
+    constexpr size_t kMaxDepth = 64;
+    size_t pos = 0;
+    const size_t n = html.size();
+    while (pos < n) {
+        const size_t lt = html.find('<', pos);
+        if (lt == std::string::npos) break;
+        if (html.compare(lt, 4, "<!--") == 0) {
+            const size_t close = html.find("-->", lt + 4);
+            if (close == std::string::npos) break;
+            pos = close + 3;
+            continue;
+        }
+        const HtmlTag tag = parse_html_tag(html, lt);
+        if (!tag.ok) {
+            if (tag.end == std::string::npos) break;
+            pos = tag.end;
+            continue;
+        }
+        pos = tag.end;
+        if (tag.name == "h3") {
+            const std::string text = html_text_until(html, pos, {"/h3", "h3", "a", "dt", "dl", "/dl"});
+            pending_folder = clean_folder_name(collapse_spaces(text));
+            have_pending = true;
+        } else if (tag.name == "dl") {
+            if (stack.size() < kMaxDepth) {
+                if (have_pending) stack.push_back(pending_folder);
+                else stack.push_back(stack.empty() ? std::string() : stack.back());
+            }
+            have_pending = false;
+        } else if (tag.name == "/dl") {
+            if (!stack.empty()) stack.pop_back();
+            have_pending = false;
+        } else if (tag.name == "a") {
+            const std::string* href = tag.attr("href");
+            const std::string text = html_text_until(html, pos, {"/a", "a", "dt", "dl", "/dl", "h3"});
+            if (!href) continue;
+            std::string url = decode_entities(*href);
+            size_t a = 0, b = url.size();
+            while (a < b && std::isspace(static_cast<unsigned char>(url[a]))) ++a;
+            while (b > a && std::isspace(static_cast<unsigned char>(url[b - 1]))) --b;
+            url = url.substr(a, b - a);
+            if (!importable_url(url)) continue;
+            PageBookmark bm;
+            bm.url = url;
+            bm.title = collapse_spaces(text);
+            if (bm.title.empty()) bm.title = url;
+            if (const std::string* ad = tag.attr("add_date")) bm.added_at = add_date_text(*ad);
+            if (!stack.empty()) bm.folder = stack.back();
+            out.push_back(std::move(bm));
+        }
+    }
+    return out;
 }
 
 } // namespace horeyeus

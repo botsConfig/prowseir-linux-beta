@@ -189,5 +189,41 @@ static int run_pkg4_tests() {
         pfs::remove_all(dir, ec);
     }
 
+    // A36 Netscape bookmark HTML import.
+    {
+        const std::string html =
+            "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
+            "<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n"
+            "    <DT><A HREF=\"https://top.test/\" ADD_DATE=\"1700000000\">Top &amp; Level</A>\n"
+            "    <DT><H3 ADD_DATE=\"1\">News</H3>\n    <DL><p>\n"
+            "        <DT><a href='http://news.test/?a=1&amp;b=2' add_date=\"1700000001\">Daily &lt;News&gt; &#39;x&#39; &#x41;</a>\n"
+            "        <DT><H3>Deep</H3>\n        <DL><p>\n"
+            "            <DT><A HREF=\"file:///home/u/doc.html\">Local &quot;doc&quot;</A>\n"
+            "        </DL><p>\n"
+            "        <DT><A HREF=\"https://after-deep.test/\"><b>Bold</b> title</A>\n"
+            "    </DL><p>\n"
+            "    <DT><A HREF=\"javascript:alert(1)\">XSS</A>\n"
+            "    <DT><A HREF=\"data:text/html,hi\">Data</A>\n"
+            "    <DT><A HREF=\"JAVA&#115;cript:alert(1)\">Entity XSS</A>\n"
+            "    <DT><A HREF=\"https://broken.test/ ADD_DATE=\"5>Broken\n"
+            "    <DT><A HREF=\"https://ok-after-broken.test/\">OK after broken</A>\n"
+            "    <DT><A HREF=\"https://notitle.test/\"></A>\n"
+            "    <DT><A>No href</A>\n"
+            "</DL><p>\n";
+        const auto marks = horeyeus::parse_netscape_bookmarks(html);
+        CHECK(marks.size() == 6, "A36: six importable links");
+        CHECK(marks[0].url == "https://top.test/" && marks[0].title == "Top & Level" && marks[0].folder.empty(), "A36: top-level link and &amp;");
+        CHECK(!marks[0].added_at.empty() && marks[0].added_at.size() == 16, "A36: ADD_DATE converted");
+        CHECK(marks[1].url == "http://news.test/?a=1&b=2" && marks[1].folder == "News", "A36: lower-case tags, single quotes, URL entity, folder");
+        CHECK(marks[1].title == "Daily <News> 'x' A", "A36: entities decoded in title");
+        CHECK(marks[2].url == "file:///home/u/doc.html" && marks[2].folder == "Deep" && marks[2].title == "Local \"doc\"", "A36: innermost folder, file: allowed");
+        CHECK(marks[3].url == "https://after-deep.test/" && marks[3].folder == "News" && marks[3].title == "Bold title", "A36: folder restored after nested DL, inner tags dropped");
+        CHECK(marks[4].url == "https://ok-after-broken.test/" && marks[4].folder.empty(), "A36: broken tag skipped, parsing resumes");
+        CHECK(marks[5].url == "https://notitle.test/" && marks[5].title == "https://notitle.test/", "A36: empty title falls back to url");
+        for (const auto& m : marks) CHECK(m.url.find("javascript") == std::string::npos && m.url.rfind("data:", 0) != 0, "A36: no javascript: or data: bookmarks");
+        CHECK(horeyeus::parse_netscape_bookmarks("").empty() && horeyeus::parse_netscape_bookmarks("<A HREF=\"https://x.test/").empty(), "A36: empty and truncated input");
+        CHECK(horeyeus::parse_netscape_bookmarks("<<<>>><A HREF=\"https://x.test/\">x<").size() == 1, "A36: junk before and after survives");
+    }
+
     return 0;
 }

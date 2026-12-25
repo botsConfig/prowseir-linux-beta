@@ -50,4 +50,14 @@ private:
     std::vector<PageBookmark> pages_;
 };
 
+// ==================== HTML BOOKMARK IMPORT ====================
+// Parses the Netscape bookmark export format written by every browser (<DT><H3>Folder</H3><DL> ... <DT><A HREF=...>).
+// Returns one record per link in document order. `folder` is the name of the innermost enclosing folder ("" at top
+// level); `added_at` is "YYYY-MM-DD HH:MM" (local time) from ADD_DATE, or empty when absent/invalid. Tags and
+// attributes are case-insensitive, HTML entities (named basics and numeric) are decoded in titles, folder names and
+// URLs, entries whose URL is not http, https or file (javascript:, data:, ...) or that contain whitespace, control
+// characters or angle brackets are skipped, and broken markup (unterminated tags or quotes) loses at most the damaged entry.
+// Does not de-duplicate and does not touch any BookmarkManager; the caller adds the records.
+std::vector<PageBookmark> parse_netscape_bookmarks(const std::string& html);
+
 } // namespace horeyeus
