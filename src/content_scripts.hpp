@@ -1291,4 +1291,51 @@ try{
 })();)JS";
 }
 
+// ==================== A82: SEARCH FORM INFO ====================
+// Evaluates to a JSON string describing the search form of the focused text or search input:
+//   {"action":"<absolute http(s) URL>","method":"get|post","field":"<input name>","others":[["name","value"],...]}
+// or to null when the focused element is not a named text/search/url-less input inside a form (or the
+// form action is not http or https). `others` holds the other submittable fields of the form with their
+// values; password, file, button and image fields are left out completely, as is any field whose
+// name or id looks like a secret (csrf, xsrf, token, auth, session, key, nonce, secret, pass, signature)
+// and hidden or long values that look like random tokens. Reads nothing else and sends nothing itself.
+inline std::string search_form_info_js() {
+    return R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.top!==W) return null;
+  var el=D.activeElement;
+  if(!el||el.localName!=='input') return null;
+  var type=(el.getAttribute('type')||'text').toLowerCase();
+  if(type!=='text'&&type!=='search') return null;
+  var form=el.form;
+  if(!form||!el.name) return null;
+  var raw=form.getAttribute('action');
+  var action;
+  try{ action=new URL(raw===null?'':raw,D.baseURI).href; }catch(_){ return null; }
+  if(!/^https?:/i.test(action)) return null;
+  var method=String(form.getAttribute('method')||'get').toLowerCase();
+  if(method!=='post') method='get';
+  var SECRET=/(csrf|xsrf|token|auth|session|key|nonce|secret|pass|signature|captcha|otp|jwt|sid$)/i;
+  var others=[],els=form.elements;
+  for(var i=0;i<els.length&&others.length<50;i++){
+    var f=els[i];
+    try{
+      if(f===el||!f.name||f.disabled) continue;
+      var tag=f.localName,t=(f.getAttribute('type')||'').toLowerCase();
+      if(tag==='input'&&/^(password|file|button|image|submit|reset)$/.test(t)) continue;
+      if(tag==='button'||tag==='fieldset'||tag==='object'||tag==='output') continue;
+      if(SECRET.test(f.name)||SECRET.test(f.id||'')) continue;
+      if((tag==='input'&&(t==='checkbox'||t==='radio'))&&!f.checked) continue;
+      var v=String(f.value===undefined?'':f.value);
+      if(v.length>200) continue;
+      if(t==='hidden'&&(v.length>=24&&/^[A-Za-z0-9+\/=_.-]+$/.test(v))) continue;
+      others.push([f.name,v]);
+    }catch(_){}
+  }
+  return JSON.stringify({action:action,method:method,field:el.name,others:others});
+}catch(_){ return null; }
+})();)JS";
+}
+
 }  // namespace horeyeus

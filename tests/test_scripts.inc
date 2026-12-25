@@ -174,5 +174,15 @@ static int run_scripts_tests() {
         CHECK(g.find("if(W.top!==W) return;") != std::string::npos, "gestures run in the top frame only");
         for (unsigned char c : g) CHECK(c < 0x80, "gestures script is ASCII only");
     }
+    // ---- A82 search form info ----
+    {
+        const std::string s = search_form_info_js();
+        CHECK(s.rfind("(function(){", 0) == 0, "search form info is an IIFE");
+        for (const char* x : {"JSON.stringify({action:action,method:method,field:el.name,others:others})", "activeElement", "el.form", "D.baseURI", "/^https?:/i.test(action)",
+                              "csrf", "token", "auth", "session", "key", "password|file", "type!=='text'&&type!=='search'", "return null"})
+            CHECK(s.find(x) != std::string::npos, std::string("search form info has ") + x);
+        CHECK(s.find("fetch(") == std::string::npos && s.find("postMessage") == std::string::npos, "search form info sends nothing");
+        for (unsigned char c : s) CHECK(c < 0x80, "search form info is ASCII only");
+    }
     return 0;
 }
