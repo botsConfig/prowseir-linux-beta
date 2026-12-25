@@ -22,6 +22,12 @@ public:
 
     bool add_or_update_page(const std::string& url, const std::string& title);
     bool remove_page(const std::string& url);
+    // Undo for remove_page: the last removed bookmark (all fields and its list index) is kept in memory only.
+    // restore_last_removed() puts it back at its old index (the end if the list got shorter) and returns true;
+    // false when nothing is stored or a bookmark with that URL exists again (the stored one is kept then). A
+    // keyword that another bookmark took meanwhile is dropped on restore. Success clears the stored bookmark.
+    bool can_restore() const { return last_removed_.has_value(); }
+    bool restore_last_removed();
     bool is_bookmarked(const std::string& url) const;
     const std::vector<PageBookmark>& page_bookmarks() const { return pages_; }
 
@@ -68,6 +74,11 @@ private:
 
     std::string storage_dir_;
     std::vector<PageBookmark> pages_;
+    struct Removed {
+        PageBookmark bookmark;
+        size_t index = 0;
+    };
+    std::optional<Removed> last_removed_;
 };
 
 // ==================== DUPLICATE FINDER ====================

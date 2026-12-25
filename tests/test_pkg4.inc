@@ -397,5 +397,57 @@ static int run_pkg4_tests() {
         pfs::remove_all(dir, ec);
     }
 
+    // B94 undo bookmark removal.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_undo";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        pfs::create_directories(dir, ec);
+        std::ofstream(dir / "bookmarks.tsv")
+            << "https://a.test/\tA\t2024-01-01 10:00\n"
+            << "https://b.test/\tB\t2024-02-02 11:00\tFolder\tbee\n"
+            << "https://c.test/\tC\t2024-03-03 12:00\n";
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(!bm.can_restore() && !bm.restore_last_removed(), "B94: nothing to restore at first");
+            CHECK(bm.remove_page("https://b.test/") && bm.can_restore() && bm.page_bookmarks().size() == 2, "B94: removed, can restore");
+            CHECK(!bm.remove_page("https://unknown.test/") && bm.can_restore(), "B94: failed removal keeps the undo slot");
+            CHECK(bm.restore_last_removed(), "B94: restore succeeds");
+            CHECK(bm.page_bookmarks().size() == 3 && bm.page_bookmarks()[1].url == "https://b.test/", "B94: back at old position");
+            const auto& b = bm.page_bookmarks()[1];
+            CHECK(b.title == "B" && b.folder == "Folder" && b.keyword == "bee" && b.added_at == "2024-02-02 11:00", "B94: all fields kept");
+            CHECK(!bm.can_restore() && !bm.restore_last_removed(), "B94: second restore is false");
+            // Position clamps when the list got shorter; last removal wins.
+            bm.remove_page("https://c.test/");
+            bm.remove_page("https://b.test/");
+            bm.remove_page("https://a.test/");
+            CHECK(bm.page_bookmarks().empty() && bm.restore_last_removed() && bm.page_bookmarks().size() == 1 &&
+                  bm.page_bookmarks()[0].url == "https://a.test/", "B94: restores the most recent removal at the end of a short list");
+            // Re-added meanwhile: restore refuses and keeps the slot.
+            bm.remove_page("https://a.test/");
+            bm.add_or_update_page("https://a.test/", "Again");
+            CHECK(!bm.restore_last_removed() && bm.page_bookmarks().size() == 1 && bm.page_bookmarks()[0].title == "Again", "B94: not restored over an existing URL");
+            // Keyword taken meanwhile is dropped on restore.
+            bm.remove_page("https://a.test/");
+            bm.add_or_update_page("https://k1.test/", "K1");
+            bm.add_or_update_page("https://k2.test/", "K2");
+            bm.set_keyword("https://k1.test/", "dup");
+            bm.set_keyword("https://k2.test/", "other");
+            bm.remove_page("https://k2.test/");
+            bm.set_keyword("https://k1.test/", "other");
+            CHECK(bm.restore_last_removed(), "B94: restore with taken keyword");
+            bool k2_clear = false;
+            for (const auto& p : bm.page_bookmarks()) if (p.url == "https://k2.test/") k2_clear = p.keyword.empty();
+            CHECK(k2_clear, "B94: taken keyword dropped on restore");
+        }
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(!bm.can_restore(), "B94: undo slot is memory only");
+        }
+        pfs::remove_all(dir, ec);
+    }
+
     return 0;
 }

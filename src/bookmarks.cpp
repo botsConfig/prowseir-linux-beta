@@ -79,6 +79,7 @@ std::string BookmarkManager::now_timestamp() {
 // ==================== LOAD AND SAVE ====================
 bool BookmarkManager::init(const std::string& custom_dir) {
     pages_.clear();
+    last_removed_.reset();
     if (!custom_dir.empty()) {
         storage_dir_ = custom_dir;
     } else {
@@ -153,10 +154,33 @@ bool BookmarkManager::add_or_update_page(const std::string& url, const std::stri
 }
 
 bool BookmarkManager::remove_page(const std::string& url) {
-    auto it = std::remove_if(pages_.begin(), pages_.end(),
-                             [&](const PageBookmark& b) { return b.url == url; });
-    if (it == pages_.end()) return false;
-    pages_.erase(it, pages_.end());
+    size_t first = pages_.size();
+    for (size_t i = 0; i < pages_.size(); ++i) {
+        if (pages_[i].url == url) { first = i; break; }
+    }
+    if (first == pages_.size()) return false;
+    last_removed_ = Removed{pages_[first], first};
+    pages_.erase(std::remove_if(pages_.begin(), pages_.end(),
+                                [&](const PageBookmark& b) { return b.url == url; }),
+                 pages_.end());
+    save_pages();
+    return true;
+}
+
+bool BookmarkManager::restore_last_removed() {
+    if (!last_removed_) return false;
+    for (const auto& b : pages_) {
+        if (b.url == last_removed_->bookmark.url) return false;
+    }
+    PageBookmark bm = last_removed_->bookmark;
+    if (!bm.keyword.empty()) {
+        for (const auto& b : pages_) {
+            if (b.keyword == bm.keyword) { bm.keyword.clear(); break; }
+        }
+    }
+    const size_t at = std::min(last_removed_->index, pages_.size());
+    pages_.insert(pages_.begin() + static_cast<std::ptrdiff_t>(at), std::move(bm));
+    last_removed_.reset();
     save_pages();
     return true;
 }
