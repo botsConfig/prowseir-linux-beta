@@ -19,9 +19,14 @@ static int run_pkg3_tests() {
         const char* wanted[] = {"reopen-closed", "site-pref-set", "site-pref-clear", "clear-data", "clear-site-data", "scroll-pos",
                                 "top-site-hide", "bookmark-edit", "bookmark-move", "session-save", "session-open", "session-delete",
                                 "download-open", "download-show", "download-copy-link", "cookie-delete", "password-generate",
-                                "history-remove", "autofill-save", "autofill-delete"};
+                                "history-remove", "autofill-save", "autofill-delete", "cfg_confirm_close", "cfg_force_dark", "cfg_search_keywords",
+                                "cfg_reset_defaults", "totp-refresh", "history-export", "download-retry", "hide-element", "gesture", "vault-export",
+                                "import-bookmarks-html", "set-default-browser"};
         for (const char* n : wanted)
             CHECK(pm::find(n) != nullptr || pm::find(std::string(n) + ":") != nullptr, std::string("whitelist accepts ") + n);
+        CHECK(pm::find("top-site-hide:") && pm::find("cfg_confirm_close:") && pm::find("cfg_force_dark:") && pm::find("cfg_search_keywords:") &&
+                  pm::find("history-export:") && pm::find("download-retry:"),
+              "payload messages are listed with ':'");
         CHECK(pm::find("history-remove:") && pm::find("download-open:") && pm::find("download-show:") && pm::find("download-copy-link:"),
               "messages the downloads and history pages post carry a payload");
         CHECK(!pm::find("not-a-real-message") && !pm::find("history-remove-all:") && !pm::find("download-open") && !pm::find(""),

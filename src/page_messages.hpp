@@ -69,7 +69,13 @@ inline const std::vector<Message>& all() {
         {"cookie-delete:", kPending},
         {"password-generate", kPending}, {"password-generate:", kPending},
         {"history-remove:", kPending},
-        {"autofill-save:", kPending}, {"autofill-delete:", kPending},
+        {"autofill-save:", kPending}, {"autofill-delete:", kPending}, {"autofill-delete", kPending},
+        // Settings pages (cfg_* follow the usual pattern) and later beta pages.
+        {"cfg_confirm_close:", kPending}, {"cfg_force_dark:", kPending}, {"cfg_search_keywords:", kPending}, {"cfg_reset_defaults", kPending}, {"cfg_reset_defaults:", kPending},
+        {"totp-refresh", kPending}, {"totp-refresh:", kPending}, {"history-export:", kPending}, {"download-retry:", kPending},
+        {"hide-element", kPending}, {"hide-element:", kPending}, {"gesture", kPending}, {"gesture:", kPending},
+        {"vault-export", kPending}, {"vault-export:", kPending}, {"import-bookmarks-html", kPending}, {"import-bookmarks-html:", kPending},
+        {"set-default-browser", kPending}, {"set-default-browser:", kPending},
     };
     return list;
 }
