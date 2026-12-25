@@ -564,6 +564,7 @@ document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.targe
 struct HistoryEntry {
     std::string url;
     long long ts = 0;  // seconds since 1970 (UTC) when it was visited; 0 = not known
+    std::string title;
 };
 
 // Days since 1970-01-01 of a civil date (proleptic Gregorian) and back (Howard Hinnant's algorithms).

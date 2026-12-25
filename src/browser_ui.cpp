@@ -835,6 +835,9 @@ void eval_js_text(WebKitWebView* view, const std::string& js, std::function<void
         }, c);
 }
 
+// [fix4] 3: page titles of the history rows, in memory only (never written to disk), bounded; see ui_fix4::HistoryTitles.
+static ui_fix4::HistoryTitles g_history_titles;
+
 // Memory-only state that belongs to one view: scroll offsets seen per page address, and whether the navigation now
 // under way is a back/forward step. Freed with the view; never written to disk.
 struct TabExtra {
@@ -3778,6 +3781,7 @@ void BrowserApp::forget_site_for_tab(BrowserTab* tab) {
     asking = false;
     if (answer != 2 || !tab_alive(tab)) return;
     const size_t history_removed = privacy_.remove_history_for_host(site);
+    g_history_titles.keep_only(privacy_.history());  // [fix4] 3
     for (const auto& h : ui_data::site_prefs_hosts_for(g_site_prefs, site)) g_site_prefs.clear(h);
     site_prefs_save();
     g_closed_tabs = ui_data::closed_tabs_without_host(g_closed_tabs, site);
@@ -11291,7 +11295,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         else if (range->string == "week") span_s = 7 * 86400;
         const int64_t now_s = static_cast<int64_t>(std::time(nullptr));
         const int64_t since = span_s > 0 ? now_s - span_s : 0;
-        if (what.count("history")) app->privacy_.clear_history_since(since);
+        if (what.count("history")) { app->privacy_.clear_history_since(since); g_history_titles.keep_only(app->privacy_.history()); }  // [fix4] 3
         if (what.count("history") && span_s == 0) {  // [fix] item 9: the saved tab groups go with the history of everything
             std::error_code gec;
             fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
@@ -11346,9 +11350,10 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->show_status_toast("CLEARED " + std::to_string(n) + " SAVED SITES");
     } else if (trusted && msg.rfind("history-remove:", 0) == 0) {
         const std::string url = extract_json_string_field(msg.substr(15), "url");
-        if (!url.empty()) app->privacy_.remove_history_entry(url);
+        if (!url.empty()) { app->privacy_.remove_history_entry(url); g_history_titles.keep_only(app->privacy_.history()); }  // [fix4] 3
     } else if (msg == "history_clear:") {
         app->privacy_.clear_history();
+        g_history_titles.keep_only(app->privacy_.history());  // [fix4] 3
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://history", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://history/");
         app->show_status_toast("HISTORY CLEARED");
@@ -12345,6 +12350,9 @@ void BrowserApp::on_title_notify(GObject* obj, void*, gpointer data) {
     for (const auto& t : app->tabs_) {
         if (t->web_view == view) {
             t->title = title;
+            // [fix4] 3: same conditions as privacy_.record_history on load commit: normal tabs, web pages only; memory only.
+            if (!t->udp && !t->isolated && !t->tor_enabled && !app->config_.tor_whole_browser && should_record_history(t->uri, false))
+                g_history_titles.set(t->uri, t->title);
             app->update_tab_label(t.get());
             if (t.get() == app->current_tab_) {
                 gtk_window_set_title(reinterpret_cast<GtkWindow*>(app->window_),
@@ -12875,7 +12883,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
             const auto& urls = app->privacy_.history();
             std::vector<HistoryEntry> entries;
             entries.reserve(urls.size());
-            for (size_t i = 0; i < urls.size(); ++i) entries.push_back({urls[i], app->privacy_.history_time(i)});
+            for (size_t i = 0; i < urls.size(); ++i) entries.push_back({urls[i], app->privacy_.history_time(i), g_history_titles.get(urls[i])});  // [fix4] 3: title from memory
             const long long now = static_cast<long long>(std::time(nullptr));
             send_html(build_history_page_dated_html(entries, app->config_, now, history_local_utc_offset_sec(now)));
         }

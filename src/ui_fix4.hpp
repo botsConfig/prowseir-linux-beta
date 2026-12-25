@@ -1,5 +1,7 @@
 // [fix4] pure helpers for the page context menu "Search <engine> for selection" entry (no GTK).
 #pragma once
+#include <deque>
+#include <map>
 #include <string>
 #include <vector>
 #include "ui_life.hpp"
@@ -37,5 +39,46 @@ inline bool act_applies_before_answer(const std::vector<std::string>& messages) 
         if (m.size() > 64 || m.rfind("cfg_home_show:", 0) != 0) return false;
     return true;
 }
+
+// Page titles for the history page, kept in MEMORY ONLY for this run of the browser (nothing is written to disk). Bounded: at most
+// kMaxEntries addresses (the oldest is dropped first) and kMaxTitleChars characters per title (one clean line).
+class HistoryTitles {
+public:
+    static constexpr size_t kMaxEntries = 5000;
+    static constexpr size_t kMaxTitleChars = 200;
+    static constexpr size_t kMaxUrlBytes = 4096;
+
+    void set(const std::string& url, const std::string& title) {
+        if (url.empty() || url.size() > kMaxUrlBytes) return;
+        const std::string clean = ui_life::clean_selection(title, kMaxTitleChars);
+        auto it = map_.find(url);
+        if (clean.empty()) { if (it != map_.end()) erase(url); return; }
+        if (it != map_.end()) { it->second = clean; return; }
+        map_[url] = clean;
+        order_.push_back(url);
+        while (map_.size() > kMaxEntries && !order_.empty()) { map_.erase(order_.front()); order_.pop_front(); }
+    }
+    std::string get(const std::string& url) const {
+        auto it = map_.find(url);
+        return it == map_.end() ? std::string() : it->second;
+    }
+    void erase(const std::string& url) {
+        if (!map_.erase(url)) return;
+        for (auto it = order_.begin(); it != order_.end(); ++it) if (*it == url) { order_.erase(it); break; }
+    }
+    // After any history removal: drop the titles of addresses that are no longer in the history list.
+    void keep_only(const std::vector<std::string>& urls) {
+        if (map_.empty()) return;
+        std::map<std::string, bool> keep;
+        for (const std::string& u : urls) if (map_.count(u)) keep[u] = true;
+        for (auto it = map_.begin(); it != map_.end();) it = keep.count(it->first) ? std::next(it) : map_.erase(it);
+        for (auto it = order_.begin(); it != order_.end();) it = map_.count(*it) ? std::next(it) : order_.erase(it);
+    }
+    size_t size() const { return map_.size(); }
+
+private:
+    std::map<std::string, std::string> map_;
+    std::deque<std::string> order_;
+};
 
 }  // namespace horeyeus::ui_fix4

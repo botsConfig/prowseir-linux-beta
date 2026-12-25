@@ -794,5 +794,35 @@ static int run_logic_d_tests() {
         CHECK(!act_applies_before_answer({"clear-data:all"}) && !act_applies_before_answer({"cfg_beta:x=1"}), "fix4: other messages keep the old order");
         CHECK(!act_applies_before_answer({"cfg_home_show:" + std::string(100, 'a')}), "fix4: an over-long message does not qualify");
     }
+    // ==================== [fix4] history page titles: memory only, bounded ====================
+    {
+        horeyeus::ui_fix4::HistoryTitles ht;
+        ht.set("https://a.example/", "  Hello \n World\t");
+        CHECK(ht.get("https://a.example/") == "Hello World", "fix4: title trimmed, white space collapsed");
+        CHECK(ht.get("https://b.example/").empty(), "fix4: unknown address has no title");
+        ht.set("https://a.example/", "Second");
+        CHECK(ht.get("https://a.example/") == "Second" && ht.size() == 1, "fix4: a newer title replaces the old one");
+        ht.set("https://a.example/", "   ");
+        CHECK(ht.get("https://a.example/").empty() && ht.size() == 0, "fix4: an empty title removes the entry");
+        ht.set("https://l.example/", std::string(500, 'x'));
+        CHECK(ht.get("https://l.example/").size() == 200, "fix4: title capped at 200 characters");
+        ht.set("", "t");
+        ht.set(std::string(5000, 'u'), "t");
+        CHECK(ht.size() == 1, "fix4: empty or over-long address is ignored");
+        horeyeus::ui_fix4::HistoryTitles big;
+        for (int i = 0; i < 5100; ++i) big.set("https://h.example/" + std::to_string(i), "t" + std::to_string(i));
+        CHECK(big.size() == 5000, "fix4: at most 5000 titles");
+        CHECK(big.get("https://h.example/0").empty() && big.get("https://h.example/99").empty() && big.get("https://h.example/100") == "t100" &&
+              big.get("https://h.example/5099") == "t5099", "fix4: the oldest titles are dropped first");
+        big.keep_only({"https://h.example/200", "https://h.example/300", "https://other.example/"});
+        CHECK(big.size() == 2 && big.get("https://h.example/200") == "t200" && big.get("https://h.example/4000").empty(), "fix4: keep_only drops titles of removed history entries");
+        big.keep_only({});
+        CHECK(big.size() == 0, "fix4: clearing the history clears the titles");
+        big.set("https://z.example/", "z");
+        big.erase("https://z.example/");
+        CHECK(big.size() == 0, "fix4: erase removes one title");
+        horeyeus::HistoryEntry he{"https://a.example/", 5, "T"};
+        CHECK(he.title == "T" && he.ts == 5, "fix4: HistoryEntry has a trailing title");
+    }
     return 0;
 }
