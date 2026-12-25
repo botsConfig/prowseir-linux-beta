@@ -465,7 +465,7 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
     o << "</fieldset><div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
       << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
 
-    // Step 4: privacy. Truthful about defaults; changes no setting.
+    // Step 4: privacy and shortcuts. Truthful about defaults; the only thing it can change is the opt-in session restore.
     o << "<section class=\"step\" data-step=\"4\" aria-labelledby=\"h4\"><div class=\"step-head\">" << art::img("welcome/protect", pal.is_light, 148, 96)
       << "<div><h1 id=\"h4\" tabindex=\"-1\">Your privacy</h1>"
       << "<p class=\"lead\">Here is what Prowseir does by default. Nothing here changes unless you choose it.</p></div></div>"
@@ -474,13 +474,25 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
       << "<li><div><b>The cache is cleared when you close the browser</b><span>Temporary files do not pile up between sessions.</span></div></li>"
       << "<li><div><b>Stronger protection is yours to switch on</b><span>Strict tracker blocking, tab isolation, Tor and the JavaScript blocker are all off by default. "
          "Find them in Settings, under Privacy and security.</span></div></li></ul>"
+      // Session restore is a choice, off unless the user ticks it (it is sent only when ticked).
+      << "<fieldset class=\"choices\"><legend class=\"sr-only\">Start up</legend>"
+      << "<label class=\"choice\"><input type=\"checkbox\" name=\"restore\" value=\"1\"" << (cfg.restore_tabs ? " checked" : "") << "><span><b>Reopen my tabs when Prowseir starts</b>"
+      << "<small>Tor and isolated tabs never reopen. Change it any time in Settings.</small></span></label></fieldset>"
+      // The five shortcuts worth knowing on day one; the full list lives in Settings.
+      << "<ul class=\"facts\" aria-label=\"Handy shortcuts\">"
+      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>T</kbd></b><span>New tab</span></div></li>"
+      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>L</kbd></b><span>Address bar</span></div></li>"
+      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>K</kbd></b><span>Quick find</span></div></li>"
+      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></b><span>Reopen closed tab</span></div></li>"
+      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>D</kbd></b><span>Bookmark</span></div></li></ul>"
+      << "<p class=\"hint\"><a href=\"horeyeus://settings/?tab=shortcuts\">See all shortcuts</a></p>"
       << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
       << "<div class=\"right\"><button type=\"button\" class=\"btn btn-primary\" data-finish>Start browsing</button></div></div></section>"
       << "</div><div class=\"onb-foot\">Prowseir // by roman a. s. arco</div></main><script>"
       << "const PAL_LIGHT=" << pal_json(light_cfg.palette()) << ",PAL_DARK=" << pal_json(dark_cfg.palette()) << ";"
       << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
       << "const START_MODE=" << (is_light ? "'light'" : "'dark'") << ",START_ENGINE=" << ExtensionsManager::js_string_literal(engine)
-      << ",START_USE=" << ExtensionsManager::js_string_literal(use) << ",INSTALLED=" << ExtensionsManager::js_string_literal(installed_csv) << ";"
+      << ",START_RESTORE=" << (cfg.restore_tabs ? "true" : "false") << ",START_USE=" << ExtensionsManager::js_string_literal(use) << ",INSTALLED=" << ExtensionsManager::js_string_literal(installed_csv) << ";"
       << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
       << R"JS(
 const $=s=>document.querySelector(s),$$=s=>Array.from(document.querySelectorAll(s));
@@ -499,6 +511,7 @@ function finish(){
  post('reskin_switch:'+use);
  if(modeTouched)post('cfg_theme:'+(resolvedMode()==='light'?'light':'obsidian'));
  if(engineTouched){const e=$('input[name=engine]:checked');if(e)post('cfg_engine:'+e.value);}
+ const rs=$('input[name=restore]');if(rs&&rs.checked!==START_RESTORE)post('cfg_restore_tabs:'+(rs.checked?'1':'0'));
  post('reskins_done');}
 document.addEventListener('change',e=>{const t=e.target;if(!t||!t.name)return;
  if(t.name==='mode'){modeTouched=true;preview();}
@@ -1111,6 +1124,11 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 .go:hover{filter:brightness(1.08)}
 .hint{margin:12px 0 0;font-size:12px;color:var(--muted)}
 .tiles{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;max-width:720px;margin:32px auto 0}
+.tile{position:relative}
+.tile-x{position:absolute;top:-6px;right:6px;display:grid;place-items:center;width:20px;height:20px;border-radius:999px;background:var(--panel);border:1px solid var(--border);color:var(--muted);font-size:14px;line-height:1;cursor:pointer;opacity:0}
+.tile:hover .tile-x,.tile:focus-within .tile-x{opacity:1}.tile-x:hover,.tile-x:focus-visible{color:var(--fg);border-color:var(--accent)}
+.layout-board .tile-x{top:50%;right:12px;margin-top:-10px}
+.toast a{color:var(--accent);font-weight:600;cursor:pointer}
 .home-cards{display:grid;grid-template-columns:1fr;gap:16px;margin-top:40px;align-items:start}
 @media(min-width:960px){.home-cards{grid-template-columns:1fr 1fr}}
 .home-cards .card{margin:0}
@@ -1135,6 +1153,19 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
 document.addEventListener('click',e=>{const d=document.getElementById('eng');if(d&&d.open&&!d.contains(e.target))d.open=false;});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.getElementById('eng');if(d&&d.open){d.open=false;document.getElementById('q').focus();}}});
+// Remove a top site: the x on a tile hides it; Undo stays for 5 seconds. Both post the same message.
+const TOP_SITE_MSG='top-site-hide';let tsTimer=0,tsLast=null;
+function tsPost(host,undo){post(TOP_SITE_MSG+':'+JSON.stringify(undo?{host:host,undo:true}:{host:host}));}
+function tsHide(x){const tile=x.closest('.tile'),host=x.dataset.host||'';if(!tile||!host)return;
+ if(tsLast&&tsLast.tile!==tile)tsLast.tile.remove();
+ tile.hidden=true;tsLast={tile:tile,host:host};tsPost(host,false);
+ const bar=document.getElementById('tile-undo'),msg=document.getElementById('tile-undo-msg');
+ if(msg)msg.textContent=host;if(bar)bar.hidden=false;
+ clearTimeout(tsTimer);tsTimer=setTimeout(()=>{if(bar)bar.hidden=true;if(tsLast){tsLast.tile.remove();tsLast=null;}},5000);}
+function tsUndo(){if(!tsLast)return;clearTimeout(tsTimer);tsLast.tile.hidden=false;tsPost(tsLast.host,true);tsLast=null;const bar=document.getElementById('tile-undo');if(bar)bar.hidden=true;}
+document.addEventListener('click',e=>{const x=e.target&&e.target.closest?e.target.closest('.tile-x'):null;if(x){e.preventDefault();e.stopPropagation();tsHide(x);return;}
+ const u=e.target&&e.target.closest?e.target.closest('#tile-undo-btn'):null;if(u){e.preventDefault();tsUndo();}},true);
+document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;const x=e.target&&e.target.classList&&e.target.classList.contains('tile-x')?e.target:null;if(x){e.preventDefault();e.stopPropagation();tsHide(x);}},true);
 </script></head>)HOME"
         << (layout.empty() ? std::string("<body>") : "<body class=\"hl layout-" + layout + "\">")
         << R"HOME(<div class="home"><header class="home-top"><a class="home-brand" href="horeyeus://home/" aria-label="Prowseir home">)HOME"
@@ -1193,12 +1224,16 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
             const bool ico = bookmarked && bookmark_has_icon(icon_hosts, url);
             // Bookmarks and history are user data: never turn executable schemes into links.
             const std::string target = normalize_browser_input(url, cfg);
+            const std::string host = UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(url));
             tiles << "<a class=\"tile\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"><span class=\"tile-icon" << (ico ? " has-ico" : "") << "\" aria-hidden=\"true\">"
-                  << html_escape(favicon_letter(label)) << (ico ? bookmark_icon_img(url) : std::string()) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span></a>";
+                  << html_escape(favicon_letter(label)) << (ico ? bookmark_icon_img(url) : std::string()) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span>"
+                  << (host.empty() ? std::string() : "<span class=\"tile-x\" role=\"button\" tabindex=\"0\" data-host=\"" + html_escape(host) + "\" aria-label=\"Remove from top sites\" title=\"Remove from top sites\">&times;</span>")
+                  << "</a>";
             ++n;
         };
         for (const auto& page : bm.page_bookmarks()) {
             if (n >= 8) break;
+            if (cfg.is_top_site_hidden(page.url)) continue;  // removed with the x on its tile
             const std::string label = page.title.empty() ? page.url : page.title;
             seen.push_back(PrivacyManager::extract_site_host(page.url));
             add_tile(page.url, label, true);
@@ -1208,11 +1243,14 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
             for (auto it = hist.rbegin(); it != hist.rend() && n < 8; ++it) {
                 const std::string host = PrivacyManager::extract_site_host(*it);
                 if (host.empty() || std::find(seen.begin(), seen.end(), host) != seen.end()) continue;
+                if (cfg.is_top_site_hidden(host)) continue;
                 seen.push_back(host);
                 add_tile(*it, host);
             }
         }
-        if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << "</nav>";
+        if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << "</nav>"
+                       << "<div id=\"tile-undo\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden><span>Removed</span> <b id=\"tile-undo-msg\"></b> "
+                          "<a href=\"#\" id=\"tile-undo-btn\">Undo</a></div>";
     }
 
     const std::string progress = ((eng && cfg.engagement_badges_enabled) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
@@ -1423,6 +1461,80 @@ inline std::string settings_msg_switch(const std::string& msg, bool on, const st
            (reload ? "" : " data-reload=\"0\"") + (on ? " checked" : "") + " onchange=\"toggle(this)\"><span class=\"track\"></span></label>";
 }
 
+// ==================== SEARCH KEYWORDS (Settings -> General) ====================
+// One address-bar keyword: type "w cats" to search Wikipedia. The browser keeps them in config.search_keywords
+// (opaque text made by search_keywords.hpp); the settings page only needs the rows to show and a way to read the edit back.
+struct SettingsKeywordRow {
+    std::string key;   // a-z 0-9, 1..12 characters
+    std::string name;  // shown name
+    std::string url;   // https address with one %s where the words go
+};
+
+inline std::vector<SettingsKeywordRow> default_settings_keyword_rows() {
+    return {{"w", "Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"},
+            {"ddg", "DuckDuckGo", "https://duckduckgo.com/?q=%s"},
+            {"b", "Brave", "https://search.brave.com/search?q=%s"},
+            {"sp", "Startpage", "https://www.startpage.com/sp/search?query=%s"},
+            {"gh", "GitHub", "https://github.com/search?q=%s"},
+            {"yt", "YouTube", "https://www.youtube.com/results?search_query=%s"}};
+}
+
+inline bool valid_settings_keyword_row(const SettingsKeywordRow& r) {
+    if (r.key.empty() || r.key.size() > 12) return false;
+    for (unsigned char c : r.key) if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+    if (r.name.empty() || r.name.size() > 40) return false;
+    for (unsigned char c : r.name) if (c < 0x20 || c == 0x7F || c == '<' || c == '>' || c == '"' || c == '\\') return false;
+    return UserConfig::valid_custom_search_url(r.url);
+}
+
+// What the page posts with "cfg_search_keywords:": rows joined by '|', each row "key,name,url" with every field
+// percent-encoded (encodeURIComponent). An empty payload means "back to the built-in keywords" (the caller stores "").
+// Rows that fail valid_settings_keyword_row, repeated keys and everything past 50 rows are dropped.
+inline std::vector<SettingsKeywordRow> parse_search_keywords_payload(const std::string& payload) {
+    std::vector<SettingsKeywordRow> out;
+    size_t pos = 0;
+    while (pos <= payload.size() && out.size() < 50) {
+        size_t bar = payload.find('|', pos);
+        if (bar == std::string::npos) bar = payload.size();
+        const std::string row = payload.substr(pos, bar - pos);
+        pos = bar + 1;
+        const size_t c1 = row.find(',');
+        const size_t c2 = c1 == std::string::npos ? std::string::npos : row.find(',', c1 + 1);
+        if (c2 == std::string::npos) continue;
+        SettingsKeywordRow r{UserConfig::url_decode_simple(row.substr(0, c1)), UserConfig::url_decode_simple(row.substr(c1 + 1, c2 - c1 - 1)),
+                             UserConfig::url_decode_simple(row.substr(c2 + 1))};
+        if (!valid_settings_keyword_row(r)) continue;
+        bool dup = false;
+        for (const auto& o : out) if (o.key == r.key) dup = true;
+        if (!dup) out.push_back(r);
+    }
+    return out;
+}
+
+inline std::string settings_keyword_row_html(const SettingsKeywordRow& r) {
+    return "<div class=\"row\" data-kw-row data-keywords=\"search keyword shortcut " + html_escape(r.key + " " + r.name) + "\"><div class=\"row-ctl\">"
+           "<input class=\"ctl-short\" type=\"text\" data-kw=\"key\" maxlength=\"12\" spellcheck=\"false\" value=\"" + html_escape(r.key) + "\" aria-label=\"Keyword\">"
+           "<input class=\"ctl-mid\" type=\"text\" data-kw=\"name\" maxlength=\"40\" value=\"" + html_escape(r.name) + "\" aria-label=\"Name\">"
+           "<input class=\"ctl-wide\" type=\"text\" data-kw=\"url\" spellcheck=\"false\" value=\"" + html_escape(r.url) + "\" aria-label=\"Search address with %s\">"
+           "<button type=\"button\" class=\"btn btn-del\" onclick=\"kwRemove(this)\">Remove</button></div></div>";
+}
+
+// The "Search keywords" card. rows == nullptr: the built-in keywords.
+inline std::string settings_keywords_card_html(const std::vector<SettingsKeywordRow>* rows) {
+    const std::vector<SettingsKeywordRow> shown = rows ? *rows : default_settings_keyword_rows();
+    std::string o = "<div class=\"card\" id=\"search-keywords\" data-keywords=\"search keywords shortcuts address bar bang\">" +
+                    card_title("search", "Search keywords") +
+                    "<p class=\"muted\">Type a keyword, a space and your words in the address bar to search that site: type <kbd>w cats</kbd> to search Wikipedia. "
+                    "Use %s in the address where the words go.</p><div id=\"kw-rows\">";
+    for (const auto& r : shown) o += settings_keyword_row_html(r);
+    o += "</div><template id=\"kw-new\">" + settings_keyword_row_html({"", "", "https://"}) + "</template>"
+         "<div class=\"btn-row\"><button type=\"button\" class=\"btn\" onclick=\"kwAdd()\">Add keyword</button>"
+         "<button type=\"button\" class=\"btn btn-primary\" onclick=\"kwSave()\">Save keywords</button>"
+         "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"kwReset()\">Back to the built-in keywords</button>"
+         "<span class=\"muted\" id=\"kw-msg\" role=\"status\"></span></div></div>";
+    return o;
+}
+
 inline const char* settings_page_css() {
     return R"CSS(
 .settings{display:grid;grid-template-columns:220px minmax(0,1fr);gap:32px;max-width:1120px;margin:0 auto;padding:32px}
@@ -1568,7 +1680,9 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
                                             const std::string& initial_tab = "general",
                                             const PrivacyManager* pm = nullptr,
                                             const AccountSession& acc = AccountSession(),
-                                            bool builtin_passwords = false) {  // platforms with a vault
+                                            bool builtin_passwords = false,  // platforms with a vault
+                                            // Search keywords to list; nullptr = the built-in ones (see settings_keywords_card_html)
+                                            const std::vector<SettingsKeywordRow>* keyword_rows = nullptr) {
     const ThemePalette pal = cfg.palette();
     const int zoom_pct = static_cast<int>(std::round(cfg.default_zoom * 100.0));
     const std::string cfg_export_text = cfg.export_config_text();
@@ -1706,6 +1820,22 @@ function filterSettings(raw){
  nr.hidden=total>0;
  const t=document.getElementById('sec-title');if(t)t.textContent='Search results';
 }
+function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
+function kwField(r,k){const i=r.querySelector('[data-kw='+k+']');return i?i.value.trim():'';}
+function kwSay(m){const e=document.getElementById('kw-msg');if(e)e.textContent=m;}
+function kwCollect(){const seen={},out=[];
+ for(const r of kwRows()){const k=kwField(r,'key').toLowerCase(),n=kwField(r,'name'),u=kwField(r,'url');
+  if(!k&&!n&&(!u||u==='https://'))continue;
+  if(!/^[a-z0-9]{1,12}$/.test(k)){kwSay('A keyword is 1 to 12 letters or digits.');return null;}
+  if(seen[k]){kwSay('Each keyword can be used once.');return null;}
+  if(!n||n.length>40){kwSay('Give each keyword a name.');return null;}
+  if(!/^https:\/\/[^\/?#\s%]+/.test(u)||(u.split('%s').length!==2)||u.length>300||/["'<>\\\s]/.test(u)){kwSay('The address must start with https:// and contain %s once.');return null;}
+  seen[k]=1;out.push(encodeURIComponent(k)+','+encodeURIComponent(n)+','+encodeURIComponent(u));}
+ kwSay('');return out.join('|');}
+function kwSave(){const p=kwCollect();if(p===null)return;post('cfg_search_keywords:'+p);flashSaved();}
+function kwAdd(){const tp=document.getElementById('kw-new'),box=document.getElementById('kw-rows');if(!tp||!box)return;box.appendChild(tp.content.cloneNode(true));const rs=kwRows(),f=rs[rs.length-1].querySelector('[data-kw=key]');if(f)f.focus();}
+function kwRemove(b){const r=b.closest('[data-kw-row]');if(r)r.remove();kwSave();}
+function kwReset(){post('cfg_search_keywords:');setTimeout(()=>location.reload(),150);}
 function previewTheme(el){const pv=document.getElementById('theme-preview');if(!pv)return;let p;try{p=JSON.parse(el.dataset.pal||pv.dataset.active);}catch(_){return;}
  for(const k of ['bg','bar','card','fg','muted','border','accent'])pv.style.setProperty('--pv-'+k,p[k]);}
 document.addEventListener('DOMContentLoaded',()=>{
@@ -1713,6 +1843,11 @@ document.addEventListener('DOMContentLoaded',()=>{
   if(o&&Date.now()-o.t<5000&&document.getElementById('sec-'+o.s))setSection(o.s);}catch(_){}
  document.querySelectorAll('.navlink').forEach(b=>b.addEventListener('click',()=>setSection(b.dataset.sec)));
  const q=document.getElementById('s-q');if(q){q.addEventListener('input',()=>filterSettings(q.value));q.addEventListener('keydown',e=>{if(e.key==='Escape'){q.value='';filterSettings('');}});}
+ // "/" jumps to the settings search, unless a field is being typed in.
+ document.addEventListener('keydown',e=>{if(e.key!=='/'||e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented)return;
+  const a=document.activeElement,tg=a&&a.tagName?a.tagName.toUpperCase():'';
+  if(tg==='INPUT'||tg==='TEXTAREA'||tg==='SELECT'||(a&&a.isContentEditable))return;
+  if(q){e.preventDefault();q.focus();q.select();}});
  document.querySelectorAll('.theme-tile').forEach(t=>{t.addEventListener('mouseenter',()=>previewTheme(t));t.addEventListener('focus',()=>previewTheme(t));
   t.addEventListener('mouseleave',()=>{const pv=document.getElementById('theme-preview');if(pv)previewTheme(pv);});
   t.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===t){e.preventDefault();t.click();}});});
@@ -1765,12 +1900,12 @@ document.addEventListener('DOMContentLoaded',()=>{
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>");
     }
-    out << "</div><div class=\"card\">" << card_title("history", "Downloads and history") << ""
+    out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\">" << card_title("history", "Downloads and history") << ""
         << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
         << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
                         "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +
                             "\" aria-label=\"Download folder\"><button type=\"button\" class=\"btn\" onclick=\"post('cfg_download_dir:'+document.getElementById('cfg-dl-dir').value)\">Save</button>")
-        << settings_row("History", "Browse or clear this session&rsquo;s history (Ctrl+H)", "history clear session", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
+        << settings_row("History", "Browsing history is saved on this device (up to 5000 pages). Clear it any time from History.", "history clear saved browsing device", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
         << settings_row("Share the current page", "Copy the address of the page you are viewing", "share url link copy", "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">Share current URL</button>")
         << "</div><div class=\"card\">" << card_title("sync", "Updates") << ""
         << settings_row("Update automatically", "Verify the SHA-256 checksum and update Prowseir when started from the desktop launcher",
@@ -1898,6 +2033,14 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "<button type=\"button\" class=\"btn" + std::string(cfg.tor_socks_port == 9150 ? " btn-primary" : "") + "\" onclick=\"post('cfg_tor_port:9150')\">9150</button>"
                         "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_tor_port:'+document.getElementById('cfg-tor-port').value);flashSaved()\">Save port</button>")
         << "</div>";
+    out << "<div class=\"card\">" << card_title("archive", "Your data and tools") << ""
+        << settings_row("Site settings", "Permissions and saved data for each website", "site settings permissions per site camera microphone location cookies",
+                        "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")
+        << settings_row("Clear browsing data", "Delete history, cookies and the cache for a time range", "clear browsing data history cookies cache delete erase",
+                        "<a class=\"btn\" href=\"horeyeus://clear-data\">Clear browsing data&hellip;</a>")
+        << settings_row("Recently closed tabs", "Open a tab you closed by mistake", "recently closed tabs reopen undo restore",
+                        "<a class=\"btn\" href=\"horeyeus://recently-closed\">Recently closed tabs</a>")
+        << "</div>";
     {
         // Site modes: how typed links to each site open (isolated / Tor / standard).
         site_modes::Rules rules;
@@ -1930,6 +2073,12 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << "<div class=\"card\">" << card_title("layers", "Tabs and windows") << ""
         << settings_row("Allow pop-up windows", "Let websites open native pop-up windows (window.open and target=_blank)", "popups pop-up windows blocker",
                         settings_switch("cfg_popups", cfg.allow_popups, "Allow pop-up windows"))
+        << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs.",
+                        "confirm close window tabs ask warn several many",
+                        settings_switch("cfg_confirm_close", cfg.confirm_close_tabs, "Ask before closing a window with several tabs"))
+        << settings_row("Make websites dark (experimental)", "Darkens pages that only come in a light theme. Some sites may look odd; turn it off if one does.",
+                        "dark mode websites force dark night theme invert experimental",
+                        settings_switch("cfg_force_dark", cfg.force_dark_web, "Make websites dark (experimental)"))
         << settings_row("Split-screen tabs", "View two tabs side by side (Ctrl+\\)", "split screen tabs side by side",
                         "<button type=\"button\" class=\"btn\" onclick=\"post('split_toggle')\">Toggle split screen</button>")
         << settings_row("Default page zoom (" + std::to_string(zoom_pct) + "%)", "Applied to new tabs", "zoom page size default", [&] {
