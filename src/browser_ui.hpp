@@ -7,6 +7,7 @@
 #include "config.hpp"
 #include "extensions_manager.hpp"
 #include "history_suggest.hpp"
+#include "tab_groups.hpp"
 #include "privacy_manager.hpp"
 #include "tor_proxy.hpp"
 
@@ -67,6 +68,8 @@ struct BrowserTab {
     bool pinned = false;            // sits in the pinned group at the start of the strip; compact, not closed by accident
     bool reader_mode = false;
     std::string custom_title;       // set from the tab's right-click menu ("" = page title)
+    uint64_t tab_id = 0;            // [tabs] A55: unique in this window, never reused; tab groups are kept by it
+    GtkWidget* group_chip = nullptr;  // [tabs] A55: the group name button, packed at the start of tab_row (first tab of a group)
     GdkPixbuf* thumb = nullptr;     // last preview for the tab switcher
     std::chrono::steady_clock::time_point last_thumb{};  // when a preview was last requested (throttle)
     ~BrowserTab() { if (thumb) g_object_unref(thumb); }
@@ -253,6 +256,7 @@ public:
     void rebuild_bookmarks_bar();
     void fit_bookmarks_bar();
     void open_bookmark(const std::string& url, bool new_tab);
+    void open_bookmark_background(const std::string& url);  // [tabs] B72: a tab behind the current one
     void show_bookmark_menu(GtkWidget* anchor, const std::string& url);
     void show_bookmark_overflow();
     GtkWidget* bm_bar_scroll_ = nullptr;  // scroller (no scrollbars) so the window may get narrower than the bar
@@ -527,6 +531,42 @@ private:
     void tab_dnd_dest_motion(GtkWidget* via, gint x, gint y);  // own tab carried back over the strip: rearrange live
     gboolean tab_dnd_dest_drop(GtkWidget* via, GdkDragContext* ctx, guint time);
     void tab_dnd_dest_received(GtkWidget* via, GdkDragContext* ctx, gint x, gint y, GtkSelectionData* data, guint time);
+    // [tabs] A55 tab groups: the model is tab_groups.hpp; the strip shows a chip on the first tab of a group.
+    TabGroups tab_groups_;
+    uint64_t next_tab_id_ = 1;
+    void tab_groups_refresh();                       // chips, group marker and collapsed tabs follow the model
+    void tab_group_new(BrowserTab* tab);             // asks for a name, then puts the tab in a new group
+    void tab_group_assign(BrowserTab* tab, int group);
+    void tab_groups_save();                          // beside the saved session (open-tab-groups.txt), same rules
+    void tab_groups_load(const std::vector<uint64_t>& new_tab_ids_in_session_order);
+    // [tabs] A75 hover card: 600 ms over a tab shows title, host and (web pages only) a picture of the page.
+    guint hover_timer_ = 0;
+    BrowserTab* hover_tab_ = nullptr;
+    GtkWidget* hover_pop_ = nullptr;
+    GtkWidget* hover_box_ = nullptr;
+    GtkWidget* hover_img_ = nullptr;
+    void hover_card_arm(BrowserTab* tab);
+    void hover_card_show(BrowserTab* tab);
+    void hover_card_hide();
+    void hover_card_thumb_ready(BrowserTab* tab);    // capture_tab_thumb finished: add the picture to an open card
+    // [tabs] A45 B33 B52 A96 A54: empty strip space, recently closed menu, link/text drops, tab search (Ctrl+Shift+E).
+    bool tab_strip_press(GdkEvent* ev);                         // press on the empty part of the strip (window-level)
+    void show_recent_closed_menu(GdkEvent* ev);                 // "Recently closed" submenu on the strip and the + button
+    void restore_closed_entry(const std::string& url, int64_t closed_at, int index);  // reopens one entry, if still stored
+    void tab_drop_external(GtkWidget* via, gint x, gint y, const std::string& data);  // a link or text dropped on the strip
+    void toggle_tab_search();
+    bool tab_search_open() const;
+    void close_tab_search(bool instant = false);
+    void tab_search_refill();
+    void tab_search_select(int index);
+    void tab_search_run(size_t index);
+    bool tab_search_key(guint keyval, guint state);
+    GtkWidget* tab_search_pop_ = nullptr;
+    GtkWidget* tab_search_entry_ = nullptr;
+    GtkWidget* tab_search_scroll_ = nullptr;
+    GtkWidget* tab_search_list_ = nullptr;
+    std::vector<BrowserTab*> tab_search_rows_;
+    int tab_search_sel_ = 0;
     bool tab_layout(std::vector<int>& starts, std::vector<int>& sizes) const;  // slots in strip coordinates, by tabs_ order
     void tab_move_to_index(BrowserTab* tab, size_t target, bool animate);
     struct TabDrag {
