@@ -346,6 +346,12 @@ void gtk_entry_set_max_length(GtkEntry* entry, gint max);
 void gtk_entry_set_width_chars(GtkEntry* entry, gint n_chars);
 void gtk_entry_set_max_width_chars(GtkEntry* entry, gint n_chars);
 void gtk_editable_select_region(GtkEditable* editable, gint start_pos, gint end_pos);
+// [sugg] B93/A35: inline address completion and paste-and-go.
+gboolean gtk_editable_get_selection_bounds(GtkEditable* editable, gint* start, gint* end);
+gint gtk_editable_get_position(GtkEditable* editable);
+void gtk_editable_insert_text(GtkEditable* editable, const gchar* new_text, gint new_text_length, gint* position);
+typedef void (*GtkClipboardTextReceivedFunc)(GtkClipboard* clipboard, const gchar* text, gpointer user_data);
+void gtk_clipboard_request_text(GtkClipboard* clipboard, GtkClipboardTextReceivedFunc callback, gpointer user_data);
 
 GtkWidget* gtk_label_new(const gchar* str);
 void gtk_label_set_text(GtkLabel* label, const gchar* str);
