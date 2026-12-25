@@ -449,6 +449,28 @@ static int run_pkg3_tests() {
         CHECK(has(hy::build_load_error_page_html(cfg, "https://a.example/", "Could not connect"), ".err{min-height:100vh;") && has(pg, ".err{min-height:100vh;"), "both pages use the same layout rules");
     }
 
+    // ---- A91 export passwords ----
+    {
+        hy::UserConfig on = cfg;
+        on.password_manager_enabled = true;
+        hy::VaultEntry e;
+        e.id = "id-e"; e.host = "e.example"; e.username = "u"; e.password = "SECRETPW";
+        const std::string pg = hy::build_passwords_page_html(true, true, {e}, on, "");
+        CHECK(has(pg, "id=\"pw-export\" onclick=\"pwExportAsk()\">Export to CSV&hellip;</button>"), "the export button is on the page");
+        CHECK(has(pg, "<div id=\"pw-export-warn\" role=\"alert\" hidden><p>This file will contain your passwords in plain text.</p>"), "the warning exists and starts hidden");
+        CHECK(has(pg, "function pwExportGo(){pwExportCancel();post('vault-export');}") && has(pg, "onclick=\"pwExportGo()\">Export anyway</button>"),
+              "vault-export is posted only from Export anyway");
+        CHECK(pg.find("post('vault-export')") == pg.rfind("post('vault-export')"), "vault-export is posted from one place only");
+        CHECK(has(pg, "e.key==='Escape'&&w&&!w.hidden"), "Esc closes the warning");
+        const auto posted_exp = hy::page_messages::posted_by(pg);
+        CHECK(std::find(posted_exp.begin(), posted_exp.end(), "vault-export") != posted_exp.end(), "the message scan sees vault-export");
+        CHECK(hy::page_messages::find("vault-export") != nullptr, "vault-export is on the whitelist");
+        CHECK(!has(pg, "SECRETPW"), "no password in the page");
+        CHECK(!has(hy::build_passwords_page_html(true, true, {}, on, ""), "id=\"pw-export\" onclick") && !has(hy::build_passwords_page_html(true, false, {e}, on, ""), "id=\"pw-export\" onclick") &&
+                  !has(hy::build_passwords_page_html(true, true, {e}, on, "read error"), "id=\"pw-export\" onclick"),
+              "no export for an empty, locked or unreadable vault");
+    }
+
     // ---- A70 two-factor codes on the passwords page ----
     {
         hy::UserConfig on = cfg;

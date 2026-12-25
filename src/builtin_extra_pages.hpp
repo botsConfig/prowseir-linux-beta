@@ -1027,6 +1027,11 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "rows.forEach(function(r){var ok=(!q||r.firstElementChild.textContent.toLowerCase().indexOf(q)>=0)&&(!only||r.hasAttribute('data-attn'));r.style.display=ok?'':'none';if(ok)n++;});"
         << "var nm=document.getElementById('pw-nomatch');nm.hidden=!(rows.length&&n===0);"
         << "if(!nm.hidden)document.getElementById('pw-nomatch-t').textContent=q?'No matches for \u201c'+q+'\u201d':'Nothing needs attention';}"
+        // Export: the button only opens the warning; "vault-export" is posted by "Export anyway". The browser asks where to save.
+        << "function pwExportAsk(){document.getElementById('pw-export').hidden=true;var w=document.getElementById('pw-export-warn');w.hidden=false;document.getElementById('pw-export-cancel').focus();}"
+        << "function pwExportCancel(){document.getElementById('pw-export-warn').hidden=true;var b=document.getElementById('pw-export');b.hidden=false;b.focus();}"
+        << "function pwExportGo(){pwExportCancel();post('vault-export');}"
+        << "document.addEventListener('keydown',function(e){var w=document.getElementById('pw-export-warn');if(e.key==='Escape'&&w&&!w.hidden)pwExportCancel();});"
         << "function pwClearSearch(){var i=document.getElementById('pw-q');i.value='';pwFilter();i.focus();}"
         // Password generator: the browser makes the password (password-generate:{"length":N,"symbols":bool}) and calls
         // window.__pwGenerated(pw) with it; it is put into the password field of the form whose Generate was pressed.
@@ -1099,7 +1104,12 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
             << "<button type=\"submit\" class=\"btn btn-primary\">Add</button></form></section>"
             << "<section class=\"card\"><h2>Saved passwords (" << entries.size() << ")</h2>";
         if (!entries.empty() && load_error.empty())
-            out << "<div style=\"margin-bottom:12px;\"><input id=\"pw-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search saved passwords\" "
+            out << "<div style=\"margin-bottom:12px;\"><button type=\"button\" class=\"btn\" id=\"pw-export\" onclick=\"pwExportAsk()\">Export to CSV&hellip;</button>"
+                << "<div id=\"pw-export-warn\" role=\"alert\" hidden><p>This file will contain your passwords in plain text.</p>"
+                << "<p class=\"muted\">Anyone who gets the file can read every password in it. Keep it somewhere safe and delete it when you are done.</p>"
+                << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-del\" onclick=\"pwExportGo()\">Export anyway</button>"
+                << "<button type=\"button\" class=\"btn\" id=\"pw-export-cancel\" onclick=\"pwExportCancel()\">Cancel</button></div></div></div>"
+                << "<div style=\"margin-bottom:12px;\"><input id=\"pw-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search saved passwords\" "
                 << "aria-label=\"Search saved passwords\" oninput=\"pwFilter()\">";
         if (health && !entries.empty() && load_error.empty())
             out << "<label class=\"muted\" style=\"display:flex;gap:6px;align-items:center;margin-top:8px\"><input type=\"checkbox\" id=\"pw-attn\" onchange=\"pwFilter()\"> "
