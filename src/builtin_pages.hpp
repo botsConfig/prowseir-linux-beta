@@ -1948,6 +1948,10 @@ function filterSettings(raw){
  nr.hidden=total>0;
  const t=document.getElementById('sec-title');if(t)t.textContent='Search results';
 }
+function csProblem(u){if(!u)return'';if(u.indexOf('https://')!==0)return'Must start with https://';const i=u.indexOf('%s');if(i<0)return'Must contain %s';if(u.indexOf('%s',i+2)>=0)return'Use %s only once';
+ const h=u.slice(8).search(/[\/?#]/);if(h===0||(h>0&&h+8>i)||i<9)return'%s cannot be in the website name';if(u.length>300)return'Address is too long';if(u.length<12||/[^\x21-\x7e]/.test(u)||/["'<>\\]/.test(u))return'Remove spaces and special characters';return'';}
+function csCheck(){const i=document.getElementById('cfg-search'),m=document.getElementById('cs-msg'),b=document.getElementById('cs-save');if(!i||!m)return;const v=i.value.trim(),p=csProblem(v);
+ m.textContent=p||(v?'Example search for "test": '+v.replace('%s','test'):'');if(b)b.disabled=!!p;}
 function rsAsk(on){const c=document.getElementById('rs-confirm'),b=document.getElementById('rs-ask');if(c)c.hidden=!on;if(b)b.hidden=on;}
 function rsDo(){post('cfg_reset_defaults');setTimeout(()=>location.reload(),500);}
 function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
@@ -2021,8 +2025,12 @@ document.addEventListener('DOMContentLoaded',()=>{
                             "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_homepage:'+document.getElementById('cfg-home').value);flashSaved()\">Save</button>")
             << settings_row("Custom search", "Your own search address: https, with %s where the words go", "custom search engine url address own",
                             "<input id=\"cfg-search\" class=\"ctl-wide\" type=\"url\" placeholder=\"https://example.com/search?q=%s\" value=\"" +
-                                html_escape(cfg.custom_search_url) + "\" aria-label=\"Custom search address\">"
-                                "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_search_custom:'+document.getElementById('cfg-search').value);setTimeout(()=>location.reload(),150)\">Save and use</button>")
+                                html_escape(cfg.custom_search_url) + "\" aria-label=\"Custom search address\" oninput=\"csCheck()\">"
+                                "<button type=\"button\" id=\"cs-save\" class=\"btn\" onclick=\"post('cfg_search_custom:'+document.getElementById('cfg-search').value);setTimeout(()=>location.reload(),150)\">Save and use</button>"
+                                "<p class=\"muted\" id=\"cs-msg\" role=\"status\" aria-live=\"polite\">" +
+                                html_escape(UserConfig::custom_search_problem(cfg.custom_search_url).empty()
+                                                ? (UserConfig::custom_search_preview(cfg.custom_search_url).empty() ? std::string() : "Example search for \"test\": " + UserConfig::custom_search_preview(cfg.custom_search_url))
+                                                : UserConfig::custom_search_problem(cfg.custom_search_url)) + "</p>")
             << settings_row("New tabs open", "What a new tab shows", "new tab page blank start homepage",
                             settings_choice("cfg_newtab", cfg.new_tab_page, {{"home", "Start page"}, {"homepage", "Home page"}, {"blank", "Blank page"}}, "New tabs open"))
             << settings_row("Reopen last tabs", "Open the tabs of your last session at startup. Tor and isolated tabs never reopen.",

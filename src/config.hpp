@@ -872,6 +872,26 @@ struct UserConfig {
         for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
         return true;
     }
+    // Why a custom search address is not accepted; "" when it is fine or empty. The settings page shows this text and its script
+    // makes the same decisions (csProblem in builtin_pages.hpp), so keep the two in step.
+    static std::string custom_search_problem(const std::string& u) {
+        if (u.empty() || valid_custom_search_url(u)) return "";
+        if (u.rfind("https://", 0) != 0) return "Must start with https://";
+        const size_t at = u.find("%s");
+        if (at == std::string::npos) return "Must contain %s";
+        if (u.find("%s", at + 2) != std::string::npos) return "Use %s only once";
+        const size_t host_end = u.find_first_of("/?#", 8);
+        if (host_end == 8 || (host_end != std::string::npos && host_end > at) || at < 8 + 1) return "%s cannot be in the website name";
+        if (u.size() > 300) return "Address is too long";
+        return "Remove spaces and special characters";
+    }
+    // The address a search for "test" would open; "" when the template is not valid.
+    static std::string custom_search_preview(const std::string& u, const std::string& query = "test") {
+        if (!valid_custom_search_url(u)) return "";
+        std::string out = u;
+        out.replace(out.find("%s"), 2, query);
+        return out;
+    }
     // Paths as UTF-8 text. On Windows a path built from a plain std::string is read in the system code page, which
     // damages names such as "Stažené"; settings pages, config.ini and WebView2 all use UTF-8.
     static std::filesystem::path path_from_utf8(const std::string& s) {

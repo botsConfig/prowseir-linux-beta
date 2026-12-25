@@ -584,6 +584,26 @@ static int run_pkg2_round2_tests() {
             CHECK(pkg2_has(page, s), std::string("B57: language label ") + s);
     }
 
+    // ---- B58: custom search template check ----
+    {
+        using horeyeus::UserConfig;
+        CHECK(UserConfig::custom_search_problem("").empty() && UserConfig::custom_search_problem("https://example.com/search?q=%s").empty(), "B58: empty and valid templates have no problem");
+        CHECK(UserConfig::custom_search_problem("https://example.com/search?q=") == "Must contain %s", "B58: a template without %s says so");
+        CHECK(UserConfig::custom_search_problem("http://example.com/?q=%s") == "Must start with https://", "B58: http is refused");
+        CHECK(UserConfig::custom_search_problem("https://example.com/?q=%s&r=%s") == "Use %s only once", "B58: two %s are refused");
+        CHECK(UserConfig::custom_search_problem("https://%s.example.com/") == "%s cannot be in the website name", "B58: %s in the host is refused");
+        CHECK(!UserConfig::custom_search_problem("https://example.com/a b?q=%s").empty(), "B58: spaces are refused");
+        CHECK(UserConfig::custom_search_preview("https://example.com/?q=%s") == "https://example.com/?q=test" && UserConfig::custom_search_preview("https://example.com/?q=").empty(),
+              "B58: the preview uses the query test, and is empty for a bad template");
+        UserConfig a;
+        a.custom_search_url = "https://example.com/?q=%s";
+        const std::string html = horeyeus::build_settings_page_html(a, em, "general", &pm);
+        CHECK(pkg2_has(html, "id=\"cs-msg\"") && pkg2_has(html, "Example search for &quot;test&quot;: https://example.com/?q=test") && pkg2_has(html, "function csProblem") && pkg2_has(html, "return'Must contain %s'"),
+              "B58: the page previews a valid template and carries the check");
+        a.custom_search_url = "https://example.com/?q=";
+        CHECK(pkg2_has(horeyeus::build_settings_page_html(a, em, "general", &pm), "role=\"status\" aria-live=\"polite\">Must contain %s</p>"), "B58: an invalid saved template shows Must contain %s");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
