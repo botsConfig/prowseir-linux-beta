@@ -1289,7 +1289,18 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
 }
 
 // ==================== BOOKMARKS PAGE ====================
-inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const UserConfig& cfg,
+// One saved page as the bookmarks page shows it. folder == "" is the top level.
+struct BookmarkPageRow {
+    std::string url;
+    std::string title;
+    std::string folder;
+    std::string added_at;
+};
+
+// Page messages (names with a dash are built in the script, see the note in build_home_page_html):
+//   bookmark-move:{"url":"...","folder":"Name"}            folder "" = back to the top level
+//   bookmark-edit:{"old_url":"...","title":"...","url":"..."}
+inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>& rows, const UserConfig& cfg,
                                              const std::set<std::string>* icon_hosts = nullptr) {
     const auto pal = cfg.palette();
     std::ostringstream out;
@@ -1303,25 +1314,90 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
 .item .tile-icon{width:40px;height:40px;font-size:15px;flex:none;border-radius:var(--r-ctl)}
 .copy{min-width:0;flex:1}.link{display:block;font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);text-decoration:none}.link:hover{color:var(--accent)}
 .url{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}.meta{font-size:12px;color:var(--muted)}
+.folder{margin:0 0 16px}.folder[hidden]{display:none}.folder>summary{cursor:pointer;font-weight:600;padding:8px 0;color:var(--fg)}
+.acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:none}.acts select{width:auto;max-width:180px}
+.editor{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1;min-width:0}.editor input{flex:1 1 200px;min-width:0}
+.item[data-editing] .copy,.item[data-editing] .acts,.item[data-editing] .newfolder{display:none}.item:not([data-editing]) .editor{display:none}
+.newfolder{display:flex;align-items:center;gap:8px}.newfolder[hidden]{display:none}
 )LIBRARY"
         << bookmark_icon_css() << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
 function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
-function updateLibrary(){const q=document.getElementById('library-search').value.trim().toLocaleLowerCase();const mode=document.getElementById('library-sort').value;const rows=Array.from(document.querySelectorAll('[data-saved-page]'));rows.sort((a,b)=>mode==='title'?a.querySelector('.link').textContent.localeCompare(b.querySelector('.link').textContent):mode==='address'?a.querySelector('.url').textContent.localeCompare(b.querySelector('.url').textContent):Number(a.dataset.order)-Number(b.dataset.order));let shown=0;const list=document.getElementById('saved-pages');rows.forEach(row=>{list.appendChild(row);row.hidden=!row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);if(!row.hidden)shown++;});document.getElementById('library-status').textContent=shown+' of '+rows.length+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
+const BM_MOVE_MSG='bookmark-move',BM_EDIT_MSG='bookmark-edit';
+function updateLibrary(){const q=document.getElementById('library-search').value.trim().toLocaleLowerCase();const mode=document.getElementById('library-sort').value;
+ const cmp=(a,b)=>mode==='title'?a.querySelector('.link').textContent.localeCompare(b.querySelector('.link').textContent):mode==='address'?a.querySelector('.url').textContent.localeCompare(b.querySelector('.url').textContent):Number(a.dataset.order)-Number(b.dataset.order);
+ let shown=0,total=0;
+ document.querySelectorAll('[data-group]').forEach(g=>{const rs=Array.from(g.querySelectorAll(':scope > [data-saved-page]'));rs.sort(cmp);let any=false;
+  rs.forEach(row=>{g.appendChild(row);total++;const hit=row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);row.hidden=!hit;if(hit){shown++;any=true;}});
+  const box=g.closest('details.folder');if(box){box.hidden=!any&&rs.length>0;if(q&&any)box.open=true;}});
+ document.getElementById('library-status').textContent=shown+' of '+total+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
+function bmRow(el){return el.closest('[data-saved-page]');}
+function bmMoveTo(row,folder){post(BM_MOVE_MSG+':'+JSON.stringify({url:row.dataset.url,folder:folder}));}
+function bmMove(sel){const row=bmRow(sel),v=sel.value;sel.selectedIndex=0;if(!row)return;
+ if(v==='new'){const nf=row.querySelector('.newfolder');if(nf){nf.hidden=false;const i=nf.querySelector('input');if(i)i.focus();}return;}
+ if(v==='top')bmMoveTo(row,'');else if(v.startsWith('f:'))bmMoveTo(row,v.slice(2));}
+function bmNewFolder(btn){const row=bmRow(btn),i=row.querySelector('.newfolder input'),name=(i.value||'').replace(/[\u0000-\u001f]/g,' ').trim().slice(0,60);if(!name){i.focus();return;}bmMoveTo(row,name);}
+function bmCancelFolder(btn){const nf=btn.closest('.newfolder');if(nf)nf.hidden=true;}
+function bmEdit(btn,on){const row=bmRow(btn);if(!row)return;if(on){row.setAttribute('data-editing','');const t=row.querySelector('.editor [data-f=title]');if(t){t.focus();t.select();}}else{row.removeAttribute('data-editing');
+  row.querySelector('.editor [data-f=title]').value=row.dataset.title;row.querySelector('.editor [data-f=url]').value=row.dataset.url;const er=row.querySelector('.editor [role=alert]');if(er)er.textContent='';}}
+function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=title]'),u=row.querySelector('.editor [data-f=url]'),er=row.querySelector('.editor [role=alert]');
+ const title=t.value.trim(),url=u.value.trim();
+ if(!url||/\s/.test(url)||/^(javascript|data|vbscript):/i.test(url)){if(er)er.textContent='Enter a web address without spaces.';u.focus();return;}
+ post(BM_EDIT_MSG+':'+JSON.stringify({old_url:row.dataset.url,title:title,url:url}));
+ row.dataset.url=url;row.dataset.title=title;const a=row.querySelector('.link');a.textContent=title||url;a.href=url;row.querySelector('.url').textContent=url;bmEdit(btn,false);}
 </script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
-        << bm.page_bookmarks().size() << " bookmarks</p></section><section id=\"saved-pages\" aria-label=\"Saved pages\">";
+        << rows.size() << " bookmarks</p></section><section id=\"saved-pages\" aria-label=\"Saved pages\">";
+
+    // Folders in name order; bookmarks without a folder come first.
+    std::vector<std::string> folders;
+    for (const auto& r : rows) if (!r.folder.empty() && std::find(folders.begin(), folders.end(), r.folder) == folders.end()) folders.push_back(r.folder);
+    std::sort(folders.begin(), folders.end(), [](const std::string& a, const std::string& b) {
+        std::string la = a, lb = b;
+        for (auto& c : la) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (auto& c : lb) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return la != lb ? la < lb : a < b;
+    });
+    std::string move_options = "<option value=\"\" selected disabled>Move to folder</option><option value=\"top\">No folder (top level)</option>";
+    for (const auto& f : folders) move_options += "<option value=\"f:" + html_escape(f) + "\">" + html_escape(f) + "</option>";
+    move_options += "<option value=\"new\">New folder&hellip;</option>";
+
     size_t order = 0;
-    for (const auto& page : bm.page_bookmarks()) {
+    auto row_html = [&](const BookmarkPageRow& page, size_t index) {
         const std::string shown = page.title.empty() ? page.url : page.title;
-        out << "<article class=\"card item\" data-saved-page data-order=\"" << order++ << "\"><span class=\"tile-icon" << (bookmark_has_icon(icon_hosts, page.url) ? " has-ico" : "") << "\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown))
-            << (bookmark_has_icon(icon_hosts, page.url) ? bookmark_icon_img(page.url) : std::string()) << "</span><div class=\"copy\">"
-            << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
-            << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
-            << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span></div>"
-            << "<button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark:" << html_escape(shown)
-            << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></article>";
+        std::ostringstream r;
+        r << "<article class=\"card item\" data-saved-page data-order=\"" << index << "\" data-url=\"" << html_escape(page.url) << "\" data-title=\"" << html_escape(page.title)
+          << "\" data-folder=\"" << html_escape(page.folder) << "\"><span class=\"tile-icon" << (bookmark_has_icon(icon_hosts, page.url) ? " has-ico" : "") << "\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown))
+          << (bookmark_has_icon(icon_hosts, page.url) ? bookmark_icon_img(page.url) : std::string()) << "</span><div class=\"copy\">"
+          << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
+          << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
+          << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span></div>"
+          << "<div class=\"acts\"><select class=\"ctl-mid\" aria-label=\"Move to folder\" onchange=\"bmMove(this)\">" << move_options << "</select>"
+          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Edit bookmark: " << html_escape(shown) << "\" onclick=\"bmEdit(this,true)\">Edit</button>"
+          << "<button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark:" << html_escape(shown)
+          << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></div>"
+          << "<span class=\"newfolder\" hidden><input class=\"input\" type=\"text\" maxlength=\"60\" placeholder=\"Folder name\" aria-label=\"Folder name\" onkeydown=\"if(event.key==='Enter'){bmNewFolder(this);}else if(event.key==='Escape'){bmCancelFolder(this);}\">"
+          << "<button type=\"button\" class=\"btn btn-sm\" onclick=\"bmNewFolder(this)\">Move</button>"
+          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmCancelFolder(this)\">Cancel</button></span>"
+          << "<div class=\"editor\"><input class=\"input\" type=\"text\" data-f=\"title\" value=\"" << html_escape(page.title) << "\" placeholder=\"Title\" aria-label=\"Title\">"
+          << "<input class=\"input\" type=\"text\" data-f=\"url\" spellcheck=\"false\" value=\"" << html_escape(page.url) << "\" placeholder=\"Web address\" aria-label=\"Web address\">"
+          << "<button type=\"button\" class=\"btn btn-primary btn-sm\" onclick=\"bmSave(this)\">Save</button>"
+          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmEdit(this,false)\">Cancel</button><span class=\"muted\" role=\"alert\"></span></div></article>";
+        return r.str();
+    };
+    // Row order inside the page is the saved order, whatever the folder.
+    std::vector<std::string> html_rows;
+    for (const auto& r : rows) html_rows.push_back(row_html(r, order++));
+    out << "<div data-group=\"\">";
+    for (size_t i = 0; i < rows.size(); ++i) if (rows[i].folder.empty()) out << html_rows[i];
+    out << "</div>";
+    for (const auto& f : folders) {
+        size_t n = 0;
+        for (const auto& r : rows) if (r.folder == f) ++n;
+        out << "<details class=\"folder\" open><summary>" << html_escape(f) << " (" << n << ")</summary><div data-group=\"" << html_escape(f) << "\">";
+        for (size_t i = 0; i < rows.size(); ++i) if (rows[i].folder == f) out << html_rows[i];
+        out << "</div></details>";
     }
     out << "</section><div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? art::img("empty/search", pal.is_light, 220, 132) + "<p class=\"empty-title\">No matches</p><p class=\"muted\">Try a different title or address.</p>"
@@ -1329,6 +1405,15 @@ function updateLibrary(){const q=document.getElementById('library-search').value
         << "</div><footer>" << build_creator_arch_svg(pal.fg)
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></main></body></html>";
     return out.str();
+}
+
+// The bookmark record has no folder yet (another unit adds it): every saved page is shown at the top level.
+// A caller that knows the folders builds BookmarkPageRow rows itself and uses the overload above.
+inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const UserConfig& cfg,
+                                             const std::set<std::string>* icon_hosts = nullptr) {
+    std::vector<BookmarkPageRow> rows;
+    for (const auto& page : bm.page_bookmarks()) rows.push_back({page.url, page.title, std::string(), page.added_at});
+    return build_bookmarks_page_html(rows, cfg, icon_hosts);
 }
 
 // ==================== SETTINGS PANES FOR THEMES AND RESKINS ====================

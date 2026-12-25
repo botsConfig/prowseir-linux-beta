@@ -437,6 +437,41 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(horeyeus::build_settings_page_html(cfg, em, "privacy", &pm), "data-post=\"cfg_adblock\" onchange"), "A40: the toggle is off by default");
     }
 
+    // ---- A29 + B31: bookmark folders and inline edit ----
+    {
+        const std::vector<horeyeus::BookmarkPageRow> rows = {
+            {"https://top.example/", "Top one", "", "2026-12-01"},
+            {"https://a.example/1", "In Work", "Work", "2026-12-02"},
+            {"https://b.example/2", "In <Home>", "Home & Garden", "2026-12-03"},
+            {"https://a.example/3", "Also Work", "Work", "2026-12-04"}};
+        const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
+        const size_t top = html.find("data-group=\"\"");
+        const size_t home = html.find("<summary>Home &amp; Garden (1)</summary>");
+        const size_t work = html.find("<summary>Work (2)</summary>");
+        CHECK(top != std::string::npos && home != std::string::npos && work != std::string::npos && top < home && home < work,
+              "A29: unfiled bookmarks come first, then the folders in name order, each collapsible");
+        CHECK(pkg2_has(html, "<details class=\"folder\" open>") && pkg2_has(html, "data-group=\"Work\""), "A29: folders are collapsible groups");
+        CHECK(html.find("Top one") < home && html.find("In Work") > work && html.find("Also Work") > html.find("In Work"), "A29: each row sits in its group");
+        CHECK(pkg2_has(html, "data-folder=\"Work\"") && pkg2_has(html, "data-folder=\"\""), "A29: rows carry their folder");
+        CHECK(pkg2_has(html, "<option value=\"f:Work\">Work</option>") && pkg2_has(html, "<option value=\"f:Home &amp; Garden\">Home &amp; Garden</option>") &&
+                  pkg2_has(html, "<option value=\"new\">New folder&hellip;</option>") && pkg2_has(html, "Move to folder"),
+              "A29: Move to folder offers the existing folders and a new one");
+        CHECK(pkg2_has(html, "const BM_MOVE_MSG='bookmark-move'") && pkg2_has(html, "JSON.stringify({url:row.dataset.url,folder:folder})"), "A29: the move message carries url and folder");
+        CHECK(pkg2_has(html, "onclick=\"bmEdit(this,true)\">Edit</button>") && pkg2_has(html, "data-f=\"title\"") && pkg2_has(html, "data-f=\"url\"") &&
+                  pkg2_has(html, "onclick=\"bmSave(this)\">Save</button>") && pkg2_has(html, "onclick=\"bmEdit(this,false)\">Cancel</button>"),
+              "B31: every row has Edit with title and address fields and Save / Cancel");
+        CHECK(pkg2_has(html, "BM_EDIT_MSG='bookmark-edit'") && pkg2_has(html, "JSON.stringify({old_url:row.dataset.url,title:title,url:url})"), "B31: the edit message carries old_url, title and url");
+        CHECK(pkg2_has(html, "In &lt;Home&gt;") && !pkg2_has(html, "In <Home>"), "A29: titles are escaped");
+        CHECK(pkg2_has(html, "4 bookmarks"), "A29: the count is shown");
+        // the old signature still works and puts everything at the top level
+        horeyeus::BookmarkManager bm2;
+        bm2.init((dir / "bm2.txt").string());
+        bm2.add_or_update_page("https://old.example/", "Old");
+        const std::string old_html = horeyeus::build_bookmarks_page_html(bm2, cfg);
+        CHECK(pkg2_has(old_html, "Old") && pkg2_has(old_html, "data-group=\"\"") && !pkg2_has(old_html, "<details class=\"folder\""), "A29: the BookmarkManager overload still works");
+        CHECK(pkg2_has(old_html, "post('bm_del_page:'"), "A29: Remove still posts bm_del_page");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
