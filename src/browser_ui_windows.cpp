@@ -1964,7 +1964,10 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config);
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
-            else if (u.find("horeyeus://import") == 0) html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false);
+            else if (u.find("horeyeus://import") == 0) {
+                html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false, import_status);
+                import_status.clear();  // shown once
+            }
             else if (u.find("horeyeus://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
             else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
             else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
@@ -2281,6 +2284,7 @@ struct BrowserApp::Impl {
     }
 
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
+    std::string import_status;    // result text of the last import, shown once by the next horeyeus://import/ page
 
     // Re-renders the visible internal page so it picks up the new look.
     void reload_reskin_pages() {
@@ -2827,9 +2831,10 @@ struct BrowserApp::Impl {
                     auto res=data_import::apply_import(profiles[index], flags.find('b')!=std::string::npos,
                         flags.find('h')!=std::string::npos, false, bookmarks, privacy, nullptr);
                     if(res.bookmarks>0)bookmarks_changed();
-                    set_toast(res.error.empty()
-                        ? ("Imported "+std::to_string(res.bookmarks)+" bookmarks, "+std::to_string(res.history)+" history entries")
-                        : res.error);
+                    const std::string summary="Imported "+std::to_string(res.bookmarks)+" bookmarks, "+std::to_string(res.history)+" history entries";
+                    set_toast(res.error.empty() ? summary : res.error);
+                    // The page reloads below: keep what the import said (the note, e.g. what could not be read) for it.
+                    import_status=res.error.empty() ? (res.note.empty() ? summary : summary+". "+res.note) : res.error;
                 }
             }
             navigate_tab(tab,"horeyeus://import/");return;
