@@ -218,9 +218,9 @@ static int run_b1_10_tests() {
         CHECK(html.find("id=\"bm-pick\" aria-pressed=\"false\" onclick=\"bmPick(true)\">Select</button>") != std::string::npos &&
                   none.find("onclick=\"bmPick(true)\" disabled>Select</button>") != std::string::npos,
               "b1-10: the Select button, disabled without bookmarks");
-        CHECK(b1_10::count(html, "<input type=\"checkbox\" data-pick ") == 6 && b1_10::count(html, "class=\"pick-f\" data-pick-folder") == 2 &&
-                  b1_10::count(html, "<details class=\"fold-menu\">") == 2,
-              "b1-10: a tick per bookmark and folder, a menu per folder");
+        CHECK(b1_10::count(html, "<input type=\"checkbox\" data-pick ") == 6 && b1_10::count(html, "<details class=\"fold-menu\">") == 2 &&
+                  html.find("setAttribute('data-pick-folder','')") != std::string::npos && html.find("<summary>News (3)</summary>") != std::string::npos,
+              "b1-10: a tick per bookmark, a menu per folder, folder ticks added by the script");
         CHECK(html.find("aria-label=\"Folder menu: News\" title=\"Folder menu\"><svg") != std::string::npos &&
                   html.find("id=\"bm-bar\" role=\"group\" aria-label=\"Selected bookmarks\" hidden>") != std::string::npos &&
                   html.find(">0 selected</span>") != std::string::npos,
@@ -231,7 +231,7 @@ static int run_b1_10_tests() {
 
         const std::vector<horeyeus::BookmarkPageRow> odd = {{"https://q.example/?a=\"x\"", "A \"q\" <b>", "F \"q\" <b>", "2026-12-25"}};
         const std::string safe = horeyeus::build_bookmarks_page_html(odd, cfg);
-        CHECK(safe.find("\"q\" <b>") == std::string::npos && safe.find("aria-label=\"Select all in F &quot;q&quot; &lt;b&gt;\"") != std::string::npos &&
+        CHECK(safe.find("\"q\" <b>") == std::string::npos && safe.find("<summary>F &quot;q&quot; &lt;b&gt; (1)</summary>") != std::string::npos &&
                   safe.find("aria-label=\"Folder menu: F &quot;q&quot; &lt;b&gt;\"") != std::string::npos &&
                   safe.find("aria-label=\"Select A &quot;q&quot; &lt;b&gt;\"") != std::string::npos,
               "b1-10: titles and folder names are escaped");

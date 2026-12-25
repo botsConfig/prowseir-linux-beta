@@ -1640,7 +1640,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     for (const auto& f : folders) {
         size_t n = 0;
         for (const auto& r : rows) if (r.folder == f) ++n;
-        out << "<details class=\"folder\" open><summary>" << bookmarks_bulk::folder_tick_html(html_escape(f)) << html_escape(f) << " (" << n << ")</summary>"
+        out << "<details class=\"folder\" open><summary>" << html_escape(f) << " (" << n << ")</summary>"
             << "<div class=\"folder-tools tools\"><button type=\"button\" class=\"btn btn-sm\" data-open-all onclick=\"bmOpenAll(this,false)\">Open all in tabs</button>"
             << "<span class=\"open-ask muted\" hidden role=\"alert\">Open <b></b> tabs at once? <button type=\"button\" class=\"btn btn-primary btn-sm\" onclick=\"bmOpenAll(this,true)\">Open them</button>"
             << " <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmOpenCancel(this)\">Cancel</button></span>" << bookmarks_bulk::folder_menu_html(html_escape(f), page_icon("ellipsis-vertical"))

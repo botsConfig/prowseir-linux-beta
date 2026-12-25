@@ -143,12 +143,6 @@ inline std::string row_tick_html(const std::string& title) {
     return "<label class=\"pick-c\"><input type=\"checkbox\" data-pick autocomplete=\"off\" aria-label=\"Select " + title + "\"></label>";
 }
 
-inline std::string folder_tick_html(const std::string& folder) {
-    if (!kDrawn) return std::string();
-    return "<input type=\"checkbox\" class=\"pick-f\" data-pick-folder autocomplete=\"off\" aria-label=\"Select all in " + folder +
-           "\" onclick=\"event.stopPropagation()\">";
-}
-
 inline std::string folder_menu_html(const std::string& folder, const std::string& icon) {
     if (!kDrawn) return std::string();
     return "<details class=\"fold-menu\"><summary class=\"btn btn-sm\" aria-label=\"Folder menu: " + folder + "\" title=\"Folder menu\">" + icon +
@@ -181,7 +175,8 @@ inline std::string style_html() {
 </style>)CSS";
 }
 
-// Goes after the saved pages; uses the page's own post(), bmEdit() and updateLibrary().
+// Goes after the saved pages; uses the page's own post(), bmEdit() and updateLibrary(). It also puts the tick box of
+// each folder into the folder's heading.
 inline std::string script_html() {
     if (!kDrawn) return std::string();
     std::string s = R"BULK(<script>(function(){
@@ -265,6 +260,11 @@ function folderAction(item){
  const gone=button('btn-del','Delete the folder and its '+(n===1?'bookmark':plural(n)),()=>send({op:'remove-folder',folder:name,delete:true}));
  ask(tools,[question('Remove the folder '+name+'?'),keep,gone,cancel(),make('span','muted','Kept bookmarks move to the top level.')],back);keep.focus();
 }
+document.querySelectorAll('details.folder').forEach(g=>{
+ const b=make('input','pick-f');b.type='checkbox';b.autocomplete='off';b.setAttribute('data-pick-folder','');
+ b.setAttribute('aria-label','Select all in '+g.querySelector('[data-group]').dataset.group);
+ b.addEventListener('click',e=>e.stopPropagation());g.querySelector('summary').prepend(b);
+});
 window.bmPick=function(on){
  if(busy)return;
  closeAsk();
