@@ -9,6 +9,7 @@
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
+#include "site_prefs.hpp"
 #include "tools_pages.hpp"
 #include "browser_ui.hpp"
 
@@ -706,6 +707,28 @@ void ensure_find_signals(WebKitFindController* fc) {
         g_find.current = 0;
         find_ui_refresh();
     }), nullptr);
+}
+
+// ==================== PER-SITE PREFERENCES (zoom memory) ====================
+// <profile>/site_prefs.ini, owner-only. Isolated and Tor tabs neither read nor write it.
+SitePrefs g_site_prefs;
+std::string g_site_prefs_path;
+
+void site_prefs_save() {
+    if (g_site_prefs_path.empty()) return;
+    std::error_code ec;
+    fs::create_directories(fs::path(g_site_prefs_path).parent_path(), ec);
+    { std::ofstream create(g_site_prefs_path, std::ios::binary | std::ios::trunc); }
+    fs::permissions(g_site_prefs_path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+    std::ofstream out(g_site_prefs_path, std::ios::binary | std::ios::trunc);
+    out << g_site_prefs.serialize();
+}
+
+void site_prefs_load(const std::string& root) {
+    g_site_prefs_path = (fs::path(root) / "site_prefs.ini").string();
+    std::ifstream in(g_site_prefs_path, std::ios::binary);
+    if (!in) return;
+    g_site_prefs = SitePrefs::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
 }
 
 // Set by BrowserApp::init_ui: sends the current download list to every open downloads tab. force=false is
@@ -3003,6 +3026,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     site_rules_.load(UserConfig::data_root_dir());
     keymap_.load(UserConfig::data_root_dir());
     closed_tabs_load(UserConfig::data_root_dir());
+    site_prefs_load(UserConfig::data_root_dir());
 
     g_downloads_push = [this](bool force) {
         static gint64 last_push = 0;
@@ -4893,7 +4917,15 @@ BrowserTab* BrowserApp::active_tab() const { return current_tab_; }
 
 void BrowserApp::adjust_zoom(double delta, bool reset) {
     if (!current_tab_ || !current_tab_->web_view) return;
-    current_tab_->zoom_level = reset ? 1.0 : std::clamp(current_tab_->zoom_level + delta, 0.5, 2.5);
+    // Per-site memory: not for isolated or Tor tabs. Ctrl+0 forgets the site and returns to the default zoom.
+    const bool remember = !current_tab_->isolated && !current_tab_->tor_enabled && !config_.tor_whole_browser;
+    const std::string zhost = remember ? SitePrefs::host_of(current_tab_->uri) : std::string();
+    current_tab_->zoom_level = reset ? std::clamp(config_.default_zoom, 0.5, 2.5) : std::clamp(current_tab_->zoom_level + delta, 0.5, 2.5);
+    if (!zhost.empty() && current_tab_->uri.rfind("horeyeus://", 0) != 0) {
+        if (reset) g_site_prefs.clear_zoom(zhost);
+        else g_site_prefs.set_zoom(zhost, current_tab_->zoom_level);
+        site_prefs_save();
+    }
     webkit_web_view_set_zoom_level(current_tab_->web_view, std::clamp(current_tab_->zoom_level * config_.ui_scale, 0.5, 3.0));
     show_status_toast("ZOOM: " + std::to_string(static_cast<int>(std::round(current_tab_->zoom_level * 100.0))) + "%", 2500);
 }
@@ -5418,7 +5450,9 @@ bool BrowserApp::host_in_history(const std::string& host) {
 // visited before and without a rule show the site-mode bar first, so a Tor choice never leaks a
 // clearnet request. The + button, Ctrl+T, links, history and bookmarks never ask.
 void BrowserApp::navigate_typed(const std::string& raw_input) {
-    const std::string url = normalize_user_input(raw_input, config_);
+    // Search keywords ("w rust lang"): expanded before the usual address and search rules.
+    const std::optional<std::string> keyword_url = expand_keyword(parse_keywords(config_.search_keywords), raw_input);
+    const std::string url = keyword_url ? *keyword_url : normalize_user_input(raw_input, config_);
     const std::string host = site_modes::host_of_url(url);
     // The project's own site (account, forum, extensions market) shares the account session with the browser. In an
     // isolated or Tor tab that session is not there, so sign-in and the browser-only pages fail: a site rule or the
@@ -7116,7 +7150,9 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     const std::string typed = txt ? txt : "";
     std::vector<SuggestBookmark> marks;
     for (const auto& b : app->bookmarks_.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
-    const std::vector<Suggestion> rows = suggest_combined(app->privacy_.history(), marks, typed, 8);
+    std::vector<Suggestion> rows = suggest_combined(app->privacy_.history(), marks, typed, 8);
+    if (const auto hint = keyword_hint(parse_keywords(app->config_.search_keywords), typed))
+        rows.insert(rows.begin(), Suggestion{SuggestKind::Recommended, *hint, typed});  // opening it expands the keyword
     if (rows.empty()) app->url_suggest_hide();
     else app->url_suggest_show(rows);
     app->url_suggest_local_ = rows;
@@ -8419,6 +8455,16 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
     if (ev == WEBKIT_LOAD_COMMITTED) {
         const intptr_t mark = reinterpret_cast<intptr_t>(g_object_get_data(view, "pw-error-page"));
         g_object_set_data(view, "pw-error-page", reinterpret_cast<gpointer>(static_cast<intptr_t>(mark == 1 ? 2 : 0)));
+    }
+    // A page on a host with a remembered zoom opens at it; any other page opens at the default zoom.
+    if (ev == WEBKIT_LOAD_COMMITTED && cur_uri && !tab->isolated && !tab->tor_enabled && !app->config_.tor_whole_browser &&
+        (std::strncmp(cur_uri, "http://", 7) == 0 || std::strncmp(cur_uri, "https://", 8) == 0)) {
+        const std::optional<double> z = g_site_prefs.zoom(SitePrefs::host_of(cur_uri));
+        const double want = z ? std::clamp(*z, 0.5, 2.5) : std::clamp(app->config_.default_zoom, 0.5, 2.5);
+        if (std::fabs(want - tab->zoom_level) > 1e-6) {
+            tab->zoom_level = want;
+            webkit_web_view_set_zoom_level(view, std::clamp(want * app->config_.ui_scale, 0.5, 3.0));
+        }
     }
     // Back or forward to another page ends the goudp:// helper.
     if (ev == WEBKIT_LOAD_COMMITTED && tab->udp && cur_uri && !is_goudp_url(cur_uri)) {
