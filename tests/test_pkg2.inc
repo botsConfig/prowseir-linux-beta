@@ -577,6 +577,13 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "Offer to fill address forms") && pkg2_has(html, "data-post=\"cfg_autofill\" checked") && pkg2_has(html, "horeyeus://passwords/"), "A53: the toggle is in the settings");
     }
 
+    // ---- B57: language names are written in their own language (already so; this keeps it so) ----
+    {
+        const std::string page = horeyeus::ui_i18n::localize("<html><head></head><body><div data-lang-picker></div></body></html>", "en", true);
+        for (const char* s : {"Français", "Deutsch", "Русский", "Español", "简体中文", "English"})
+            CHECK(pkg2_has(page, s), std::string("B57: language label ") + s);
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
