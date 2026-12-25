@@ -7,6 +7,8 @@
 #include "web_suggest.hpp"
 #include "navigation.hpp"
 #include "search_keywords.hpp"
+#include "closed_tabs_store.hpp"
+#include "tools_pages.hpp"
 #include "browser_ui.hpp"
 
 #include "builtin_pages.hpp"
@@ -630,6 +632,42 @@ void open_path_detached(const std::string& path) {
 #else
     (void)path;
 #endif
+}
+
+// ==================== RECENTLY CLOSED TABS (kept across restarts) ====================
+// One store per process, saved to <profile>/closed_tabs.txt (owner-only) after every change.
+ClosedTabsStore g_closed_tabs;
+std::string g_closed_tabs_path;
+
+// Never stored: private (isolated / Tor) tabs, goudp:// chats, and internal pages that can show secrets.
+bool closed_tab_storable(const std::string& uri, bool isolated, bool tor) {
+    if (uri.empty() || isolated || tor || uri == "about:blank") return false;
+    if (is_goudp_url(uri) || is_go_url(uri)) return false;
+    if (uri.find("@internal:") != std::string::npos) return false;
+    if (uri.rfind("horeyeus://", 0) == 0) {
+        for (const char* secret : {"passwords", "passkeys", "vault", "autofill", "import", "act", "account", "ai", "tor-blocked", "source"})
+            if (uri.rfind(std::string("horeyeus://") + secret, 0) == 0) return false;
+    }
+    return true;
+}
+
+void closed_tabs_save() {
+    if (g_closed_tabs_path.empty()) return;
+    std::error_code ec;
+    fs::create_directories(fs::path(g_closed_tabs_path).parent_path(), ec);
+    {
+        std::ofstream create(g_closed_tabs_path, std::ios::binary | std::ios::trunc);  // created, then closed to restrict it
+    }
+    fs::permissions(g_closed_tabs_path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+    std::ofstream out(g_closed_tabs_path, std::ios::binary | std::ios::trunc);
+    out << g_closed_tabs.serialize();
+}
+
+void closed_tabs_load(const std::string& root) {
+    g_closed_tabs_path = (fs::path(root) / "closed_tabs.txt").string();
+    std::ifstream in(g_closed_tabs_path, std::ios::binary);
+    if (!in) return;
+    g_closed_tabs = ClosedTabsStore::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
 }
 
 // Set by BrowserApp::init_ui: sends the current download list to every open downloads tab. force=false is
@@ -2190,6 +2228,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("New isolated tab", key("new_iso_tab"), "shield"), false, [this]() { open_tab("horeyeus://home/", true, true, false); });
     add(menu_entry("New Tor tab", key("new_tor_tab"), "globe"), false, [this]() { open_tab("horeyeus://home/", true, true, true); });
     add(menu_entry("Reopen closed tab", key("reopen_tab"), "rotate-cw"), false, [this]() { reopen_closed_tab(); });
+    add(menu_entry("Reopen closed window", key("reopen_window"), "rotate-cw"), false, [this]() { run_action("reopen_window"); });
+    add(menu_entry("Recently closed", "", "clock"), false, [this]() { open_tab("horeyeus://recently-closed/", true); });
 
     cat("Tabs");
     add(menu_entry("Tab switcher", key("tab_switcher"), "layout-grid"), false, [this]() { open_tab_switcher(); });
@@ -2924,6 +2964,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     if (ui_i18n::consume_language_seed(config_, UserConfig::data_root_dir())) config_.save();
     site_rules_.load(UserConfig::data_root_dir());
     keymap_.load(UserConfig::data_root_dir());
+    closed_tabs_load(UserConfig::data_root_dir());
 
     g_downloads_push = [this](bool force) {
         static gint64 last_push = 0;
@@ -4028,11 +4069,12 @@ void BrowserApp::close_tab(BrowserTab* tab) {
     auto it = std::find_if(tabs_.begin(), tabs_.end(),
                            [tab](const std::unique_ptr<BrowserTab>& p) { return p.get() == tab; });
     if (it == tabs_.end()) return;
-    if (!tab->uri.empty() && !tab->isolated && !tab->tor_enabled) {
-        closed_tabs_stack_.push_back(tab->uri);
-        if (closed_tabs_stack_.size() > 30) closed_tabs_stack_.erase(closed_tabs_stack_.begin());
-    }
     size_t idx = static_cast<size_t>(std::distance(tabs_.begin(), it));
+    if (closed_tab_storable(tab->uri, tab->isolated, tab->tor_enabled || config_.tor_whole_browser)) {
+        g_closed_tabs.push({tab->uri, tab->title == "New Tab" ? std::string() : tab->title, tab->pinned, static_cast<int>(idx),
+                            static_cast<int64_t>(std::time(nullptr))});
+        closed_tabs_save();
+    }
     go_udp_stop(tab->udp, tab->isolated);
     tab->udp.reset();
     if (tab->web_view && passkeys_) passkeys_->forget_view(tab->web_view);
@@ -4060,14 +4102,18 @@ void BrowserApp::close_tab(BrowserTab* tab) {
 }
 
 void BrowserApp::reopen_closed_tab() {
-    if (closed_tabs_stack_.empty()) {
+    std::optional<ClosedTab> ct = g_closed_tabs.pop();
+    if (!ct) {
         show_status_toast("No closed tabs to reopen.");
         return;
     }
-    std::string u = closed_tabs_stack_.back();
-    closed_tabs_stack_.pop_back();
-    open_tab(u, true);
-    show_status_toast("REOPENED TAB: " + u);
+    closed_tabs_save();
+    BrowserTab* t = open_tab(ct->url, true);
+    if (t) {
+        if (ct->pinned) set_tab_pinned(t, true, false);
+        else if (ct->index >= 0 && static_cast<size_t>(ct->index) < tabs_.size()) tab_move_to_index(t, static_cast<size_t>(ct->index), false);
+    }
+    show_status_toast("REOPENED TAB: " + ct->url);
 }
 
 void BrowserApp::update_tab_label(BrowserTab* tab) {
@@ -6445,6 +6491,20 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true, false);
     else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
     else if (id == "reopen_tab") reopen_closed_tab();
+    else if (id == "reopen_window") {
+        std::optional<std::vector<ClosedTab>> w = g_closed_tabs.pop_window();
+        if (!w) { show_status_toast("No closed window to reopen."); return; }
+        closed_tabs_save();
+        bool first = true;
+        std::vector<ClosedTab> sorted = *w;
+        std::stable_sort(sorted.begin(), sorted.end(), [](const ClosedTab& a, const ClosedTab& b) { return a.index < b.index; });
+        for (const auto& ct : sorted) {
+            BrowserTab* t = open_tab(ct.url, first);
+            if (t && ct.pinned) set_tab_pinned(t, true, false);
+            first = false;
+        }
+        show_status_toast("REOPENED WINDOW: " + std::to_string(sorted.size()) + " tab(s)");
+    }
     else if (id == "close_tab") close_current_tab_guarded();
     else if (id == "next_tab") cycle_tab(1);
     else if (id == "prev_tab") cycle_tab(-1);
@@ -6648,6 +6708,17 @@ void BrowserApp::open_tab_switcher() {
 // ==================== WINDOW AND TOOLBAR BUTTON CALLBACKS ====================
 void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
+    {
+        // Closing the window with tabs in it: they can come back together (Reopen closed window).
+        std::vector<ClosedTab> win;
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        for (size_t i = 0; i < app->tabs_.size(); ++i) {
+            const auto& t = app->tabs_[i];
+            if (closed_tab_storable(t->uri, t->isolated, t->tor_enabled || app->config_.tor_whole_browser))
+                win.push_back({t->uri, t->title == "New Tab" ? std::string() : t->title, t->pinned, static_cast<int>(i), now});
+        }
+        if (!win.empty()) { g_closed_tabs.push_window(std::move(win)); closed_tabs_save(); }
+    }
     {
         std::vector<port::SavedTab> saved;  // never Tor or isolated tabs
         for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({t->uri, t->pinned});
@@ -7167,7 +7238,7 @@ const char* palette_action_icon(const std::string& id) {
     static const std::map<std::string, const char*> icons = {
         {"tab_switcher", "layout-grid"}, {"new_tab", "plus"}, {"new_window", "plus"}, {"move_tab_right", "arrow-right"}, {"move_tab_left", "arrow-left"},
         {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
-        {"reopen_tab", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
+        {"reopen_tab", "rotate-cw"}, {"reopen_window", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
         {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
         {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"history", "clock"},
         {"mute", "volume-x"}, {"print", "printer"}, {"settings", "sliders"}, {"menu", "ellipsis-vertical"},
@@ -7697,6 +7768,15 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->print_current_page();
     } else if (msg == "find_open:") {
         app->open_find_bar();
+    } else if (trusted && (msg.rfind("reopen-closed:", 0) == 0 || msg.rfind("reopen_closed:", 0) == 0)) {
+        const int idx = extract_json_int_field(msg.substr(14), "index", -1);
+        if (idx >= 0 && static_cast<size_t>(idx) < g_closed_tabs.items().size()) {
+            const ClosedTab ct = g_closed_tabs.items()[static_cast<size_t>(idx)];
+            g_closed_tabs.remove_at(static_cast<size_t>(idx));
+            closed_tabs_save();
+            BrowserTab* t = app->open_tab(ct.url, true);
+            if (t && ct.pinned) app->set_tab_pinned(t, true, false);
+        }
     } else if (msg == "dl_clear_done:") {
         port::drop_finished_downloads(app->downloads_);
         app->update_downloads_button();
@@ -8547,6 +8627,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         }).detach();
         return;
     }
+    if (host == "recently-closed") { send_html(recently_closed_html(g_closed_tabs.to_json(), 0, &app->config_)); return; }
     if (host == "market") { send_html(build_market_page_html(app->config_)); return; }
     if (host == "forum") { send_html(build_forum_page_html(app->config_, app->account_)); return; }
     if (host == "act") {

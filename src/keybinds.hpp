@@ -32,6 +32,7 @@ inline const std::vector<Action>& actions() {
         {"new_iso_tab", "New isolated tab", {"ctrl+alt+i"}},
         {"new_tor_tab", "New Tor tab", {"ctrl+alt+o"}},
         {"reopen_tab", "Reopen closed tab", {"ctrl+shift+t"}},
+        {"reopen_window", "Reopen closed window", {"ctrl+shift+n"}},
         {"close_tab", "Close tab", {"ctrl+w"}},
         {"next_tab", "Next tab", {"ctrl+tab", "ctrl+page_down"}},
         {"prev_tab", "Previous tab", {"ctrl+shift+tab", "ctrl+page_up"}},
