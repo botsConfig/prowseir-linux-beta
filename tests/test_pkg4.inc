@@ -56,5 +56,174 @@ static int run_pkg4_tests() {
         pfs::remove_all(dir, ec);
     }
 
+    // A33 cookie grouping and JSON.
+    {
+        using horeyeus::CookieRow;
+        std::vector<CookieRow> rows;
+        auto add = [&](const char* d, const char* n, const char* p = "/") {
+            CookieRow r; r.domain = d; r.name = n; r.path = p; rows.push_back(r);
+        };
+        add(".example.com", "zeta");
+        add("www.example.com", "alpha");
+        add("shop.example.com", "mid");
+        add("a.shop.example.com", "deep");
+        add("Other.org", "o1");
+        add("cdn.lonely.net", "c1");
+        add("www.lonely.net", "w1");   // www-stripped key "lonely.net" counts as the present parent of cdn.lonely.net
+        add("a.solo.io", "s1");        // no parent present: keeps its own name
+        add("bar.org", "b1");
+        add(".bar.org", "a1");
+        const auto groups = horeyeus::group_cookies_by_site(rows);
+        CHECK(groups.size() == 5, "A33: five sites");
+        CHECK(groups[0].first == "a.solo.io" && groups[1].first == "bar.org" &&
+              groups[2].first == "example.com" && groups[3].first == "lonely.net" && groups[4].first == "other.org",
+              "A33: sites sorted alphabetically, www/dot stripped, lower-cased");
+        CHECK(groups[2].second.size() == 4 && groups[3].second.size() == 2, "A33: subdomains merge into present parent");
+        CHECK(groups[2].second[0].name == "alpha" && groups[2].second[1].name == "deep" &&
+              groups[2].second[2].name == "mid" && groups[2].second[3].name == "zeta", "A33: cookies sorted by name");
+        CHECK(groups[1].second[0].name == "a1", "A33: .bar.org and bar.org share a site");
+
+        std::vector<CookieRow> esc(1);
+        esc[0].domain = ".x.test"; esc[0].name = "q\"u\\o\nte"; esc[0].path = "/<script>";
+        esc[0].expires = 1700000000; esc[0].secure = true;
+        const std::string js = horeyeus::cookies_to_json(esc);
+        CHECK(js.find("\"name\":\"q\\\"u\\\\o\\nte\"") != std::string::npos, "A33: quotes, backslashes, newlines escaped");
+        CHECK(js.find("<") == std::string::npos && js.find("\\u003c") != std::string::npos, "A33: < escaped for script embedding");
+        CHECK(js.find("\"expires\":1700000000") != std::string::npos && js.find("\"secure\":true") != std::string::npos &&
+              js.find("\"httpOnly\":false") != std::string::npos, "A33: scalar fields");
+        CHECK(horeyeus::cookies_to_json({}) == "[]", "A33: empty list");
+        CookieRow bad; bad.domain = "b.test"; bad.name = "x\xff\x01"; 
+        CHECK(horeyeus::cookies_to_json({bad}).find("\\ufffd\\u0001") != std::string::npos, "A33: invalid UTF-8 and control chars escaped");
+    }
+
+    // A48 top blocked trackers.
+    {
+        horeyeus::PrivacyManager pm;
+        CHECK(pm.top_blocked(5).empty(), "A48: empty at start");
+        for (int i = 0; i < 3; ++i) pm.note_blocked("ads.zeta.com");
+        for (int i = 0; i < 5; ++i) pm.note_blocked(".Tracker.Example.net");
+        for (int i = 0; i < 3; ++i) pm.note_blocked("alpha.io");
+        pm.note_blocked("single.org");
+        pm.note_blocked("");
+        const auto top = pm.top_blocked(3);
+        CHECK(top.size() == 3, "A48: limited to n");
+        CHECK(top[0].first == "tracker.example.net" && top[0].second == 5, "A48: highest first, normalised host");
+        CHECK(top[1].first == "ads.zeta.com" && top[1].second == 3 && top[2].first == "alpha.io", "A48: ties alphabetical");
+        CHECK(pm.top_blocked(10).size() == 4 && pm.top_blocked(0).empty(), "A48: all domains, n=0 empty");
+    }
+
+    // A24 bookmark folders.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_bookmarks";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        pfs::create_directories(dir, ec);
+        // An old three-column file loads with folder "".
+        std::ofstream(dir / "bookmarks.tsv") << "https://a.test/\tA\t2024-01-01 10:00\nhttps://b.test/\tB\t2024-01-02 10:00\n";
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(bm.page_bookmarks().size() == 2 && bm.page_bookmarks()[0].folder.empty(), "A24: old file loads with empty folder");
+            CHECK(bm.folders().empty(), "A24: no folders yet");
+            CHECK(bm.move_to_folder("https://a.test/", "  Work "), "A24: move to folder (trimmed)");
+            CHECK(bm.move_to_folder("https://b.test/", "Archive"), "A24: move second");
+            CHECK(!bm.move_to_folder("https://nope.test/", "Work"), "A24: unknown url rejected");
+            CHECK(!bm.move_to_folder("https://a.test/", "bad\tname"), "A24: control character rejected");
+            CHECK(!bm.move_to_folder("https://a.test/", std::string(81, 'x')), "A24: 81 bytes rejected");
+            CHECK(bm.move_to_folder("https://a.test/", std::string(80, 'y')) && bm.page_bookmarks()[0].folder.size() == 80, "A24: 80 bytes accepted");
+            CHECK(bm.move_to_folder("https://a.test/", "Work"), "A24: back to Work");
+            bm.add_or_update_page("https://c.test/", "C");
+            bm.move_to_folder("https://c.test/", "Work");
+            const auto f = bm.folders();
+            CHECK(f.size() == 2 && f[0] == "Archive" && f[1] == "Work", "A24: folders sorted and unique");
+        }
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(bm.folders().size() == 2, "A24: folders persisted");
+            CHECK(bm.move_to_folder("https://b.test/", ""), "A24: move to top level");
+            CHECK(bm.folders().size() == 1 && bm.page_bookmarks()[1].folder.empty() == false, "A24: top-level move clears folder");
+        }
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            bool b_top = false;
+            for (const auto& p : bm.page_bookmarks()) if (p.url == "https://b.test/") b_top = p.folder.empty();
+            CHECK(b_top, "A24: top-level move persisted");
+        }
+        pfs::remove_all(dir, ec);
+    }
+
+    // B24 edit a bookmark.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_bm_update";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            bm.add_or_update_page("https://one.test/", "One");
+            bm.add_or_update_page("https://two.test/", "Two");
+            bm.add_or_update_page("https://three.test/", "Three");  // order now: three, two, one
+            bm.move_to_folder("https://two.test/", "F");
+            const std::string added = bm.page_bookmarks()[1].added_at;
+            CHECK(bm.update("https://two.test/", "Second", "https://two.test/"), "B24: rename");
+            CHECK(bm.page_bookmarks()[1].title == "Second" && bm.page_bookmarks()[1].url == "https://two.test/", "B24: title changed in place");
+            CHECK(bm.update("https://two.test/", "", "  https://2.test/x  "), "B24: url change, empty title keeps title");
+            const auto& p = bm.page_bookmarks()[1];
+            CHECK(p.url == "https://2.test/x" && p.title == "Second" && p.folder == "F" && p.added_at == added,
+                  "B24: position, folder and date kept; url trimmed");
+            CHECK(bm.is_bookmarked("https://2.test/x") && !bm.is_bookmarked("https://two.test/"), "B24: lookup follows url");
+            CHECK(!bm.update("https://2.test/x", "X", "https://one.test/"), "B24: duplicate url rejected");
+            CHECK(!bm.update("https://2.test/x", "X", "   "), "B24: empty url rejected");
+            CHECK(!bm.update("https://unknown.test/", "X", "https://new.test/"), "B24: unknown old url rejected");
+            CHECK(!bm.update("https://2.test/x", "X", "https://a.test/\nb"), "B24: control character in url rejected");
+            CHECK(bm.page_bookmarks()[1].title == "Second", "B24: rejected edits change nothing");
+        }
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(bm.page_bookmarks().size() == 3 && bm.page_bookmarks()[1].url == "https://2.test/x" &&
+                  bm.page_bookmarks()[1].title == "Second" && bm.page_bookmarks()[1].folder == "F", "B24: persisted");
+        }
+        pfs::remove_all(dir, ec);
+    }
+
+    // A36 Netscape bookmark HTML import.
+    {
+        const std::string html =
+            "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
+            "<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n"
+            "    <DT><A HREF=\"https://top.test/\" ADD_DATE=\"1700000000\">Top &amp; Level</A>\n"
+            "    <DT><H3 ADD_DATE=\"1\">News</H3>\n    <DL><p>\n"
+            "        <DT><a href='http://news.test/?a=1&amp;b=2' add_date=\"1700000001\">Daily &lt;News&gt; &#39;x&#39; &#x41;</a>\n"
+            "        <DT><H3>Deep</H3>\n        <DL><p>\n"
+            "            <DT><A HREF=\"file:///home/u/doc.html\">Local &quot;doc&quot;</A>\n"
+            "        </DL><p>\n"
+            "        <DT><A HREF=\"https://after-deep.test/\"><b>Bold</b> title</A>\n"
+            "    </DL><p>\n"
+            "    <DT><A HREF=\"javascript:alert(1)\">XSS</A>\n"
+            "    <DT><A HREF=\"data:text/html,hi\">Data</A>\n"
+            "    <DT><A HREF=\"JAVA&#115;cript:alert(1)\">Entity XSS</A>\n"
+            "    <DT><A HREF=\"https://broken.test/ ADD_DATE=\"5>Broken\n"
+            "    <DT><A HREF=\"https://ok-after-broken.test/\">OK after broken</A>\n"
+            "    <DT><A HREF=\"https://notitle.test/\"></A>\n"
+            "    <DT><A>No href</A>\n"
+            "</DL><p>\n";
+        const auto marks = horeyeus::parse_netscape_bookmarks(html);
+        CHECK(marks.size() == 6, "A36: six importable links");
+        CHECK(marks[0].url == "https://top.test/" && marks[0].title == "Top & Level" && marks[0].folder.empty(), "A36: top-level link and &amp;");
+        CHECK(!marks[0].added_at.empty() && marks[0].added_at.size() == 16, "A36: ADD_DATE converted");
+        CHECK(marks[1].url == "http://news.test/?a=1&b=2" && marks[1].folder == "News", "A36: lower-case tags, single quotes, URL entity, folder");
+        CHECK(marks[1].title == "Daily <News> 'x' A", "A36: entities decoded in title");
+        CHECK(marks[2].url == "file:///home/u/doc.html" && marks[2].folder == "Deep" && marks[2].title == "Local \"doc\"", "A36: innermost folder, file: allowed");
+        CHECK(marks[3].url == "https://after-deep.test/" && marks[3].folder == "News" && marks[3].title == "Bold title", "A36: folder restored after nested DL, inner tags dropped");
+        CHECK(marks[4].url == "https://ok-after-broken.test/" && marks[4].folder.empty(), "A36: broken tag skipped, parsing resumes");
+        CHECK(marks[5].url == "https://notitle.test/" && marks[5].title == "https://notitle.test/", "A36: empty title falls back to url");
+        for (const auto& m : marks) CHECK(m.url.find("javascript") == std::string::npos && m.url.rfind("data:", 0) != 0, "A36: no javascript: or data: bookmarks");
+        CHECK(horeyeus::parse_netscape_bookmarks("").empty() && horeyeus::parse_netscape_bookmarks("<A HREF=\"https://x.test/").empty(), "A36: empty and truncated input");
+        CHECK(horeyeus::parse_netscape_bookmarks("<<<>>><A HREF=\"https://x.test/\">x<").size() == 1, "A36: junk before and after survives");
+    }
+
     return 0;
 }

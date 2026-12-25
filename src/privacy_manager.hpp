@@ -4,9 +4,12 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct WebKitWebsiteDataManager;
@@ -23,6 +26,26 @@ struct PrivacyStats {
     bool session_saved = false;
     bool tracker_blocking_active = false;
 };
+
+// ==================== COOKIE GROUPING ====================
+// One cookie as shown on the cookies page (a plain value type, independent of WebKit).
+struct CookieRow {
+    std::string domain, name, path;
+    int64_t expires = 0;  // unix seconds, 0 = session cookie
+    bool secure = false, http_only = false;
+};
+
+// Groups cookies by site. The site is the cookie domain lower-cased without a leading dot and without "www.";
+// a subdomain is merged into the topmost parent site that is also present (a.b.example.com -> example.com when
+// example.com has cookies), otherwise it keeps its own name. Sites are sorted alphabetically, cookies by name
+// (then domain, path).
+std::vector<std::pair<std::string, std::vector<CookieRow>>> group_cookies_by_site(const std::vector<CookieRow>& rows);
+
+// JSON for a page to render: an array of {"site":S,"cookies":[{"domain","name","path","expires"(number),
+// "secure"(bool),"httpOnly"(bool)}]} in group_cookies_by_site order. Strings are fully escaped (quotes,
+// backslashes, control characters, "<", ">", "&", U+2028/2029, invalid UTF-8 -> U+FFFD), so the result is safe
+// to embed in a script block.
+std::string cookies_to_json(const std::vector<CookieRow>& rows);
 
 // ==================== PRIVACY MANAGER ====================
 class PrivacyManager {
@@ -41,6 +64,12 @@ public:
     // Pure classification helpers (unit-tested)
     static bool is_tracker_domain(const std::string& host);
     static bool is_tracker_cookie(const std::string& domain, const std::string& cookie_name);
+
+    // Per-tracker block counters (memory only, never persisted). note_blocked() is called once for each blocked
+    // request with the blocked host (lower-cased, leading dot ignored; empty is ignored). top_blocked(n) returns
+    // up to n (domain, count) pairs, highest count first, ties alphabetical. Safe to call from any thread.
+    void note_blocked(const std::string& domain);
+    std::vector<std::pair<std::string, int>> top_blocked(size_t n) const;
 
     // Record observed third-party hosts and history URLs during browsing
     void observe_third_party_hosts(const std::vector<std::string>& hosts);
@@ -127,6 +156,8 @@ private:
     WebKitWebsiteDataManager* wdm_ = nullptr;
     WebKitCookieManager* cookie_mgr_ = nullptr;
 
+    mutable std::mutex blocked_mu_;
+    std::map<std::string, int> blocked_counts_;
     std::set<std::string> observed_trackers_;
     std::set<std::string> saved_sites_;
     std::vector<std::string> history_;

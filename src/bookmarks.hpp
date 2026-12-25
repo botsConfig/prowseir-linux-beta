@@ -11,6 +11,7 @@ struct PageBookmark {
     std::string url;
     std::string title;
     std::string added_at;
+    std::string folder;  // empty = top level; stored as an optional 4th TSV column
 };
 
 class BookmarkManager {
@@ -21,6 +22,20 @@ public:
     bool remove_page(const std::string& url);
     bool is_bookmarked(const std::string& url) const;
     const std::vector<PageBookmark>& page_bookmarks() const { return pages_; }
+
+    // Folders: names are trimmed, at most kMaxFolderBytes bytes, without control characters.
+    static constexpr size_t kMaxFolderBytes = 80;
+    // Trims `in` into `out`; false (out untouched) when it has control characters or is too long. "" is valid (top level).
+    static bool normalize_folder_name(const std::string& in, std::string& out);
+    // Sorted, unique, non-empty folder names in use.
+    std::vector<std::string> folders() const;
+    // Puts the bookmark with this exact url into `folder` ("" = top level). False for an unknown url or invalid name.
+    bool move_to_folder(const std::string& url, const std::string& folder);
+
+    // Edits the bookmark whose url is exactly old_url: sets the title (an empty title keeps the old one) and the url,
+    // keeping its position, folder and added date. False (nothing changed) for an unknown old_url, an empty new_url
+    // (after trimming), a new_url with control characters, or a new_url that another bookmark already uses.
+    bool update(const std::string& old_url, const std::string& title, const std::string& new_url);
 
     std::string export_all_text() const;
     const std::string& storage_dir() const { return storage_dir_; }
@@ -34,5 +49,15 @@ private:
     std::string storage_dir_;
     std::vector<PageBookmark> pages_;
 };
+
+// ==================== HTML BOOKMARK IMPORT ====================
+// Parses the Netscape bookmark export format written by every browser (<DT><H3>Folder</H3><DL> ... <DT><A HREF=...>).
+// Returns one record per link in document order. `folder` is the name of the innermost enclosing folder ("" at top
+// level); `added_at` is "YYYY-MM-DD HH:MM" (local time) from ADD_DATE, or empty when absent/invalid. Tags and
+// attributes are case-insensitive, HTML entities (named basics and numeric) are decoded in titles, folder names and
+// URLs, entries whose URL is not http, https or file (javascript:, data:, ...) or that contain whitespace, control
+// characters or angle brackets are skipped, and broken markup (unterminated tags or quotes) loses at most the damaged entry.
+// Does not de-duplicate and does not touch any BookmarkManager; the caller adds the records.
+std::vector<PageBookmark> parse_netscape_bookmarks(const std::string& html);
 
 } // namespace horeyeus

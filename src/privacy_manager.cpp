@@ -15,6 +15,7 @@
 #include <map>
 #include <deque>
 #include <filesystem>
+#include <limits>
 #include <fstream>
 #include <sstream>
 
@@ -199,6 +200,115 @@ void PrivacyManager::attach_webkit(WebKitWebContext* ctx, WebKitWebsiteDataManag
 #endif
 }
 
+// ==================== COOKIE GROUPING ====================
+namespace {
+
+std::string cookie_site_key(const std::string& domain) {
+    std::string d = trim_dot(domain);
+    if (d.rfind("www.", 0) == 0 && d.size() > 4) d.erase(0, 4);
+    return d;
+}
+
+void json_append_escaped(std::string& out, const std::string& s) {
+    static const char* kHex = "0123456789abcdef";
+    auto u_escape = [&](unsigned cp) {
+        out += "\\u";
+        out += kHex[(cp >> 12) & 15]; out += kHex[(cp >> 8) & 15]; out += kHex[(cp >> 4) & 15]; out += kHex[cp & 15];
+    };
+    out.push_back('"');
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            if (c == '"') out += "\\\"";
+            else if (c == '\\') out += "\\\\";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\t') out += "\\t";
+            else if (c < 0x20 || c == 0x7f || c == '<' || c == '>' || c == '&') u_escape(c);
+            else out.push_back(static_cast<char>(c));
+            ++i;
+            continue;
+        }
+        size_t len = 0;
+        unsigned cp = 0;
+        if (c >= 0xC2 && c <= 0xDF) { len = 2; cp = c & 0x1F; }
+        else if (c >= 0xE0 && c <= 0xEF) { len = 3; cp = c & 0x0F; }
+        else if (c >= 0xF0 && c <= 0xF4) { len = 4; cp = c & 0x07; }
+        bool ok = len != 0 && i + len <= s.size();
+        for (size_t k = 1; ok && k < len; ++k) {
+            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0) != 0x80) ok = false;
+            else cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (ok) {
+            if ((len == 3 && cp < 0x800) || (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+                (cp >= 0xD800 && cp <= 0xDFFF)) ok = false;
+        }
+        if (!ok) { u_escape(0xFFFD); ++i; continue; }
+        if (cp == 0x2028 || cp == 0x2029) u_escape(cp);
+        else out.append(s, i, len);
+        i += len;
+    }
+    out.push_back('"');
+}
+
+} // namespace
+
+std::vector<std::pair<std::string, std::vector<CookieRow>>> group_cookies_by_site(const std::vector<CookieRow>& rows) {
+    std::set<std::string> present;
+    for (const auto& r : rows) present.insert(cookie_site_key(r.domain));
+    std::map<std::string, std::vector<CookieRow>> groups;
+    for (const auto& r : rows) {
+        const std::string key = cookie_site_key(r.domain);
+        std::string site = key;
+        // Topmost present ancestor wins (shortest suffix, at least one dot so a bare TLD never swallows sites).
+        for (size_t dot = key.find('.'); dot != std::string::npos; dot = key.find('.', dot + 1)) {
+            const std::string parent = key.substr(dot + 1);
+            if (parent.find('.') == std::string::npos) break;
+            if (present.count(parent)) site = parent;
+        }
+        groups[site].push_back(r);
+    }
+    std::vector<std::pair<std::string, std::vector<CookieRow>>> out;
+    out.reserve(groups.size());
+    for (auto& [site, cookies] : groups) {
+        std::stable_sort(cookies.begin(), cookies.end(), [](const CookieRow& a, const CookieRow& b) {
+            if (a.name != b.name) return a.name < b.name;
+            if (a.domain != b.domain) return a.domain < b.domain;
+            return a.path < b.path;
+        });
+        out.emplace_back(site, std::move(cookies));
+    }
+    return out;
+}
+
+std::string cookies_to_json(const std::vector<CookieRow>& rows) {
+    std::string out = "[";
+    bool first_site = true;
+    for (const auto& [site, cookies] : group_cookies_by_site(rows)) {
+        if (!first_site) out += ",";
+        first_site = false;
+        out += "{\"site\":";
+        json_append_escaped(out, site);
+        out += ",\"cookies\":[";
+        bool first = true;
+        for (const auto& c : cookies) {
+            if (!first) out += ",";
+            first = false;
+            out += "{\"domain\":"; json_append_escaped(out, c.domain);
+            out += ",\"name\":"; json_append_escaped(out, c.name);
+            out += ",\"path\":"; json_append_escaped(out, c.path);
+            out += ",\"expires\":" + std::to_string(static_cast<long long>(c.expires));
+            out += std::string(",\"secure\":") + (c.secure ? "true" : "false");
+            out += std::string(",\"httpOnly\":") + (c.http_only ? "true" : "false");
+            out += "}";
+        }
+        out += "]}";
+    }
+    out += "]";
+    return out;
+}
+
 // ==================== TRACKER CLASSIFICATION ====================
 bool PrivacyManager::is_tracker_domain(const std::string& raw_host) {
     const std::string host = trim_dot(raw_host);
@@ -273,6 +383,26 @@ void PrivacyManager::observe_third_party_hosts(const std::vector<std::string>& h
         }
     }
     stats_.observed_trackers = observed_trackers_.size();
+}
+
+// ==================== BLOCKED TRACKER COUNTS ====================
+void PrivacyManager::note_blocked(const std::string& domain) {
+    const std::string key = trim_dot(domain);
+    if (key.empty()) return;
+    std::lock_guard<std::mutex> lock(blocked_mu_);
+    int& n = blocked_counts_[key];
+    if (n < std::numeric_limits<int>::max()) ++n;
+}
+
+std::vector<std::pair<std::string, int>> PrivacyManager::top_blocked(size_t n) const {
+    std::vector<std::pair<std::string, int>> all;
+    {
+        std::lock_guard<std::mutex> lock(blocked_mu_);
+        all.assign(blocked_counts_.begin(), blocked_counts_.end());
+    }
+    std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    if (all.size() > n) all.resize(n);
+    return all;
 }
 
 // ==================== HISTORY ====================
