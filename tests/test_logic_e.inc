@@ -43,5 +43,22 @@ static int run_logic_e_tests() {
         std::error_code ec;
         fs::remove_all(root, ec);
     }
+    // ==================== [fix3] 5b: offline reading copies are not history ====================
+    {
+        namespace f3 = horeyeus::fix3;
+        const std::string d = "/home/u/.local/share/prowseir/reading_offline";
+        CHECK(f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/abc.mhtml", d), "fix3 offline: a copy in the folder");
+        CHECK(f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/a%20b%2Ec.mhtml", d), "fix3 offline: escapes decoded");
+        CHECK(f3::is_offline_copy_uri("file://localhost/home/u/.local/share/prowseir/reading_offline/abc.mhtml#x", d), "fix3 offline: localhost and fragment");
+        CHECK(f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/abc.mhtml", d + "/"), "fix3 offline: folder with a trailing slash");
+        CHECK(!f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline", d), "fix3 offline: the folder itself is not a copy");
+        CHECK(!f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/../x.mhtml", d), "fix3 offline: dot dot leaves the folder");
+        CHECK(!f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/%2e%2e/x.mhtml", d), "fix3 offline: encoded dot dot leaves the folder");
+        CHECK(!f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline2/abc.mhtml", d), "fix3 offline: a sibling with the same prefix is not inside");
+        CHECK(!f3::is_offline_copy_uri("file:///home/u/Downloads/page.mhtml", d), "fix3 offline: another local file is still history");
+        CHECK(!f3::is_offline_copy_uri("https://example.org/home/u/.local/share/prowseir/reading_offline/a", d), "fix3 offline: not a file address");
+        CHECK(!f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/a%", d) && !f3::is_offline_copy_uri("file:///home/u/.local/share/prowseir/reading_offline/a%00b", d), "fix3 offline: bad escapes");
+        CHECK(!f3::is_offline_copy_uri("file:///x/a.mhtml", "") && !f3::is_offline_copy_uri("file:///x/a.mhtml", "relative/dir"), "fix3 offline: no folder, no match");
+    }
     return 0;
 }

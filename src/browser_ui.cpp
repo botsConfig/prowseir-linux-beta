@@ -9060,6 +9060,11 @@ void BrowserApp::run_action(const std::string& id) {
         show_status_toast("Offline copies work for normal web pages (not private or Tor tabs).", 4000);
         return;
     }
+    // [fix3] 5a: the browser's own "Page did not load" page is shown under the failed address; it is not the page to keep.
+    if (reinterpret_cast<intptr_t>(g_object_get_data(current_tab_->web_view, "pw-error-page")) != 0) {
+        show_status_toast("This page did not load, so there is nothing to save for offline reading.", 4500);
+        return;
+    }
     if (webkit_web_view_is_loading(current_tab_->web_view)) { show_status_toast("Wait until the page has finished loading.", 3500); return; }
     const std::string url = current_tab_->uri;
     if (url.size() > ReadingList::kMaxUrl) return;
@@ -12316,7 +12321,15 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
             // WebKit still reports the previous page's icon here: drop it when the site changed.
             if (PrivacyManager::extract_site_host(tab->uri) != tab->icon_host) app->update_tab_icon(tab, true);
             if (!app->config_.tor_whole_browser && !tab->isolated && !tab->tor_enabled) {
-                if (should_record_history(tab->uri, false)) app->privacy_.record_history(tab->uri);
+                // [fix3] 5b: an offline reading copy opened from the reading list (file:// inside reading_offline) is no visit.
+                bool offline_copy = false;
+                if (tab->uri.rfind("file://", 0) == 0) {
+                    const fs::path off = fs::path(app->bookmarks_.storage_dir()) / "reading_offline";
+                    std::error_code oec;
+                    offline_copy = fix3::is_offline_copy_uri(tab->uri, off.string()) ||
+                                   fix3::is_offline_copy_uri(tab->uri, fs::weakly_canonical(off, oec).string());
+                }
+                if (should_record_history(tab->uri, false) && !offline_copy) app->privacy_.record_history(tab->uri);
                 engagement_note_page(app->config_, tab->uri);
             }
             if (app->privacy_.is_site_saved(tab->uri)) {

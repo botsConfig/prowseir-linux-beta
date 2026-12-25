@@ -5,7 +5,7 @@
 // session file (open-tabs.txt). <n> is the position of the tab in the order the session is read back (pinned tabs first,
 // see port_common.hpp load_open_session). Older builds read every line as an address and skip a line that is none, so a
 // file with this line still loads there; a file without the line (every older file) still loads here and selects tab 1.
-// Item 5: whether a page address is an offline reading copy. Item 6 (none): nothing here.
+// Item 5: whether a page address is an offline reading copy (no history row for it).
 
 #include <cstddef>
 #include <cstdint>
@@ -70,6 +70,48 @@ inline std::optional<size_t> read_selected(const std::string& path, size_t tab_c
     in.read(text.data(), static_cast<std::streamsize>(text.size()));
     text.resize(static_cast<size_t>(in.gcount()));
     return parse_selected(text, tab_count);
+}
+
+// ==================== item 5: offline reading copies ====================
+// Percent-decoding of a file URI path; nothing when an escape is malformed or decodes to a NUL byte.
+inline std::optional<std::string> percent_decode(const std::string& in) {
+    std::string out;
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] != '%') { out.push_back(in[i]); continue; }
+        if (i + 2 >= in.size()) return std::nullopt;
+        auto hex = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        const int h = hex(in[i + 1]), l = hex(in[i + 2]);
+        if (h < 0 || l < 0) return std::nullopt;
+        const int v = h * 16 + l;
+        if (v == 0) return std::nullopt;
+        out.push_back(static_cast<char>(v));
+        i += 2;
+    }
+    return out;
+}
+
+// True when `uri` is a file:// address of something inside `offline_dir` (the profile's reading_offline folder): such
+// a page is a saved copy the user opened, not a visit, so it is not written to the history. Dot segments are resolved
+// first, so "reading_offline/../x" does not count; the folder itself does not count either.
+inline bool is_offline_copy_uri(const std::string& uri, const std::string& offline_dir) {
+    if (uri.rfind("file://", 0) != 0 || offline_dir.empty()) return false;
+    std::string rest = uri.substr(7);
+    if (rest.rfind("localhost/", 0) == 0) rest.erase(0, 9);
+    const size_t cut = rest.find_first_of("?#");
+    if (cut != std::string::npos) rest.erase(cut);
+    if (rest.empty() || rest[0] != '/') return false;
+    const auto decoded = percent_decode(rest);
+    if (!decoded) return false;
+    const std::string path = std::filesystem::path(*decoded).lexically_normal().generic_string();
+    std::string dir = std::filesystem::path(offline_dir).lexically_normal().generic_string();
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    if (dir.empty() || dir[0] != '/') return false;
+    return path.size() > dir.size() + 1 && path.compare(0, dir.size(), dir) == 0 && path[dir.size()] == '/';
 }
 
 }  // namespace horeyeus::fix3
