@@ -1038,7 +1038,8 @@ inline ImportResult apply_import(const SourceProfile& profile, bool want_bookmar
         }
 #else
         (void)vault;
-        res.note = "Saved passwords are kept only by the Linux version for now.";
+        res.note = "Saved passwords cannot be read from the other browser directly on this system. "
+                   "Export a passwords CSV from that browser and import it below.";
 #endif
     }
 
