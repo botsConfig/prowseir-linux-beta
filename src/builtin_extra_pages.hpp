@@ -171,6 +171,14 @@ inline LoadErrorInfo classify_load_error(const std::string& reason) {
     return e;
 }
 
+// The layout rules shared by the load error page and the HTTP fallback page (the same classes, nothing new).
+inline std::string load_error_page_css() {
+    return ".err{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:32px 16px;text-align:center}"
+           ".err h1{font-size:24px;line-height:1.2}.err p{margin:0;max-width:56ch}.err .url{color:var(--muted);word-break:break-all;font-size:13px}"
+           ".err .actions{justify-content:center}.err details{max-width:560px;font-size:13px;color:var(--muted)}.err summary{cursor:pointer}"
+           ".err details p{margin-top:8px;word-break:break-word}";
+}
+
 // Shown in place of a page that failed to load (on_load_failed in browser_ui.cpp). The reason text picks the artwork and wording.
 // typed_text / engine_name / search_url (all optional): what the user typed, the name of their search engine and the finished
 // search address for it. With the "address not found" cause they add a "Search for ... with ..." link. search_url must be http(s).
@@ -189,11 +197,7 @@ inline std::string build_load_error_page_html(const UserConfig& cfg, const std::
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Page did not load // Prowseir</title><style>" << build_extra_page_css(pal)
-        << ".err{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:32px 16px;text-align:center}"
-        << ".err h1{font-size:24px;line-height:1.2}.err p{margin:0;max-width:56ch}.err .url{color:var(--muted);word-break:break-all;font-size:13px}"
-        << ".err .actions{justify-content:center}.err details{max-width:560px;font-size:13px;color:var(--muted)}.err summary{cursor:pointer}"
-        << ".err details p{margin-top:8px;word-break:break-word}"
+        << "<title>Page did not load // Prowseir</title><style>" << build_extra_page_css(pal) << load_error_page_css()
         << "</style></head><body>"
         << "<main class=\"err\" data-cause=\"" << err.cause << "\">" << art::img(err.art, pal.is_light, 280, 168)
         << "<h1>" << err.heading << "</h1><p>" << err.text << "</p><p class=\"hint\">" << err.hint << "</p>"
@@ -215,6 +219,34 @@ inline std::string build_load_error_page_html(const UserConfig& cfg, const std::
     out
         << "<details><summary>Technical details</summary><p>" << extra_html_escape(reason) << "</p></details>"
         << "</main></body></html>";
+    return out.str();
+}
+
+// Shown when an https:// address the browser chose by itself could not be reached and navigation.hpp's
+// http_fallback_for() found an http:// address to offer. https_url = what was tried, http_url = the offer.
+// "Go back" is the highlighted way out; "Continue to the insecure site" is a plain link, shown only for a real
+// http:// address. Both addresses are shown as text and escaped.
+inline std::string build_http_fallback_page_html(const UserConfig& cfg, const std::string& https_url, const std::string& http_url) {
+    const auto pal = cfg.palette();
+    const bool http_ok = http_url.size() > 7 && std::equal(http_url.begin(), http_url.begin() + 7, "http://");
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>No secure connection // Prowseir</title><style>" << build_extra_page_css(pal) << load_error_page_css()
+        << "</style></head><body>"
+        << "<main class=\"err\" data-cause=\"insecure\">" << art::img("error/certificate", pal.is_light, 280, 168)
+        << "<h1>This site doesn't offer a secure connection</h1>"
+        << "<p>Prowseir tried the secure address first, and the site did not answer on it.</p>"
+        << "<p class=\"hint\">If you continue, anything you send or receive on this site can be read or changed by others on the network. "
+        << "Do not enter passwords or personal details there.</p>"
+        << "<p class=\"url\">" << extra_html_escape(https_url) << "</p>"
+        << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-primary\" id=\"err-back\" "
+        << "onclick=\"if(history.length>1)history.back();else location.href='horeyeus://home/'\">Go back</button>";
+    if (http_ok)
+        out << "<a class=\"btn\" id=\"err-insecure\" href=\"" << extra_html_escape(http_url) << "\">Continue to the insecure site</a>";
+    out << "</div>";
+    if (http_ok) out << "<p class=\"url\">" << extra_html_escape(http_url) << "</p>";
+    out << "</main></body></html>";
     return out.str();
 }
 
@@ -808,7 +840,9 @@ function rowUrl(el){return el.closest('[data-reading]').dataset.url;}
 function readingToggle(btn){post('reading_toggle:'+rowUrl(btn));}
 function readingRemove(btn){post('reading_remove:'+rowUrl(btn));}
 function readingOpened(a){post('reading_open:'+rowUrl(a));}
-function filterReading(){const q=document.getElementById('reading-search').value.trim().toLocaleLowerCase();const rows=Array.from(document.querySelectorAll('[data-reading]'));let shown=0;rows.forEach(r=>{r.hidden=!r.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);if(!r.hidden)shown++;});document.getElementById('reading-status').textContent=q?shown+' of '+rows.length+' items match':document.getElementById('reading-status').dataset.all;const e=document.getElementById('reading-nomatch');e.hidden=!(rows.length&&shown===0);}
+let readingMode='all';
+function setReadingFilter(m){readingMode=m;document.querySelectorAll('[data-rfilter]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.rfilter===m?'true':'false'));filterReading();}
+function filterReading(){const q=document.getElementById('reading-search').value.trim().toLocaleLowerCase();const rows=Array.from(document.querySelectorAll('[data-reading]'));let shown=0;rows.forEach(r=>{r.hidden=!r.querySelector('.copy').textContent.toLocaleLowerCase().includes(q)||(readingMode==='unread'&&r.classList.contains('is-read'));if(!r.hidden)shown++;});document.getElementById('reading-status').textContent=(q||readingMode==='unread')?shown+' of '+rows.length+' items match':document.getElementById('reading-status').dataset.all;const e=document.getElementById('reading-nomatch');e.hidden=!(rows.length&&shown===0);}
 )READING"
         << "</script></head><body><main class=\"page\"><header class=\"page-head\"><div class=\"brand\">" << art::img("mascot/reading", pal.is_light, 112, 91)
         << "<div><h1>Reading list</h1>"
@@ -819,7 +853,9 @@ function filterReading(){const q=document.getElementById('reading-search').value
         const std::string summary = std::to_string(unread) + " unread, " + std::to_string(order.size() - unread) + " read";
         out << "<section aria-label=\"Find saved pages\"><div class=\"tools\"><label class=\"sr-only\" for=\"reading-search\">Search the reading list</label>"
             << "<input id=\"reading-search\" class=\"input\" type=\"search\" autocomplete=\"off\" placeholder=\"Search titles and addresses\" "
-            << "oninput=\"filterReading()\" onkeydown=\"if(event.key==='Escape'){this.value='';filterReading();}\"></div>"
+            << "oninput=\"filterReading()\" onkeydown=\"if(event.key==='Escape'){this.value='';filterReading();}\">"
+            << "<div class=\"segmented\" role=\"group\" aria-label=\"Show\"><button type=\"button\" data-rfilter=\"unread\" aria-pressed=\"false\" onclick=\"setReadingFilter('unread')\">Unread</button>"
+            << "<button type=\"button\" data-rfilter=\"all\" aria-pressed=\"true\" onclick=\"setReadingFilter('all')\">All</button></div></div>"
             << "<p class=\"muted\" id=\"reading-status\" role=\"status\" aria-live=\"polite\" data-all=\"" << extra_html_escape(summary) << "\">"
             << extra_html_escape(summary) << "</p></section>";
     }
@@ -834,7 +870,8 @@ function filterReading(){const q=document.getElementById('reading-search').value
             << "<span class=\"tile-icon\" aria-hidden=\"true\">" << extra_html_escape(letter) << "</span><div class=\"copy\">"
             << "<a class=\"link\" href=\"" << extra_html_escape(it->url) << "\" onclick=\"readingOpened(this)\" onauxclick=\"readingOpened(this)\">"
             << extra_html_escape(shown) << "</a><div class=\"meta\"><span>" << extra_html_escape(host.empty() ? it->url : host)
-            << "</span><span>&middot;</span><span>added " << extra_html_escape(reading_age_text(now, it->added)) << "</span>"
+            << "</span>" << (it->words > 0 ? "<span>&middot;</span><span>" + extra_html_escape(reading_minutes_text(it->words)) + "</span>" : std::string())
+            << "<span>&middot;</span><span>added " << extra_html_escape(reading_age_text(now, it->added)) << "</span>"
             << (it->read ? "<span class=\"badge\">Read</span>" : "<span class=\"badge badge-acc\">Unread</span>") << "</div></div>"
             << "<div class=\"row-btns\"><button class=\"btn btn-sm\" onclick=\"readingToggle(this)\" aria-label=\""
             << (it->read ? "Mark unread: " : "Mark read: ") << extra_html_escape(shown) << "\">" << (it->read ? "Mark unread" : "Mark read") << "</button>"
@@ -929,6 +966,16 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
 // horeyeus://passwords — password vault (all actions go through the privileged bridge). Stored
 // passwords are never written into the page; they only leave the vault through "Fill password".
 // Which saved passwords are worth a look. Entry ids only: a password is never put into the page for this.
+// Script the browser runs on horeyeus://passwords to answer totp-refresh:{"id":..}: shows `code` (exactly 6 digits)
+// for `seconds_left` seconds (1..30) on the entry with that id. "" when the code is not 6 digits, so nothing odd
+// is ever pushed into the page.
+inline std::string build_totp_code_js(const std::string& id, const std::string& code, int seconds_left) {
+    if (code.size() != 6) return std::string();
+    for (char c : code) if (c < '0' || c > '9') return std::string();
+    const int left = seconds_left < 1 ? 1 : (seconds_left > 30 ? 30 : seconds_left);
+    return "if(window.__totpCode)window.__totpCode(" + extra_json_string(id) + "," + extra_json_string(code) + "," + std::to_string(left) + ");";
+}
+
 struct PasswordHealth {
     std::vector<std::string> reused;  // ids of entries whose password is used more than once
     std::vector<std::string> weak;    // ids of entries with a weak password
@@ -980,6 +1027,11 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "rows.forEach(function(r){var ok=(!q||r.firstElementChild.textContent.toLowerCase().indexOf(q)>=0)&&(!only||r.hasAttribute('data-attn'));r.style.display=ok?'':'none';if(ok)n++;});"
         << "var nm=document.getElementById('pw-nomatch');nm.hidden=!(rows.length&&n===0);"
         << "if(!nm.hidden)document.getElementById('pw-nomatch-t').textContent=q?'No matches for \u201c'+q+'\u201d':'Nothing needs attention';}"
+        // Export: the button only opens the warning; "vault-export" is posted by "Export anyway". The browser asks where to save.
+        << "function pwExportAsk(){document.getElementById('pw-export').hidden=true;var w=document.getElementById('pw-export-warn');w.hidden=false;document.getElementById('pw-export-cancel').focus();}"
+        << "function pwExportCancel(){document.getElementById('pw-export-warn').hidden=true;var b=document.getElementById('pw-export');b.hidden=false;b.focus();}"
+        << "function pwExportGo(){pwExportCancel();post('vault-export');}"
+        << "document.addEventListener('keydown',function(e){var w=document.getElementById('pw-export-warn');if(e.key==='Escape'&&w&&!w.hidden)pwExportCancel();});"
         << "function pwClearSearch(){var i=document.getElementById('pw-q');i.value='';pwFilter();i.focus();}"
         // Password generator: the browser makes the password (password-generate:{"length":N,"symbols":bool}) and calls
         // window.__pwGenerated(pw) with it; it is put into the password field of the form whose Generate was pressed.
@@ -991,6 +1043,26 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "post('password-generate:'+JSON.stringify({length:n,symbols:!!f.pwsym.checked}));}"
         << "window.__pwGenerated=function(pw){var f=PW_FORM;if(!f||typeof pw!=='string')return;f.pass.value=pw;f.pass.type='text';pwStrength(f);};"
         << "document.addEventListener('input',function(e){var t=e.target;if(t&&t.name==='pass'&&t.form)pwStrength(t.form);});"
+        // Two-factor codes. Entries with a secret get a [data-totp-id] block; the browser answers each
+        // totp-refresh:{"id":..} with window.__totpCode(id,code,secondsLeft). Secrets never reach this page.
+        << "function totpCopyText(t,ok){function fb(){var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();"
+        << "var r=false;try{r=document.execCommand('copy');}catch(_){}document.body.removeChild(a);if(r)ok();}"
+        << "try{navigator.clipboard.writeText(t).then(ok,fb);}catch(_){fb();}}"
+        << "function totpCopy(b){var el=b.closest('[data-totp-id]'),c=el&&el.dataset.code;if(!c)return;"
+        << "totpCopyText(c,function(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy';},1500);});}"
+        << "window.__totpCode=function(id,code,left){if(typeof id!=='string'||typeof code!=='string'||!/^[0-9]{6}$/.test(code))return;"
+        << "var n=parseInt(left,10);if(!(n>=1))n=1;if(n>30)n=30;"
+        << "document.querySelectorAll('[data-totp-id]').forEach(function(el){if(el.dataset.totpId!==id)return;"
+        << "el.querySelector('.totp-code').textContent=code.slice(0,3)+' '+code.slice(3);el.dataset.code=code;el.dataset.until=String(Date.now()+n*1000);"
+        << "el.querySelector('button').disabled=false;});totpTick();};"
+        << "function totpTick(){var now=Date.now();document.querySelectorAll('[data-totp-id]').forEach(function(el){var left=Math.ceil(((+el.dataset.until||0)-now)/1000);"
+        << "var lt=el.querySelector('.totp-left');if(left>0){lt.textContent=left+' s';return;}"
+        << "if(el.dataset.code){el.dataset.code='';el.querySelector('.totp-code').textContent='------';el.querySelector('button').disabled=true;}lt.textContent='';"
+        << "if(!document.hidden&&now-(+el.dataset.asked||0)>3000){el.dataset.asked=String(now);post('totp-refresh:'+JSON.stringify({id:el.dataset.totpId}));}});}"
+        << "setInterval(totpTick,1000);document.addEventListener('DOMContentLoaded',totpTick);"
+        << "function totpSet(b){var f=b.closest('form'),v=f.totp.value.trim();"
+        << "if(!v){alert('Paste the 2FA secret or an otpauth:// link first.');return;}post('totp-set:'+JSON.stringify({id:f.dataset.id,secret:v}));f.totp.value='';}"
+        << "function totpRemove(b){var f=b.closest('form');if(confirm('Remove the 2FA secret for '+b.dataset.site+'?'))post('totp-set:'+JSON.stringify({id:f.dataset.id,secret:''}));}"
         // Addresses (one profile): fill from the saved JSON, save as JSON, delete.
         << "var ADDR_FIELDS=['name','email','phone','street','city','postcode','country'];"
         << "function addrFill(json){try{var o=JSON.parse(json||'{}')||{};ADDR_FIELDS.forEach(function(k){var i=document.getElementById('addr-'+k);if(i&&typeof o[k]==='string')i.value=o[k];});}catch(_){}}"
@@ -1032,7 +1104,12 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
             << "<button type=\"submit\" class=\"btn btn-primary\">Add</button></form></section>"
             << "<section class=\"card\"><h2>Saved passwords (" << entries.size() << ")</h2>";
         if (!entries.empty() && load_error.empty())
-            out << "<div style=\"margin-bottom:12px;\"><input id=\"pw-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search saved passwords\" "
+            out << "<div style=\"margin-bottom:12px;\"><button type=\"button\" class=\"btn\" id=\"pw-export\" onclick=\"pwExportAsk()\">Export to CSV&hellip;</button>"
+                << "<div id=\"pw-export-warn\" role=\"alert\" hidden><p>This file will contain your passwords in plain text.</p>"
+                << "<p class=\"muted\">Anyone who gets the file can read every password in it. Keep it somewhere safe and delete it when you are done.</p>"
+                << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-del\" onclick=\"pwExportGo()\">Export anyway</button>"
+                << "<button type=\"button\" class=\"btn\" id=\"pw-export-cancel\" onclick=\"pwExportCancel()\">Cancel</button></div></div></div>"
+                << "<div style=\"margin-bottom:12px;\"><input id=\"pw-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search saved passwords\" "
                 << "aria-label=\"Search saved passwords\" oninput=\"pwFilter()\">";
         if (health && !entries.empty() && load_error.empty())
             out << "<label class=\"muted\" style=\"display:flex;gap:6px;align-items:center;margin-top:8px\"><input type=\"checkbox\" id=\"pw-attn\" onchange=\"pwFilter()\"> "
@@ -1049,6 +1126,9 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
                 << "<span class=\"badge\">" << (user.empty() ? std::string("no username") : user) << "</span>"
                 << (is_reused ? " <span class=\"badge\" data-health=\"reused\">Reused</span>" : "")
                 << (is_weak ? " <span class=\"badge\" data-health=\"weak\">Weak</span>" : "") << "</div>"
+                << (e.has_totp() ? "<div class=\"muted\" data-totp-id=\"" + id + "\"><span class=\"badge\">2FA</span> <code class=\"totp-code\" aria-label=\"Two-factor code\">------</code> "
+                                   "<span class=\"totp-left\" aria-hidden=\"true\"></span> <button type=\"button\" class=\"btn btn-sm\" onclick=\"totpCopy(this)\" disabled>Copy</button></div>"
+                                 : std::string())
                 << "<div class=\"actions\"><button type=\"button\" class=\"btn\" onclick=\"vEdit(this)\">Edit</button>"
                 << "<button type=\"button\" class=\"btn btn-del\" data-id=\"" << id << "\" data-site=\"" << host
                 << "\" onclick=\"vDelete(this)\">Delete</button></div>"
@@ -1057,7 +1137,12 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
                 << "<input type=\"text\" name=\"user\" value=\"" << user << "\" autocomplete=\"off\">"
                 << "<input type=\"password\" name=\"pass\" placeholder=\"New password (empty keeps it)\" autocomplete=\"off\">"
                 << gen_controls
-                << "<button type=\"submit\" class=\"btn\">Save</button></form></div>";
+                << "<button type=\"submit\" class=\"btn\">Save</button>"
+                << "<input type=\"password\" name=\"totp\" placeholder=\"" << (e.has_totp() ? "Replace the 2FA secret" : "Add 2FA secret or otpauth:// link")
+                << "\" aria-label=\"2FA secret or otpauth link\" autocomplete=\"off\" onkeydown=\"if(event.key==='Enter'){event.preventDefault();totpSet(this);}\">"
+                << "<button type=\"button\" class=\"btn\" onclick=\"totpSet(this)\">" << (e.has_totp() ? "Replace 2FA" : "Add 2FA") << "</button>"
+                << (e.has_totp() ? "<button type=\"button\" class=\"btn btn-del\" data-site=\"" + host + "\" onclick=\"totpRemove(this)\">Remove 2FA</button>" : std::string())
+                << "</form></div>";
         }
         if (!entries.empty() && load_error.empty())
             out << "<div class=\"empty\" id=\"pw-nomatch\" hidden><p class=\"empty-title\" id=\"pw-nomatch-t\"></p>"
@@ -1080,6 +1165,24 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "<footer><span>Prowseir &middot; Passwords</span><span>by roman a. s. arco</span></footer>"
         << "</main>" << slash_focus_script("pw-q") << "</body></html>";
     return out.str();
+}
+
+// "bookmarks, history and passwords" for the kinds that are set; "" when none is.
+inline std::string import_what_text(bool bookmarks, bool history, bool passwords) {
+    std::vector<std::string> k;
+    if (bookmarks) k.push_back("bookmarks");
+    if (history) k.push_back("history");
+    if (passwords) k.push_back("passwords");
+    std::string r;
+    for (size_t i = 0; i < k.size(); ++i) r += (i == 0 ? "" : (i + 1 == k.size() ? " and " : ", ")) + k[i];
+    return r;
+}
+
+// The browsers data_import::detect_profiles() looks for (the names it puts in SourceProfile::browser).
+inline const std::vector<std::string>& import_known_browsers() {
+    static const std::vector<std::string> k = {"Google Chrome", "Chromium", "Brave", "Microsoft Edge", "Vivaldi", "Opera",
+                                               "Firefox", "LibreWolf", "Floorp", "Zen"};
+    return k;
 }
 
 // ==================== IMPORT PAGE ====================
@@ -1110,7 +1213,14 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
         << "if(document.getElementById('w-hist').checked)f+='h';"
         << "const pw=document.getElementById('w-pass');if(pw&&pw.checked)f+='p';"
         << "if(!f){alert('Choose at least one kind of data to import.');return;}"
-        << "post('import_run:'+r.value+'&'+f);}";
+        << "post('import_run:'+r.value+'&'+f);}"
+        << "function updImportBtn(){const b=document.getElementById('import-btn');if(!b)return;const r=document.querySelector('input[name=src]:checked');"
+        << "const has=r?(r.dataset.has||''):'';const want=[];"
+        << "if(document.getElementById('w-bm').checked&&has.includes('b'))want.push('bookmarks');"
+        << "if(document.getElementById('w-hist').checked&&has.includes('h'))want.push('history');"
+        << "const pw=document.getElementById('w-pass');if(pw&&pw.checked&&has.includes('p'))want.push('passwords');"
+        << "if(!want.length){b.textContent='Choose what to import';return;}"
+        << "const last=want.pop();b.textContent='Import '+(want.length?want.join(', ')+' and '+last:last)+(r&&r.dataset.browser?' from '+r.dataset.browser:'');}";
     // The CSV helpers (and the import_csv: message) exist only where a vault can store the passwords.
     if (vault_available)
         out << "function importCsv(){const t=document.getElementById('csv-box').value;"
@@ -1134,11 +1244,24 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
         << "<div class=\"actions\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('import-bookmarks-html')\">Import bookmarks from an HTML file&hellip;</button></div>"
         << "<p id=\"import-done\" role=\"status\" aria-live=\"polite\" hidden></p></section>";
     out << "<section class=\"card\"><h2>Browsers found on this computer</h2>";
+    // Browsers with no profile get a muted "Not installed" row, so every supported browser shows a state.
+    const auto not_installed_rows = [&]() {
+        std::string r;
+        for (const auto& name : import_known_browsers()) {
+            bool found = false;
+            for (const auto& p : profiles) found = found || p.browser == name;
+            if (!found)
+                r += "<div class=\"src\"><div class=\"meta\"><strong>" + extra_html_escape(name) +
+                     "</strong> <span class=\"muted\">&middot; Not installed</span></div></div>";
+        }
+        return r;
+    };
     if (profiles.empty()) {
         out << "<div class=\"empty\">" << art::img("empty/history", pal.is_light, 220, 132)
             << "<p class=\"empty-title\">No other browsers detected</p>"
             << "<p class=\"muted\">Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox, LibreWolf, Floorp and Zen "
-            << "are detected automatically. You can still import a passwords CSV below.</p></div>";
+            << "are detected automatically. You can still import a passwords CSV below.</p></div>"
+            << not_installed_rows();
     } else {
         out << "<form onsubmit=\"return false\">";
         for (size_t i = 0; i < profiles.size(); ++i) {
@@ -1147,18 +1270,24 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
             if (p.has_bookmarks) tags += "<span class=\"badge\">bookmarks</span> ";
             if (p.has_history) tags += "<span class=\"badge\">history</span> ";
             if (p.has_passwords) tags += "<span class=\"badge\">passwords</span> ";
-            out << "<label class=\"src\"><input type=\"radio\" name=\"src\" value=\"" << i << "\""
+            const std::string has = std::string(p.has_bookmarks ? "b" : "") + (p.has_history ? "h" : "") + (p.has_passwords ? "p" : "");
+            out << "<label class=\"src\"><input type=\"radio\" name=\"src\" value=\"" << i << "\" data-has=\"" << has
+                << "\" data-browser=\"" << extra_html_escape(p.browser) << "\" onchange=\"updImportBtn()\""
                 << (i == 0 ? " checked" : "") << "><div class=\"meta\"><strong>" << extra_html_escape(p.browser)
-                << "</strong> <span class=\"muted\">&middot; " << extra_html_escape(p.profile_label)
+                << "</strong> <span class=\"muted\">&middot; Found profile: " << extra_html_escape(p.profile_label)
                 << "</span><div>" << tags << "</div></div></label>";
         }
-        out << "<div class=\"what\"><label><input type=\"checkbox\" id=\"w-bm\" checked> Bookmarks</label>"
-            << "<label><input type=\"checkbox\" id=\"w-hist\" checked> History</label>";
+        out << not_installed_rows();
+        out << "<div class=\"what\"><label><input type=\"checkbox\" id=\"w-bm\" checked onchange=\"updImportBtn()\"> Bookmarks</label>"
+            << "<label><input type=\"checkbox\" id=\"w-hist\" checked onchange=\"updImportBtn()\"> History</label>";
         if (vault_available)
             out << "<label><input type=\"checkbox\" id=\"w-pass\"" << (vault_unlocked ? "" : " disabled")
-                << "> Passwords" << (vault_unlocked ? "" : " (unlock the vault first)") << "</label>";
-        out << "</div><button type=\"button\" class=\"btn btn-primary\" onclick=\"runImport()\">Import selected</button>"
-            << "</form>";
+                << " onchange=\"updImportBtn()\"> Passwords" << (vault_unlocked ? "" : " (unlock the vault first)") << "</label>";
+        const auto& p0 = profiles[0];
+        const std::string first_what = import_what_text(p0.has_bookmarks, p0.has_history, false);
+        out << "</div><button type=\"button\" id=\"import-btn\" class=\"btn btn-primary\" onclick=\"runImport()\">"
+            << extra_html_escape(first_what.empty() ? std::string("Choose what to import") : "Import " + first_what + " from " + p0.browser)
+            << "</button></form>";
     }
     out << "</section>";
 
