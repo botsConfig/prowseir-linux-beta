@@ -16,6 +16,7 @@
 #include "navigation.hpp"
 #include "page_style.hpp"
 #include "page_art.hpp"
+#include "privacy_checkup.hpp"
 #include "engagement.hpp"
 #include "gtk_icons.hpp"
 
@@ -2433,6 +2434,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<p class=\"muted\" id=\"reload-hint\" role=\"status\" aria-live=\"polite\" hidden>Applies to pages you load from now on. "
            "<button type=\"button\" class=\"btn btn-sm\" onclick=\"reloadTabs()\">Reload open tabs</button> "
            "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"reloadHint(false)\">Dismiss</button></p>"
+        << privacy_checkup::card_html(cfg)
         << "<div class=\"card\">" << card_title("blocked", "Tracking protection") << ""
         << settings_row("Strict third-party tracker blocking", "Blocks cookies that other sites set while you browse, every time Prowseir starts. Some embedded logins, comments and payment boxes may stop working (off by default).",
                         "tracker blocking strict itp cookies shield third party",
