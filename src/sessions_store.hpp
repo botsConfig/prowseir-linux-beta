@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -138,25 +140,30 @@ inline std::string sanitize_session_name(const std::string& raw) {
     return trim_name(out);
 }
 
-// Writes the session atomically (temp file in the same directory, then rename) with owner-only permissions.
-inline bool save_named_session(const std::string& dir, const std::string& name, const std::vector<SessionTab>& tabs) {
-    using namespace sessions_store_detail;
-    namespace fs = std::filesystem;
-    std::string clean = sanitize_session_name(name);
-    if (clean.empty() || dir.empty()) return false;
-    std::error_code ec;
-    bool existed = fs::is_directory(dir, ec);
-    if (!existed) {
-        fs::create_directories(dir, ec);
-        if (ec) return false;
-        fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
-    }
-    std::string body = std::string(kMagic) + "\n";
-    for (const auto& t : tabs) body += std::string(t.pinned ? "1" : "0") + "\t" + escape(t.url) + "\t" + escape(t.title) + "\n";
+namespace sessions_store_detail {
 
-    fs::path target = session_path(dir, clean);
-    // Temp name starts with a dot and lacks the .session suffix, so list_sessions never shows it.
-    fs::path tmp = fs::path(dir) / ("." + clean + ".tmp");
+inline std::string tabs_to_text(const std::vector<SessionTab>& tabs) {
+    std::string body = std::string(kMagic) + "\n";
+    for (const auto& t : tabs)
+        body += std::string(t.pinned ? "1" : "0") + "\t" + escape(t.url) + "\t" + escape(t.title) + "\n";
+    return body;
+}
+
+// Creates dir (mode 0700) when missing.
+inline bool ensure_dir(const std::string& dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::is_directory(dir, ec)) return true;
+    fs::create_directories(dir, ec);
+    if (ec) return false;
+    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+    return true;
+}
+
+// Temp file in the same directory (owner-only, fsync), then rename over the target.
+inline bool write_atomic(const std::filesystem::path& target, const std::filesystem::path& tmp, const std::string& body) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
 #if defined(_WIN32)
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
@@ -191,32 +198,62 @@ inline bool save_named_session(const std::string& dir, const std::string& name, 
     return true;
 }
 
-// Missing, unreadable or foreign files give an empty list. Lines that do not parse are skipped.
-inline std::vector<SessionTab> load_named_session(const std::string& dir, const std::string& name) {
-    using namespace sessions_store_detail;
-    std::vector<SessionTab> out;
-    std::string clean = sanitize_session_name(name);
-    if (clean.empty() || dir.empty()) return out;
-    std::ifstream f(session_path(dir, clean), std::ios::binary);
-    if (!f) return out;
-    std::string line;
-    if (!std::getline(f, line)) return out;
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line != kMagic) return out;
-    while (std::getline(f, line)) {
+// Reads a session file. Lenient: bad lines are skipped. Strict: any bad line, a missing final newline or a wrong
+// header makes it fail (used to tell a damaged autosave from a good one). Returns false if unreadable/foreign.
+inline bool read_session_file(const std::filesystem::path& path, bool strict, std::vector<SessionTab>& out) {
+    out.clear();
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (strict && (all.empty() || all.back() != '\n')) return false;
+    size_t pos = 0;
+    bool first = true;
+    while (pos < all.size()) {
+        size_t nl = all.find('\n', pos);
+        std::string line = all.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = nl == std::string::npos ? all.size() : nl + 1;
         if (!line.empty() && line.back() == '\r') line.pop_back();  // tolerate CRLF
+        if (first) {
+            first = false;
+            if (line != kMagic) return false;
+            continue;
+        }
         size_t t1 = line.find('\t');
-        if (t1 == std::string::npos) continue;
-        size_t t2 = line.find('\t', t1 + 1);
-        if (t2 == std::string::npos) continue;
-        std::string flag = line.substr(0, t1);
-        if (flag != "0" && flag != "1") continue;
+        size_t t2 = t1 == std::string::npos ? std::string::npos : line.find('\t', t1 + 1);
+        std::string flag = t1 == std::string::npos ? std::string() : line.substr(0, t1);
+        if (t2 == std::string::npos || (flag != "0" && flag != "1")) {
+            if (strict) return false;
+            continue;
+        }
         SessionTab t;
         t.pinned = flag == "1";
         t.url = unescape(line.substr(t1 + 1, t2 - t1 - 1));
         t.title = unescape(line.substr(t2 + 1));
         out.push_back(std::move(t));
     }
+    if (first) return false;  // empty file
+    return true;
+}
+
+}  // namespace sessions_store_detail
+
+// Writes the session atomically (temp file in the same directory, then rename) with owner-only permissions.
+inline bool save_named_session(const std::string& dir, const std::string& name, const std::vector<SessionTab>& tabs) {
+    using namespace sessions_store_detail;
+    namespace fs = std::filesystem;
+    std::string clean = sanitize_session_name(name);
+    if (clean.empty() || dir.empty() || !ensure_dir(dir)) return false;
+    // Temp name starts with a dot and lacks the .session suffix, so list_sessions never shows it.
+    return write_atomic(session_path(dir, clean), fs::path(dir) / ("." + clean + ".tmp"), tabs_to_text(tabs));
+}
+
+// Missing, unreadable or foreign files give an empty list. Lines that do not parse are skipped.
+inline std::vector<SessionTab> load_named_session(const std::string& dir, const std::string& name) {
+    using namespace sessions_store_detail;
+    std::vector<SessionTab> out;
+    std::string clean = sanitize_session_name(name);
+    if (clean.empty() || dir.empty()) return out;
+    if (!read_session_file(session_path(dir, clean), false, out)) out.clear();
     return out;
 }
 
@@ -254,6 +291,93 @@ inline bool delete_session(const std::string& dir, const std::string& name) {
     if (clean.empty() || dir.empty()) return false;
     std::error_code ec;
     return std::filesystem::remove(session_path(dir, clean), ec) && !ec;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Crash-safe autosave (A59). Files ".autosave-1.session" (newest) .. ".autosave-<keep>.session" in the same
+// directory as the named sessions. They start with a dot, so list_sessions() never shows them and no user session
+// name can collide with them (sanitize_session_name strips leading dots).
+
+namespace sessions_store_detail {
+inline constexpr int kMaxAutosaves = 20;
+
+inline std::filesystem::path autosave_path(const std::string& dir, int n) {
+    return std::filesystem::path(dir) / (".autosave-" + std::to_string(n) + kExt);
+}
+}  // namespace sessions_store_detail
+
+// Saves the tabs as the newest autosave and shifts the older ones up (autosave-1 -> 2 -> ... -> keep; the oldest falls
+// off). keep is limited to 1..20. Every file is written atomically and owner-only.
+// Two cases write nothing and return true: an empty tab list (a blank start must not push good autosaves out) and tabs
+// identical to the newest autosave (periodic calls do not fill the rotation with copies).
+// Returns false if the directory or file cannot be written; the older autosaves stay as they were.
+inline bool autosave_session(const std::string& dir, const std::vector<SessionTab>& tabs, int keep = 5) {
+    using namespace sessions_store_detail;
+    namespace fs = std::filesystem;
+    if (dir.empty()) return false;
+    keep = std::clamp(keep, 1, kMaxAutosaves);
+    if (tabs.empty()) return true;
+    if (!ensure_dir(dir)) return false;
+    const std::string body = tabs_to_text(tabs);
+    std::error_code ec;
+    {
+        std::ifstream f(autosave_path(dir, 1), std::ios::binary);
+        if (f) {
+            std::string old((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (old == body) return true;
+        }
+    }
+    for (int i = keep + 1; i <= kMaxAutosaves; ++i) fs::remove(autosave_path(dir, i), ec);  // keep was lowered
+    for (int i = keep - 1; i >= 1; --i) {
+        if (fs::exists(autosave_path(dir, i), ec)) fs::rename(autosave_path(dir, i), autosave_path(dir, i + 1), ec);
+    }
+    if (!write_atomic(autosave_path(dir, 1), fs::path(dir) / ".autosave.tmp", body)) {
+        for (int i = 1; i < keep; ++i)  // undo the shift so the newest good autosave stays autosave-1
+            if (fs::exists(autosave_path(dir, i + 1), ec) && !fs::exists(autosave_path(dir, i), ec))
+                fs::rename(autosave_path(dir, i + 1), autosave_path(dir, i), ec);
+        return false;
+    }
+    return true;
+}
+
+// The newest autosave that is undamaged and has at least one tab; nullopt if there is none.
+// "Damaged" means: wrong header, a line that does not parse, or a missing final newline (cut-off write).
+inline std::optional<std::vector<SessionTab>> last_autosave(const std::string& dir) {
+    using namespace sessions_store_detail;
+    namespace fs = std::filesystem;
+    if (dir.empty()) return std::nullopt;
+    std::error_code ec;
+    for (int i = 1; i <= kMaxAutosaves; ++i) {
+        if (!fs::is_regular_file(autosave_path(dir, i), ec)) continue;
+        std::vector<SessionTab> tabs;
+        if (read_session_file(autosave_path(dir, i), true, tabs) && !tabs.empty()) return tabs;
+    }
+    return std::nullopt;
+}
+
+// Removes every autosave file (and a leftover temp file). True when none is left afterwards (also when there never was one).
+inline bool clear_autosaves(const std::string& dir) {
+    using namespace sessions_store_detail;
+    namespace fs = std::filesystem;
+    if (dir.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return true;
+    bool ok = true;
+    const std::string prefix = ".autosave-";
+    std::vector<fs::path> victims;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::string fn = it->path().filename().string();
+        bool is_rot = fn.compare(0, prefix.size(), prefix) == 0 && fn.size() > std::string(kExt).size() &&
+                      fn.compare(fn.size() - std::string(kExt).size(), std::string(kExt).size(), kExt) == 0;
+        if (is_rot || fn == ".autosave.tmp") victims.push_back(it->path());
+    }
+    if (ec) ok = false;
+    for (const auto& v : victims) {
+        std::error_code e2;
+        fs::remove(v, e2);
+        if (e2) ok = false;
+    }
+    return ok;
 }
 
 }  // namespace horeyeus
