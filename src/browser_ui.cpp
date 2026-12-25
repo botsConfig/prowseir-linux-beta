@@ -9140,6 +9140,30 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->config_.confirm_close_tabs = (msg.substr(18) == "1");
         app->config_.save();
         app->show_status_toast(std::string("CONFIRM CLOSING MANY TABS -> ") + (app->config_.confirm_close_tabs ? "ON" : "OFF"));
+    } else if (trusted && msg == "cfg_reset_defaults" && source_uri.rfind("horeyeus://settings", 0) == 0) {
+        // Settings -> Advanced -> Reset settings. Bookmarks, history, passwords and extensions are other files.
+        const bool tor_was_on = app->config_.tor_whole_browser;
+        app->config_.reset_to_defaults();
+        app->config_.save();
+        app->apply_theme_css();
+        app->rebuild_user_scripts();
+        app->sync_theme_to_webviews();
+        app->sync_popup_setting_to_webviews();
+        app->sync_media_settings_to_webviews();
+        app->set_window_scale(app->config_.ui_scale, false);
+        app->apply_beta_layout();
+        app->apply_bookmarks_bar();
+        apply_spell_to_context(app->web_ctx_, app->config_);
+        for (const auto& t : app->tabs_) if (t->own_ctx) apply_spell_to_context(t->own_ctx, app->config_);
+        filter_list_reload(app->config_);
+        for (const auto& t : app->tabs_) {
+            if (!t->web_view || t->udp) continue;
+            if (t->uri.rfind("horeyeus://", 0) == 0) { webkit_web_view_reload(t->web_view); continue; }
+            if (!t->isolated && !t->tor_enabled && SitePrefs::host_of(t->uri).empty() == false && g_site_prefs.zoom(SitePrefs::host_of(t->uri))) continue;
+            t->zoom_level = std::clamp(app->config_.default_zoom, 0.5, 2.5);
+            webkit_web_view_set_zoom_level(t->web_view, std::clamp(t->zoom_level * app->config_.ui_scale, 0.5, 3.0));
+        }
+        app->show_status_toast(tor_was_on ? "Settings reset. Tor for the whole browser stays active until you restart." : "Settings reset to the defaults.", 6000);
     } else if (msg.rfind("cfg_ask_download:", 0) == 0) {
         const std::string v = msg.substr(17);
         if (v != "1" && v != "0") return;
@@ -10039,6 +10063,11 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     if (host == "notes") {
         ai::notes_page_opened();  // the page now holds everything the companion wrote so far
         send_html(build_notes_page_html(app->config_));
+        return;
+    }
+    if (host == "onboarding") {
+        // The first-run tour, always available (Settings and the start page link here).
+        send_html(build_onboarding_page_html(app->config_));
         return;
     }
     if (host == "reskins") {
