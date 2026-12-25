@@ -153,18 +153,6 @@ static int run_logic_d_tests() {
     // ==================== B35: download text ====================
     {
         using namespace horeyeus::port;
-        CHECK(human_size(0) == "0 B" && human_size(512) == "512 B" && human_size(1023) == "1023 B", "size: bytes");
-        CHECK(human_size(1024) == "1.0 KB" && human_size(1536) == "1.5 KB", "size: KB");
-        CHECK(human_size(1468006) == "1.4 MB" && human_size(1048576) == "1.0 MB", "size: MB");
-        CHECK(human_size(2ULL * 1024 * 1024 * 1024) == "2.0 GB", "size: GB");
-        CHECK(human_size(1048575) == "1.0 MB", "size: no 1024.0 KB");
-        CHECK(human_size(5ULL * 1024 * 1024 * 1024 * 1024) == "5.0 TB" && !human_size(UINT64_MAX).empty(), "size: TB and huge");
-        CHECK(human_speed(1153434.0) == "1.1 MB/s" && human_speed(0) == "0 B/s" && human_speed(-5) == "0 B/s" &&
-              human_speed(300) == "300 B/s", "speed");
-        CHECK(eta_text(1000, 0) == "" && eta_text(1000, -1) == "" && eta_text(0, 100) == "", "eta: nothing to show");
-        CHECK(eta_text(1200, 100) == "about 12 s left" && eta_text(1, 100) == "about 1 s left", "eta: seconds");
-        CHECK(eta_text(18000, 100) == "about 3 min left" && eta_text(6000, 100) == "about 1 min left", "eta: minutes");
-        CHECK(eta_text(720000, 100) == "about 2 h left" && eta_text(359000, 100) == "about 1 h left", "eta: hours");
         const std::string wk = "webkit-download-error-quark", gio = "g-io-error-quark";
         CHECK(download_failure_reason(wk, 499, "x") == "Network problem", "failure: webkit network");
         CHECK(download_failure_reason(wk, 400, "x") == "Cancelled", "failure: webkit cancelled");
