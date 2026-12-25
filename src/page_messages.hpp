@@ -51,12 +51,12 @@ inline const std::vector<Message>& all() {
         {"api_call:", kWindows},  // market / forum data where the page itself cannot fetch it
         // Driftline server on this computer
         {"driftline_local_start", kAll}, {"driftline_local_stop", kAll},
-        // Passkeys (no store on Windows yet) and the password vault (Linux only)
-        {"passkey_delete:", kLinux | kMac}, {"pwm_toggle", kLinux},
-        {"vault_create:", kLinux}, {"vault_unlock:", kLinux}, {"vault_lock:", kLinux},
-        {"vault_add:", kLinux}, {"vault_update:", kLinux}, {"vault_delete:", kLinux},
-        // Import data from other browsers (bookmarks/history on all ports; passwords CSV -> vault, Linux only)
-        {"import_run:", kAll}, {"import_csv:", kLinux},
+        // Passkeys (no store on Windows yet) and the password vault (all ports)
+        {"passkey_delete:", kLinux | kMac}, {"pwm_toggle", kAll},
+        {"vault_create:", kAll}, {"vault_unlock:", kAll}, {"vault_lock:", kAll},
+        {"vault_add:", kAll}, {"vault_update:", kAll}, {"vault_delete:", kAll},
+        // Import data from other browsers (bookmarks/history and passwords CSV -> vault, all ports)
+        {"import_run:", kAll}, {"import_csv:", kAll},
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
         {"reopen-closed:", kLinux}, {"reading-open-offline:", kLinux},
@@ -71,19 +71,19 @@ inline const std::vector<Message>& all() {
         {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
         {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
         {"cookie-delete:", kLinux},
-        {"password-generate:", kLinux},
+        {"password-generate:", kAll},
         {"history-remove:", kLinux},
-        {"autofill-save:", kLinux}, {"autofill-delete", kLinux},
+        {"autofill-save:", kAll}, {"autofill-delete", kAll},
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
         {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
-        {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kLinux}, {"download-retry:", kLinux},
+        {"totp-refresh:", kAll}, {"totp-set:", kAll}, {"history-export:", kLinux}, {"download-retry:", kLinux},
         {"hide-element:", kLinux}, {"gesture:", kPending},  // [fix] item 1: gestures are host-side now; the page script is no longer injected
-        {"vault-export", kLinux}, {"import-bookmarks-html", kAll},
+        {"vault-export", kAll}, {"import-bookmarks-html", kAll},
         {"set-default-browser", kAll},  // all ports: the Windows and macOS handlers are added next to the Linux one
         {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
         {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
         {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},
-        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kLinux}, {"cfg_autofill:", kLinux},
+        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kLinux}, {"cfg_autofill:", kAll},
         {"cfg_clear_cookies_exit:", kLinux}, {"cfg_cookie_keep:", kLinux},
     };
     return list;

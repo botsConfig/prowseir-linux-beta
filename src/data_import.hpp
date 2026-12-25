@@ -1055,10 +1055,9 @@ inline ImportResult apply_import(const SourceProfile& profile, bool want_bookmar
     return res;
 }
 
-// Import logins from a pasted/loaded passwords CSV into the vault (Linux only; vault must be unlocked).
+// Import logins from a pasted/loaded passwords CSV into the vault (all platforms; vault must be unlocked).
 inline ImportResult apply_passwords_csv(const std::string& csv, Vault* vault) {
     ImportResult res;
-#if defined(__linux__)
     if (!vault || !vault->unlocked()) {
         res.error = "Unlock your Prowseir vault first, then import the CSV.";
         return res;
@@ -1073,11 +1072,6 @@ inline ImportResult apply_passwords_csv(const std::string& csv, Vault* vault) {
         if (vault->add(l.host, l.username, l.password).empty()) ++res.passwords;
         Vault::wipe(l.password);
     }
-#else
-    (void)csv;
-    (void)vault;
-    res.error = "Saved passwords are kept only by the Linux version for now.";
-#endif
     return res;
 }
 
