@@ -235,20 +235,135 @@ struct UserConfig {
 
     // Opt-In Privacy Suite (Collapsed into Free Base — ALL OFF / 100% by default, 1-click toggleable)
     double ui_scale = 1.0;
+    // The three switches and ui_scale below are saved in config.ini and kept across restarts.
     bool isolate_tabs = false;
     bool tor_whole_browser = false;
     bool js_blocker_enabled = false;
     int tor_socks_port = 9050;
 
+    // Friendlier defaults and start page tidy-up
+    bool confirm_close_tabs = true;   // ask before closing a window that has several tabs
+    bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
+    std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
+    std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
 
     // ==================== SESSION, PATHS AND SCALE ====================
+    // Called once at start-up. The isolate / Tor / JavaScript-blocker switches and ui_scale are saved settings now and
+    // stay as they were; this only makes sure a hand-edited ui_scale is usable (0.75..2.0, 1.0 when not a number).
     void reset_session_privacy_controls() {
-        isolate_tabs = false;
-        tor_whole_browser = false;
-        js_blocker_enabled = false;
-        ui_scale = 1.0;
+        if (!std::isfinite(ui_scale)) ui_scale = 1.0;
+        ui_scale = std::clamp(ui_scale, 0.75, 2.0);
+    }
+
+    // ---- Start page: removed top sites (hidden_top_sites) ----
+    static constexpr size_t kMaxHiddenTopSites = 200;
+
+    // "WWW.Example.com:8080" -> "example.com"; "" when it is not a plain host name.
+    static std::string normalize_top_site_host(const std::string& raw) {
+        size_t b = 0, e = raw.size();
+        while (b < e && std::isspace(static_cast<unsigned char>(raw[b]))) ++b;
+        while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+        std::string h;
+        for (size_t i = b; i < e; ++i) h.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+        const size_t colon = h.rfind(':');
+        if (colon != std::string::npos) h.resize(colon);
+        if (h.rfind("www.", 0) == 0) h.erase(0, 4);
+        while (!h.empty() && h.back() == '.') h.pop_back();
+        if (h.empty() || h.size() > 253 || h.find("..") != std::string::npos || h.front() == '.') return {};
+        for (unsigned char c : h) if (!(std::isalnum(c) || c == '.' || c == '-')) return {};
+        return h;
+    }
+
+    static std::vector<std::string> split_top_site_hosts(const std::string& lines) {
+        std::vector<std::string> out;
+        std::istringstream in(lines);
+        std::string line;
+        while (std::getline(in, line) && out.size() < kMaxHiddenTopSites) {
+            const std::string h = normalize_top_site_host(line);
+            if (!h.empty() && std::find(out.begin(), out.end(), h) == out.end()) out.push_back(h);
+        }
+        return out;
+    }
+
+    static std::string join_top_site_hosts(const std::vector<std::string>& hosts) {
+        std::string out;
+        for (const auto& h : hosts) out += (out.empty() ? "" : "\n") + h;
+        return out;
+    }
+
+    // Clean list: valid hosts only, no duplicates, at most kMaxHiddenTopSites, one per line.
+    static std::string sanitize_hidden_top_sites(const std::string& raw) {
+        return join_top_site_hosts(split_top_site_hosts(raw));
+    }
+
+    // Accepts a host ("www.example.com") or an address ("https://example.com/a?b").
+    bool is_top_site_hidden(const std::string& host_or_url) const {
+        std::string h = host_or_url;
+        const size_t scheme = h.find("://");
+        if (scheme != std::string::npos) {
+            h.erase(0, scheme + 3);
+            const size_t cut = h.find_first_of("/?#");
+            if (cut != std::string::npos) h.resize(cut);
+            const size_t at = h.rfind('@');
+            if (at != std::string::npos) h.erase(0, at + 1);
+        }
+        h = normalize_top_site_host(h);
+        if (h.empty()) return false;
+        const auto hosts = split_top_site_hosts(hidden_top_sites);
+        return std::find(hosts.begin(), hosts.end(), h) != hosts.end();
+    }
+
+    // false when the host is not valid (nothing changes)
+    bool hide_top_site(const std::string& host) {
+        const std::string h = normalize_top_site_host(host);
+        if (h.empty()) return false;
+        auto hosts = split_top_site_hosts(hidden_top_sites);
+        if (std::find(hosts.begin(), hosts.end(), h) == hosts.end()) {
+            if (hosts.size() >= kMaxHiddenTopSites) hosts.erase(hosts.begin());
+            hosts.push_back(h);
+        }
+        hidden_top_sites = join_top_site_hosts(hosts);
+        return true;
+    }
+
+    // Undo of hide_top_site; false when the host was not hidden
+    bool unhide_top_site(const std::string& host) {
+        const std::string h = normalize_top_site_host(host);
+        if (h.empty()) return false;
+        auto hosts = split_top_site_hosts(hidden_top_sites);
+        const auto it = std::find(hosts.begin(), hosts.end(), h);
+        if (it == hosts.end()) return false;
+        hosts.erase(it);
+        hidden_top_sites = join_top_site_hosts(hosts);
+        return true;
+    }
+
+    // ---- config.ini keeps one line per key: newlines and backslashes of a text value are escaped ----
+    static constexpr size_t kMaxSearchKeywordsText = 16384;
+    static std::string escape_config_line(const std::string& s) {
+        std::string out;
+        for (char c : s) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else out.push_back(c);
+        }
+        return out;
+    }
+    static std::string unescape_config_line(const std::string& s) {
+        std::string out;
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '\\' && i + 1 < s.size()) {
+                const char n = s[++i];
+                out.push_back(n == 'n' ? '\n' : n == 'r' ? '\r' : n);
+            } else {
+                out.push_back(s[i]);
+            }
+        }
+        return out;
     }
 
     void set_ui_scale(double s) {
@@ -850,6 +965,21 @@ struct UserConfig {
                 extensions_store_url = migrate_legacy_url(v);
             } else if (k == "forum_url" && !v.empty()) {
                 forum_url = migrate_legacy_url(v);
+            } else if (k == "isolate_tabs") {
+                isolate_tabs = (v == "1" || v == "true" || v == "on");
+            } else if (k == "tor_whole_browser") {
+                tor_whole_browser = (v == "1" || v == "true" || v == "on");
+            } else if (k == "js_blocker_enabled") {
+                js_blocker_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "confirm_close_tabs") {
+                confirm_close_tabs = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "force_dark_web") {
+                force_dark_web = (v == "1" || v == "true" || v == "on");
+            } else if (k == "hidden_top_sites") {
+                hidden_top_sites = sanitize_hidden_top_sites(unescape_config_line(v));
+            } else if (k == "search_keywords") {
+                std::string text = unescape_config_line(v);
+                search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -920,6 +1050,13 @@ struct UserConfig {
             << "forum_url=" << forum_url << "\n"
             << "ui_scale=" << ui_scale << "\n"
             << "tor_socks_port=" << tor_socks_port << "\n"
+            << "isolate_tabs=" << (isolate_tabs ? "1" : "0") << "\n"
+            << "tor_whole_browser=" << (tor_whole_browser ? "1" : "0") << "\n"
+            << "js_blocker_enabled=" << (js_blocker_enabled ? "1" : "0") << "\n"
+            << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
+            << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
+            << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1001,6 +1138,13 @@ struct UserConfig {
             << "forum_url=" << forum_url << "\n"
             << "ui_scale=" << ui_scale << "\n"
             << "tor_socks_port=" << tor_socks_port << "\n"
+            << "isolate_tabs=" << (isolate_tabs ? "1" : "0") << "\n"
+            << "tor_whole_browser=" << (tor_whole_browser ? "1" : "0") << "\n"
+            << "js_blocker_enabled=" << (js_blocker_enabled ? "1" : "0") << "\n"
+            << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
+            << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
+            << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << beta.export_text();
     }
 };

@@ -1,6 +1,257 @@
-// Tests for ideas package 2. Included by tests/test_suite.cpp after the CHECK macro.
+// Tests for ideas package 2 (config fields, settings, onboarding and start page). Included by tests/test_suite.cpp after the CHECK macro.
 // Include the headers under test here, the same way test_suite.cpp does.
+#include "../src/bookmarks.hpp"
+#include "../src/builtin_pages.hpp"
+#include "../src/config.hpp"
+#include "../src/extensions_manager.hpp"
+#include "../src/privacy_manager.hpp"
+#include "../src/ui_i18n.hpp"
+
+#include <cmath>
+#include <string>
+
+static bool pkg2_has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
+
+static int run_pkg2_round2_tests();
 
 static int run_pkg2_tests() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (run_pkg2_round2_tests() != 0) return 1;
+
+    // ==================== B5: SESSION-ONLY SWITCHES ARE SAVED NOW ====================
+    {
+        horeyeus::UserConfig fresh;
+        CHECK(!fresh.isolate_tabs && !fresh.tor_whole_browser && !fresh.js_blocker_enabled, "B5: the privacy switches default to off");
+        CHECK(fresh.ui_scale == 1.0, "B5: ui_scale defaults to 1.0");
+        horeyeus::UserConfig a;
+        a.isolate_tabs = true;
+        a.tor_whole_browser = true;
+        a.js_blocker_enabled = true;
+        a.set_ui_scale(1.5);
+        const std::string text = a.export_config_text();
+        CHECK(pkg2_has(text, "isolate_tabs=1\n") && pkg2_has(text, "tor_whole_browser=1\n") && pkg2_has(text, "js_blocker_enabled=1\n"),
+              "B5: the three switches are written to the config text");
+        horeyeus::UserConfig b;
+        b.import_config_text(text);
+        CHECK(b.isolate_tabs && b.tor_whole_browser && b.js_blocker_enabled && b.ui_scale == 1.5, "B5: the switches and ui_scale survive a round trip");
+        b.reset_session_privacy_controls();  // what main() calls after load
+        CHECK(b.isolate_tabs && b.tor_whole_browser && b.js_blocker_enabled && b.ui_scale == 1.5,
+              "B5: the start-up helper no longer clears the switches or ui_scale");
+        b.ui_scale = 99.0;
+        b.reset_session_privacy_controls();
+        CHECK(b.ui_scale == 2.0, "B5: a too large ui_scale is clamped to 2.0");
+        b.ui_scale = std::nan("");
+        b.reset_session_privacy_controls();
+        CHECK(b.ui_scale == 1.0, "B5: ui_scale that is not a number falls back to 1.0");
+        horeyeus::UserConfig c;
+        c.import_config_text("ui_scale=0.1\n");
+        CHECK(c.ui_scale == 0.75, "B5: a tiny ui_scale in the file is clamped");
+        // save() and load() on disk
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_cfg";
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        horeyeus::UserConfig d;
+        d.isolate_tabs = true;
+        d.js_blocker_enabled = true;
+        d.save((dir / "config.ini").string());
+        horeyeus::UserConfig e;
+        e.load((dir / "config.ini").string());
+        CHECK(e.isolate_tabs && !e.tor_whole_browser && e.js_blocker_enabled, "B5: save() and load() keep the switches");
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== B18 / A21: NEW SETTINGS FIELDS ====================
+    {
+        horeyeus::UserConfig fresh;
+        CHECK(fresh.confirm_close_tabs, "B18: confirm_close_tabs defaults to true");
+        CHECK(!fresh.force_dark_web, "A21: force_dark_web defaults to false");
+        horeyeus::UserConfig a;
+        a.confirm_close_tabs = false;
+        a.force_dark_web = true;
+        horeyeus::UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(!b.confirm_close_tabs && b.force_dark_web, "B18/A21: both fields round-trip");
+        horeyeus::UserConfig c;
+        c.import_config_text("confirm_close_tabs=1\nforce_dark_web=0\n");
+        CHECK(c.confirm_close_tabs && !c.force_dark_web, "B18/A21: both fields read back from 1 and 0");
+        // protected defaults stay as they were
+        CHECK(!fresh.hardware_acceleration && !fresh.vim_mode_enabled && !fresh.strip_tracking_params && !fresh.auto_fullscreen_videos,
+              "protected defaults are unchanged");
+    }
+
+    // ==================== B17: HIDDEN TOP SITES (CONFIG) ====================
+    {
+        horeyeus::UserConfig a;
+        CHECK(a.hidden_top_sites.empty(), "B17: hidden_top_sites defaults to empty");
+        CHECK(a.hide_top_site("WWW.Example.com") && a.hide_top_site("news.example.org:8080") && a.hide_top_site("example.com"),
+              "B17: hosts are accepted and de-duplicated");
+        CHECK(a.hidden_top_sites == "example.com\nnews.example.org", "B17: hosts are lower-case, without www. and port, one per line");
+        CHECK(!a.hide_top_site("bad host/../x") && !a.hide_top_site("") && !a.hide_top_site("a b"), "B17: a bad host is refused");
+        CHECK(a.is_top_site_hidden("https://www.example.com/page?q=1") && a.is_top_site_hidden("news.example.org") && !a.is_top_site_hidden("other.org"),
+              "B17: is_top_site_hidden accepts addresses and hosts");
+        const std::string text = a.export_config_text();
+        CHECK(pkg2_has(text, "hidden_top_sites=example.com\\nnews.example.org\n"), "B17: the list is one escaped line in the config text");
+        horeyeus::UserConfig b;
+        b.import_config_text(text);
+        CHECK(b.hidden_top_sites == a.hidden_top_sites, "B17: hidden_top_sites round-trips");
+        horeyeus::UserConfig c;
+        c.import_config_text("hidden_top_sites=Good.com\\n<script>\\nbad host\\ngood.com\\n..\\nwww.second.net\n");
+        CHECK(c.hidden_top_sites == "good.com\nsecond.net", "B17: junk lines in the file are dropped and the rest is cleaned");
+        CHECK(a.unhide_top_site("example.com") && !a.unhide_top_site("example.com") && a.hidden_top_sites == "news.example.org", "B17: unhide removes one host");
+        horeyeus::UserConfig many;
+        for (int i = 0; i < 230; ++i) many.hide_top_site("h" + std::to_string(i) + ".example");
+        CHECK(horeyeus::UserConfig::split_top_site_hosts(many.hidden_top_sites).size() == horeyeus::UserConfig::kMaxHiddenTopSites, "B17: the list is capped");
+    }
+
+    // ==================== A9: SEARCH KEYWORDS (CONFIG AND PAGE) ====================
+    {
+        horeyeus::UserConfig fresh;
+        CHECK(fresh.search_keywords.empty(), "A9: search_keywords defaults to empty (built-in keywords)");
+        horeyeus::UserConfig a;
+        a.search_keywords = "w\tWikipedia\thttps://en.wikipedia.org/?search=%s\nx\\y\r\nz";  // newlines and a backslash must survive
+        const std::string text = a.export_config_text();
+        size_t at = text.find("search_keywords=");
+        CHECK(at != std::string::npos && text.find('\n', at) != std::string::npos &&
+                  text.substr(at, text.find('\n', at) - at).find('\r') == std::string::npos,
+              "A9: the value stays on one line");
+        horeyeus::UserConfig b;
+        b.import_config_text(text);
+        CHECK(b.search_keywords == a.search_keywords, "A9: search_keywords round-trips byte for byte");
+        horeyeus::UserConfig c;
+        c.import_config_text("search_keywords=" + std::string(20000, 'a') + "\n");
+        CHECK(c.search_keywords.empty(), "A9: an oversized value is ignored");
+
+        // the payload the settings page posts
+        const auto rows = horeyeus::parse_search_keywords_payload(
+            "w,Wikipedia,https%3A%2F%2Fen.wikipedia.org%2Fw%2Findex.php%3Fsearch%3D%25s|"
+            "BAD!,Name,https%3A%2F%2Fexample.com%2F%3Fq%3D%25s|"
+            "x,NoPlaceholder,https%3A%2F%2Fexample.com%2F|"
+            "w,Duplicate,https%3A%2F%2Fexample.com%2F%3Fq%3D%25s|"
+            "yt,You%20Tube,https%3A%2F%2Fwww.youtube.com%2Fresults%3Fsearch_query%3D%25s|"
+            "ev,Evil,http%3A%2F%2Fexample.com%2F%3Fq%3D%25s|nocommas");
+        CHECK(rows.size() == 2 && rows[0].key == "w" && rows[0].url == "https://en.wikipedia.org/w/index.php?search=%s" &&
+                  rows[1].key == "yt" && rows[1].name == "You Tube",
+              "A9: the posted list is decoded and every bad row is dropped");
+        CHECK(horeyeus::parse_search_keywords_payload("").empty(), "A9: an empty payload means no rows (reset)");
+    }
+
+    // ==================== PAGES ====================
+    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_pages";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    horeyeus::UserConfig cfg;
+    horeyeus::ExtensionsManager em;
+    em.init((dir / "extensions").string());
+    horeyeus::PrivacyManager pm;
+    pm.init_directories((dir / "privacy").string());
+
+    // ---- B3 history wording, B18/A21 toggles, B16 links, B4 search, A9 rows ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        CHECK(pkg2_has(html, "Browsing history is saved on this device (up to 5000 pages). Clear it any time from History."), "B3: the new history text is in the settings page");
+        CHECK(!pkg2_has(html, "this session&rsquo;s history") && !pkg2_has(html, "this session's history"), "B3: the old session-history text is gone");
+        CHECK(pkg2_has(html, "Ask before closing a window with several tabs") && pkg2_has(html, "data-post=\"cfg_confirm_close\" checked"),
+              "B18: the confirm-close toggle is shown and on by default");
+        CHECK(pkg2_has(html, "Make websites dark (experimental)") && pkg2_has(html, "data-post=\"cfg_force_dark\" onchange"),
+              "A21: the dark-websites toggle is shown and off by default");
+        horeyeus::UserConfig on = cfg;
+        on.confirm_close_tabs = false;
+        on.force_dark_web = true;
+        const std::string html2 = horeyeus::build_settings_page_html(on, em, "general", &pm);
+        CHECK(pkg2_has(html2, "data-post=\"cfg_confirm_close\" onchange") && pkg2_has(html2, "data-post=\"cfg_force_dark\" checked"),
+              "B18/A21: the toggles follow the saved values");
+        CHECK(pkg2_has(html, "href=\"horeyeus://site-settings\"") && pkg2_has(html, "href=\"horeyeus://clear-data\"") &&
+                  pkg2_has(html, "href=\"horeyeus://recently-closed\""),
+              "B16: the privacy section links to the new tools");
+        CHECK(pkg2_has(html, "id=\"s-q\"") && pkg2_has(html, "No settings match") && pkg2_has(html, "function filterSettings") &&
+                  pkg2_has(html, "e.key!=='/'") && pkg2_has(html, "e.key==='Escape'"),
+              "B4: the search box, its filter, the / shortcut and Esc are in the page");
+        // A9: built-in rows when none are passed
+        for (const char* k : {"w|Wikipedia|https://en.wikipedia.org/", "ddg|DuckDuckGo|", "b|Brave|", "sp|Startpage|", "gh|GitHub|https://github.com/", "yt|YouTube|"}) {
+            const std::string spec = k;
+            const size_t p1 = spec.find('|'), p2 = spec.find('|', p1 + 1);
+            CHECK(pkg2_has(html, "data-kw=\"key\" maxlength=\"12\" spellcheck=\"false\" value=\"" + spec.substr(0, p1) + "\"") &&
+                      pkg2_has(html, "value=\"" + spec.substr(p1 + 1, p2 - p1 - 1) + "\""),
+                  "A9: default keyword row " + spec.substr(0, p1) + " is listed");
+        }
+        CHECK(pkg2_has(html, "type <kbd>w cats</kbd>") && pkg2_has(html, "cfg_search_keywords:"), "A9: how to use it and the posting call are in the page");
+        // custom rows replace the defaults
+        const std::vector<horeyeus::SettingsKeywordRow> mine = {{"zz", "My <Site>", "https://example.com/?q=%s"}};
+        const std::string html3 = horeyeus::build_settings_page_html(cfg, em, "general", &pm, horeyeus::AccountSession(), false, &mine);
+        CHECK(pkg2_has(html3, "value=\"zz\"") && pkg2_has(html3, "My &lt;Site&gt;") && !pkg2_has(html3, "value=\"Brave\""),
+              "A9: rows passed in are rendered, escaped, instead of the defaults");
+    }
+
+    // ---- B6 restore checkbox and B19 shortcuts in onboarding ----
+    {
+        const std::string html = horeyeus::build_onboarding_page_html(cfg);
+        CHECK(pkg2_has(html, "Reopen my tabs when Prowseir starts") && pkg2_has(html, "name=\"restore\"") && pkg2_has(html, "cfg_restore_tabs:"),
+              "B6: onboarding has the restore checkbox bound to restore_tabs");
+        CHECK(!pkg2_has(html, "name=\"restore\" value=\"1\" checked") && pkg2_has(html, "START_RESTORE=false"), "B6: the box is unticked by default");
+        horeyeus::UserConfig on = cfg;
+        on.restore_tabs = true;
+        const std::string html2 = horeyeus::build_onboarding_page_html(on);
+        CHECK(pkg2_has(html2, "name=\"restore\" value=\"1\" checked") && pkg2_has(html2, "START_RESTORE=true"), "B6: the box shows a saved choice");
+        CHECK(!cfg.restore_tabs, "B6: restore_tabs stays off by default");
+        for (const char* s : {"<kbd>T</kbd></b><span>New tab", "<kbd>L</kbd></b><span>Address bar", "<kbd>K</kbd></b><span>Quick find",
+                              "<kbd>Shift</kbd>+<kbd>T</kbd></b><span>Reopen closed tab", "<kbd>D</kbd></b><span>Bookmark"})
+            CHECK(pkg2_has(html, s), std::string("B19: onboarding lists the shortcut ") + s);
+        CHECK(pkg2_has(html, "href=\"horeyeus://settings/?tab=shortcuts\"") && pkg2_has(html, "See all shortcuts"), "B19: the link to all shortcuts is there");
+    }
+
+    // ---- B17 start page tiles ----
+    {
+        horeyeus::BookmarkManager bm;
+        bm.init((dir / "bookmarks.txt").string());
+        bm.add_or_update_page("https://keep.example.com/a", "Keep");
+        bm.add_or_update_page("https://gone.example.com/b", "Gone");
+        horeyeus::UserConfig c;
+        const std::string before = horeyeus::build_home_page_html(bm, c, &pm);
+        CHECK(pkg2_has(before, "gone.example.com") && pkg2_has(before, "data-host=\"gone.example.com\""), "B17: a top-site tile has its remove mark");
+        CHECK(pkg2_has(before, "TOP_SITE_MSG='top-site-hide'") && pkg2_has(before, "{host:host,undo:true}"), "B17: the page posts top-site-hide, and again with undo:true");
+        CHECK(pkg2_has(before, "id=\"tile-undo-btn\"") && pkg2_has(before, "5000"), "B17: an Undo link stays for 5 seconds");
+        c.hide_top_site("GONE.example.com");
+        const std::string after = horeyeus::build_home_page_html(bm, c, &pm);
+        CHECK(!pkg2_has(after, "data-host=\"gone.example.com\"") && pkg2_has(after, "data-host=\"keep.example.com\""), "B17: a hidden host is filtered from the tiles");
+    }
+
+    // ---- i18n: every language carries the new text ----
+    {
+        for (const char* lang : {"fr", "de", "ru", "es", "zh"}) {
+            const std::string js = horeyeus::ui_i18n_data::join(horeyeus::ui_i18n_data::dict_parts(lang));
+            CHECK(pkg2_has(js, "\"Browsing history is saved on this device (up to 5000 pages). Clear it any time from History.\":\"") &&
+                      pkg2_has(js, "\"Reopen my tabs when Prowseir starts\":\"") && pkg2_has(js, "\"See all shortcuts\":\"") &&
+                      pkg2_has(js, "\"Search keywords\":\"") && pkg2_has(js, "\"Undo\":\""),
+                  std::string("i18n: the new texts are translated into ") + lang);
+        }
+    }
+
+    fs::remove_all(dir, ec);
+    return 0;
+}
+
+// ==================== ROUND 2 ====================
+static int run_pkg2_round2_tests() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg2_round2";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    horeyeus::UserConfig cfg;
+    horeyeus::ExtensionsManager em;
+    em.init((dir / "extensions").string());
+    horeyeus::PrivacyManager pm;
+    pm.init_directories((dir / "privacy").string());
+    horeyeus::BookmarkManager bm;
+    bm.init((dir / "bookmarks.txt").string());
+
+    // ---- item 0: the home History row no longer says "this session" ----
+    {
+        const std::string home = horeyeus::build_home_page_html(bm, cfg, &pm);
+        CHECK(pkg2_has(home, "pages saved on this device") && !pkg2_has(home, "pages this session"), "0: the home History row says history is saved on this device");
+    }
+
+    fs::remove_all(dir, ec);
     return 0;
 }
