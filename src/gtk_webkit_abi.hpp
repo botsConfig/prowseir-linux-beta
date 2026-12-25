@@ -174,6 +174,12 @@ GdkScreen* gdk_screen_get_default(void);
 GdkAtom gdk_atom_intern(const gchar* atom_name, gboolean only_if_exists);
 gboolean gdk_event_get_keyval(const GdkEvent* event, guint* keyval);
 gboolean gdk_event_get_state(const GdkEvent* event, guint* state);
+// [fix] item 1: host-side mouse gestures keep a copy of the right-button press and replay it when no gesture was drawn
+GdkEvent* gdk_event_copy(const GdkEvent* event);
+void gdk_event_free(GdkEvent* event);
+constexpr gint GDK_BUTTON3_MOTION_MASK = 1 << 7;
+constexpr gint GDK_BUTTON_RELEASE_MASK = 1 << 9;
+constexpr guint GDK_BUTTON3_MASK = 1u << 10;
 
 // ==================== GTK 3 ====================
 struct GtkWidget;
@@ -394,6 +400,7 @@ void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_halign(GtkWidget* widget, GtkAlign align);
 void gtk_widget_set_name(GtkWidget* widget, const gchar* name);
 void gtk_widget_add_events(GtkWidget* widget, gint events);
+gboolean gtk_widget_event(GtkWidget* widget, GdkEvent* event);  // [fix] item 1: replay of the held right-button press
 GtkWidget* gtk_event_box_new(void);
 void gtk_event_box_set_visible_window(GtkWidget* event_box, gboolean visible_window);
 struct GtkAllocation { int x; int y; int width; int height; };

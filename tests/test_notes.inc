@@ -2,6 +2,8 @@
 // Include the headers under test here, the same way test_suite.cpp does.
 #include "../src/ai_notes_board.hpp"
 #include "../src/notes_page.hpp"
+#include "../src/content_scripts.hpp"  // [fix] (gestures_js constants cross-check)
+#include "../src/ui_fix.hpp"  // [fix]
 
 // Stale-tab safe saves: revisions, per-item merge, tombstones, old format (see notes_merge_stores).
 namespace notes_test {
@@ -208,6 +210,77 @@ static int run_notes_tests() {
               "page: a tab reloads newer data when it is shown or focused");
         CHECK(has("'brd_start'") && has("createStarterBoard(true)"), "page: the starter board has fixed ids, so two fresh tabs merge into one");
         CHECK(has("horeyeus-sparse-notes-v1") && has("/^#[0-9a-fA-F]{3,8}$/"), "page: the old board format and its checks are unchanged");
+    }
+
+    // ==================== [fix] host-side mouse gestures, cookie keep list, minimum font ====================
+    {
+        using horeyeus::ui_fix::GestureTracker;
+        auto drag = [](std::initializer_list<std::pair<double, double>> pts) {
+            GestureTracker t;
+            bool first = true;
+            for (const auto& p : pts) { if (first) { t.begin(p.first, p.second); first = false; } else t.move(p.first, p.second); }
+            return t.result();
+        };
+        CHECK(drag({{100, 100}, {80, 100}, {60, 100}, {40, 101}}) == "back", "gesture: left is back");
+        CHECK(drag({{100, 100}, {120, 100}, {140, 102}}) == "forward", "gesture: right is forward");
+        CHECK(drag({{100, 100}, {100, 70}, {100, 140}}) == "reload", "gesture: up then down is reload");
+        CHECK(drag({{100, 100}, {100, 130}, {140, 130}}) == "close", "gesture: down then right is close");
+        CHECK(drag({{100, 100}, {110, 100}, {120, 105}}).empty(), "gesture: under 30 px is none");
+        CHECK(drag({{100, 100}, {100, 100}}).empty(), "gesture: a click is none");
+        CHECK(drag({{100, 100}, {100, 70}}).empty(), "gesture: up alone is none");
+        CHECK(drag({{100, 100}, {60, 100}, {60, 140}}).empty(), "gesture: left then down is none");
+        CHECK(drag({{100, 100}, {60, 100}, {100, 100}, {60, 100}}).empty(), "gesture: three turns are none");
+        CHECK(drag({{100, 100}, {85, 100}, {70, 100}, {55, 100}, {40, 100}}) == "back", "gesture: a slow drag in small steps still counts");
+        // 12 px moves never reach the 16 px step from the anchor, so no direction is added
+        CHECK(drag({{0, 0}, {10, 0}, {20, 1}, {30, 1}, {40, 2}}) == "forward", "gesture: steps add up from the last anchor");
+        CHECK(drag({{0, 0}, {14, 14}, {20, 20}}).empty(), "gesture: a diagonal under the step has no direction");
+        {
+            GestureTracker t;
+            t.begin(0, 0);
+            for (int i = 1; i < 6000; ++i) t.move(0.0, (i % 2) ? 40.0 : 0.0);  // a long jitter: bounded work, never a gesture
+            CHECK(t.result().empty() && t.path().size() <= 4, "gesture: a long path is capped");
+            t.reset();
+            CHECK(!t.active() && t.result().empty(), "gesture: reset ends tracking");
+        }
+        CHECK(horeyeus::ui_fix::gesture_press_wanted(true, true, false) && !horeyeus::ui_fix::gesture_press_wanted(false, true, false) &&
+                  !horeyeus::ui_fix::gesture_press_wanted(true, false, false) && !horeyeus::ui_fix::gesture_press_wanted(true, true, true),
+              "gesture: only web pages, only with the setting on, never a goudp tab");
+        CHECK(horeyeus::ui_fix::gesture_rate_ok(1000, 0) && !horeyeus::ui_fix::gesture_rate_ok(1100, 1000) &&
+                  horeyeus::ui_fix::gesture_rate_ok(1300, 1000),
+              "gesture: one per 300 ms");
+        // the old page script and this port must agree on the table
+        const std::string js = horeyeus::gestures_js();
+        CHECK(js.find("p==='L') return 'back'") != std::string::npos && js.find("p==='DR') return 'close'") != std::string::npos &&
+                  js.find("MIN_DRAG=30,STEP=16") != std::string::npos,
+              "gesture: the ported constants match the script");
+    }
+    {
+        using horeyeus::ui_fix::cookie_exit_plan;
+        auto p = cookie_exit_plan(true, true, 3, false, true);
+        CHECK(p.copy && p.create_dir && !p.remove_saved, "cookies at exit: kept cookies create the saved folder");
+        p = cookie_exit_plan(true, true, 3, true, true);
+        CHECK(p.copy && !p.create_dir && p.remove_saved, "cookies at exit: an existing folder is refreshed");
+        p = cookie_exit_plan(true, true, 0, false, true);
+        CHECK(!p.copy && !p.create_dir, "cookies at exit: nothing kept, nothing stored");
+        p = cookie_exit_plan(true, true, 0, true, true);
+        CHECK(!p.copy && p.remove_saved, "cookies at exit: nothing kept, old stored cookies go");
+        p = cookie_exit_plan(false, true, 3, true, true);
+        CHECK(!p.copy && p.remove_saved && !p.create_dir, "cookies at exit: a deletion that did not finish stores nothing");
+        p = cookie_exit_plan(true, false, 3, false, true);
+        CHECK(!p.copy && !p.create_dir, "cookies at exit: no keep list, nothing stored");
+        p = cookie_exit_plan(true, true, 3, false, false);
+        CHECK(!p.copy && !p.create_dir, "cookies at exit: no cookie file, nothing to copy");
+        // the keep list decides per host
+        horeyeus::UserConfig c;
+        c.cookie_keep_sites = "127.0.0.1, example.com";
+        CHECK(c.keeps_cookies_for("127.0.0.1") && c.keeps_cookies_for("a.example.com") && !c.keeps_cookies_for("example.org"),
+              "cookies at exit: the keep list matches hosts and subdomains only");
+    }
+    {
+        using horeyeus::ui_fix::min_font_for_page;
+        CHECK(min_font_for_page(true, 14) == 14 && min_font_for_page(false, 14) == 0 && min_font_for_page(true, 99) == 24 &&
+                  min_font_for_page(true, -3) == 0 && min_font_for_page(false, 0) == 0,
+              "min font: web pages only, clamped to 0-24");
     }
 
     fs::remove_all(dir, ec);
