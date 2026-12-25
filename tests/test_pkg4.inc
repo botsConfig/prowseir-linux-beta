@@ -319,5 +319,34 @@ static int run_pkg4_tests() {
         pfs::remove_all(dir, ec);
     }
 
+    // A58 duplicate bookmarks finder.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_dups";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        pfs::create_directories(dir, ec);
+        // Written as a file so the saved order is exact (the manager inserts new bookmarks at the front).
+        std::ofstream(dir / "bookmarks.tsv")
+            << "https://a.test/\tA1\td\n"
+            << "https://solo.test/\tSolo\td\n"
+            << "http://www.b.test/x/\tB1\td\n"
+            << "http://a.test\tA2\td\n"
+            << "https://b.test/x#frag\tB2\td\n"
+            << "https://a.test/?q=1\tQ1\td\n"
+            << "https://a.test/#top\tA3\td\n"
+            << "https://b.test/x?q=2\tB3\td\n";
+        horeyeus::BookmarkManager bm;
+        bm.init(dir.string());
+        const auto groups = horeyeus::find_duplicate_bookmarks(bm);
+        CHECK(groups.size() == 2, "A58: two duplicate groups");
+        CHECK(groups[0] == std::vector<std::string>({"https://a.test/", "http://a.test", "https://a.test/#top"}), "A58: first group in saved order");
+        CHECK(groups[1] == std::vector<std::string>({"http://www.b.test/x/", "https://b.test/x#frag"}), "A58: second group, different query excluded");
+        pfs::remove_all(dir, ec);
+        horeyeus::BookmarkManager empty;
+        empty.init((horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_dups_empty").string());
+        CHECK(horeyeus::find_duplicate_bookmarks(empty).empty(), "A58: no bookmarks, no groups");
+        pfs::remove_all(horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_dups_empty", ec);
+    }
+
     return 0;
 }

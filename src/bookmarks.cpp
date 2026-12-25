@@ -273,6 +273,26 @@ std::string BookmarkManager::export_all_text() const {
     return out.str();
 }
 
+// ==================== DUPLICATE FINDER ====================
+std::vector<std::vector<std::string>> find_duplicate_bookmarks(const BookmarkManager& manager) {
+    std::vector<std::vector<std::string>> groups;
+    std::vector<std::string> keys;  // key of each group, same index
+    for (const auto& b : manager.page_bookmarks()) {
+        const std::string key = BookmarkManager::equivalence_key(b.url);
+        size_t g = 0;
+        while (g < keys.size() && keys[g] != key) ++g;
+        if (g == keys.size()) {
+            keys.push_back(key);
+            groups.emplace_back();
+        }
+        groups[g].push_back(b.url);
+    }
+    groups.erase(std::remove_if(groups.begin(), groups.end(),
+                                [](const std::vector<std::string>& g) { return g.size() < 2; }),
+                 groups.end());
+    return groups;
+}
+
 // ==================== HTML BOOKMARK IMPORT ====================
 namespace {
 

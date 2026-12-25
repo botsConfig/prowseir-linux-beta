@@ -57,6 +57,11 @@ private:
     std::vector<PageBookmark> pages_;
 };
 
+// ==================== DUPLICATE FINDER ====================
+// Groups of two or more bookmark URLs that are equivalent under BookmarkManager::find_equivalent's rule. Each group
+// lists its URLs in saved order; groups are ordered by the saved position of their first member.
+std::vector<std::vector<std::string>> find_duplicate_bookmarks(const BookmarkManager& manager);
+
 // ==================== HTML BOOKMARK IMPORT ====================
 // Parses the Netscape bookmark export format written by every browser (<DT><H3>Folder</H3><DL> ... <DT><A HREF=...>).
 // Returns one record per link in document order. `folder` is the name of the innermost enclosing folder ("" at top
