@@ -248,6 +248,8 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool clear_cookies_on_exit = false;   // delete cookies when Prowseir closes, except for cookie_keep_sites (off by default)
+    std::string cookie_keep_sites;        // hosts whose cookies stay (and their subdomains): lower-case, comma separated, "" = none
     bool mouse_gestures = false;      // hold the right button and drag: left back, right forward, up then down reload, down then right close tab (off by default)
     int unload_idle_tabs_minutes = 0; // memory saver: 0 = off, else 15, 30 or 60 minutes of not being used before a background tab is unloaded
     std::string bookmarks_bar_mode = "never";   // always | new_tab_only | never. Source of truth with bookmarks_bar_enabled (see bookmarks_bar_mode_effective)
@@ -374,6 +376,36 @@ struct UserConfig {
     }
 
     static bool valid_unload_idle_minutes(long long n) { return n == 0 || n == 15 || n == 30 || n == 60; }
+
+    static constexpr size_t kMaxCookieKeepSites = 100;
+    // "A.com, www.b.org;c.net d.io" -> "a.com,b.org,c.net,d.io": hosts only, repeats and bad entries dropped, at most kMaxCookieKeepSites.
+    static std::string sanitize_cookie_keep_sites(const std::string& raw) {
+        std::vector<std::string> hosts;
+        std::string cur;
+        auto flush = [&]() {
+            if (cur.empty()) return;
+            const std::string h = normalize_top_site_host(cur);
+            cur.clear();
+            if (!h.empty() && h.find('.') != std::string::npos && hosts.size() < kMaxCookieKeepSites && std::find(hosts.begin(), hosts.end(), h) == hosts.end()) hosts.push_back(h);
+        };
+        for (char c : raw) {
+            if (c == ',' || c == ';' || c == '\n' || c == '\r' || c == ' ' || c == '\t') flush();
+            else cur.push_back(c);
+        }
+        flush();
+        std::string out;
+        for (const auto& h : hosts) out += (out.empty() ? "" : ",") + h;
+        return out;
+    }
+    // True when the cookies of this host (or its parent domain) should survive the clean-up at exit.
+    bool keeps_cookies_for(const std::string& host) const {
+        const std::string h = normalize_top_site_host(host);
+        if (h.empty()) return false;
+        std::istringstream in(sanitize_cookie_keep_sites(cookie_keep_sites));
+        std::string k;
+        while (std::getline(in, k, ',')) if (h == k || (h.size() > k.size() && h.compare(h.size() - k.size() - 1, std::string::npos, "." + k) == 0)) return true;
+        return false;
+    }
 
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
     // Kept: the per-run bridge token, the first-run flag, the installed reskins and the reskin vote bookkeeping (these are
@@ -1164,6 +1196,10 @@ struct UserConfig {
                 } catch (...) { unload_idle_tabs_minutes = 0; }
             } else if (k == "mouse_gestures") {
                 mouse_gestures = (v == "1" || v == "true" || v == "on");
+            } else if (k == "clear_cookies_on_exit") {
+                clear_cookies_on_exit = (v == "1" || v == "true" || v == "on");
+            } else if (k == "cookie_keep_sites") {
+                cookie_keep_sites = sanitize_cookie_keep_sites(v);
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1257,6 +1293,8 @@ struct UserConfig {
             << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
             << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
             << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
+            << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
+            << "cookie_keep_sites=" << cookie_keep_sites << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1358,6 +1396,8 @@ struct UserConfig {
             << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
             << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
             << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
+            << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
+            << "cookie_keep_sites=" << cookie_keep_sites << "\n"
             << beta.export_text();
     }
 };

@@ -816,6 +816,28 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "Reopen tabs from last time") && pkg2_has(html, "Isolated and Tor tabs are never reopened.") && !pkg2_has(html, "Reopen last tabs"), "B90: the restore setting uses the new wording");
     }
 
+    // ---- A94: delete cookies on exit ----
+    {
+        using horeyeus::UserConfig;
+        UserConfig fresh;
+        CHECK(!fresh.clear_cookies_on_exit && fresh.cookie_keep_sites.empty(), "A94: off with an empty keep list by default");
+        CHECK(UserConfig::sanitize_cookie_keep_sites(" A.com, www.b.org;c.net\nd.io a.com bad_host !x nodot ") == "a.com,b.org,c.net,d.io", "A94: hosts are normalised, repeats and junk dropped");
+        UserConfig a;
+        a.clear_cookies_on_exit = true;
+        a.cookie_keep_sites = UserConfig::sanitize_cookie_keep_sites("example.com, mail.example.org");
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.clear_cookies_on_exit && b.cookie_keep_sites == "example.com,mail.example.org", "A94: both fields round-trip");
+        UserConfig c;
+        c.import_config_text("cookie_keep_sites=<script>,x.com ,Y.ORG\n");
+        CHECK(c.cookie_keep_sites == "x.com,y.org", "A94: a bad value in the file is cleaned");
+        CHECK(b.keeps_cookies_for("example.com") && b.keeps_cookies_for("https://x") == false && b.keeps_cookies_for("shop.example.com") && !b.keeps_cookies_for("notexample.com") && !b.keeps_cookies_for("example.org"),
+              "A94: keeps_cookies_for matches the host and its subdomains only");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "privacy", &pm);
+        CHECK(pkg2_has(html, "data-post=\"cfg_clear_cookies_exit\" checked") && pkg2_has(html, "value=\"example.com, mail.example.org\"") && pkg2_has(html, "post('cfg_cookie_keep:'"), "A94: the toggle and the keep list are in Privacy");
+        CHECK(!pkg2_has(horeyeus::build_settings_page_html(cfg, em, "privacy", &pm), "data-post=\"cfg_clear_cookies_exit\" checked"), "A94: off by default in the page");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
