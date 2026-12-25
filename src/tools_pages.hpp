@@ -14,6 +14,7 @@
 //   cookie-delete:{domain,name?}  clear_cookies (no payload; delete all cookies)
 
 #include "builtin_extra_pages.hpp"
+#include "clear_data_form.hpp"
 #include "passkeys.hpp"
 
 #include <algorithm>
@@ -445,32 +446,34 @@ inline bool valid_clear_data_payload(const std::string& json) {
 
 inline std::string clear_data_html(const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
-    static const char* const kLabels[][2] = {{"history", "Browsing history"},
-                                             {"cookies", "Cookies and site data"},
-                                             {"cache", "Cached images and files"},
-                                             {"downloads", "Download list"},
-                                             {"closed_tabs", "Recently closed tabs"}};
-    static const char* const kRanges[][2] = {{"hour", "Last hour"}, {"day", "Last 24 hours"}, {"week", "Last 7 days"}, {"all", "All time"}};
+    namespace f = clear_data_form;
     std::ostringstream body;
-    body << "<section class=\"card\"><h2>What to clear</h2><div class=\"opts\">";
-    for (const auto& it : kLabels) {
-        body << "<label><input type=\"checkbox\" name=\"item\" value=\"" << it[0] << "\" onchange=\"updateClear()\"> " << it[1] << "</label>";
+    body << "<style>.cd-h{margin-top:24px!important}.cd-row{justify-content:flex-start;gap:12px;cursor:pointer}.cd-row>div{flex:1;min-width:0}"
+            ".cd-note{min-height:24px;margin:12px 0 8px;font-weight:500;color:var(--danger)}"
+            ".cd-done{display:flex;align-items:center;gap:8px;border-color:var(--ok)}.cd-tick{color:var(--ok);font-weight:600}</style>"
+         << "<section class=\"card cd-done\" id=\"clear-done\" role=\"status\" tabindex=\"-1\" hidden>"
+         << "<span class=\"cd-tick\" aria-hidden=\"true\">&#10003;</span><span id=\"clear-done-t\"></span></section>"
+         << "<form class=\"card\" id=\"clear-form\" onsubmit=\"doClear();return false\"><h2>Time range</h2>"
+         << "<div class=\"segmented\" role=\"radiogroup\" aria-label=\"Time range\">";
+    std::string button;
+    for (const f::Range& r : f::ranges()) {
+        const bool on = std::string(r.id) == f::default_range();
+        if (on) button = r.button;
+        body << "<label><input type=\"radio\" name=\"range\" value=\"" << r.id << "\"" << (on ? " checked" : "")
+             << " onchange=\"updateClear()\">" << r.name << "</label>";
     }
-    body << "</div><h2>Time range</h2><div class=\"opts\">";
-    for (const auto& r : kRanges) {
-        body << "<label><input type=\"radio\" name=\"range\" value=\"" << r[0] << "\"" << (std::string(r[0]) == "hour" ? " checked" : "")
-             << "> " << r[1] << "</label>";
+    body << "</div><h2 class=\"cd-h\">What to delete</h2>";
+    for (const f::Thing& t : f::things()) {
+        const bool on = std::find(f::default_items().begin(), f::default_items().end(), t.id) != f::default_items().end();
+        body << "<label class=\"row cd-row\"><input type=\"checkbox\" name=\"item\" value=\"" << t.id << "\"" << (on ? " checked" : "")
+             << " onchange=\"updateClear()\"><div><span class=\"row-title\">" << t.name << "</span><span class=\"row-desc\">" << t.sentence
+             << "</span></div></label>";
     }
-    body << "</div><div class=\"actions\"><button type=\"button\" class=\"btn btn-del\" id=\"clear-btn\" onclick=\"doClear()\" disabled>Clear</button>"
-         << "<span class=\"muted\" id=\"clear-status\" role=\"status\" aria-live=\"polite\">Tick at least one item to clear.</span></div></section>";
-    const std::string script =
-        "function picked(){return Array.prototype.map.call(document.querySelectorAll('input[name=item]:checked'),function(e){return e.value;});}"
-        "function updateClear(){document.getElementById('clear-btn').disabled=picked().length===0;}"
-        "function doClear(){const items=picked();if(!items.length)return;const r=document.querySelector('input[name=range]:checked');"
-        "post('clear-data:'+JSON.stringify({items:items,range:r?r.value:'hour'}));"
-        "document.getElementById('clear-status').textContent='Request sent to the browser.';}";
-    return d::page("Clear browsing data", "Choose what to remove from this computer", "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>",
-                   body.str(), script, "Clear browsing data", cfg);
+    body << "<p class=\"cd-note\" id=\"clear-warn\" role=\"status\" aria-live=\"polite\"></p>"
+         << "<button type=\"submit\" class=\"btn btn-del\" id=\"clear-btn\">" << button << "</button></form>"
+         << "<p class=\"muted\">Bookmarks, saved passwords and downloaded files are never deleted here.</p>";
+    return d::page("Delete browsing data", "Choose what to remove from this computer", "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>",
+                   body.str(), f::script(), "Delete browsing data", cfg);
 }
 
 // ==================== A19: KEYBOARD SHORTCUTS HELP ====================
@@ -718,7 +721,7 @@ inline std::string privacy_report_html(const std::string& json, const UserConfig
          << "<section class=\"card\"><div class=\"actions\">"
          << "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings</a>"
          << "<a class=\"btn\" href=\"horeyeus://cookies\">Cookies</a>"
-         << "<a class=\"btn btn-del\" href=\"horeyeus://clear-data\">Clear browsing data</a></div></section>";
+         << "<a class=\"btn btn-del\" href=\"horeyeus://clear-data\">Delete browsing data</a></div></section>";
     return d::page("Privacy report", "What Prowseir kept out and what it stored", "", body.str(), "", "Privacy report", cfg);
 }
 
