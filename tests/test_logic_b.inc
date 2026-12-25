@@ -389,9 +389,114 @@ static int run_logic_b_sessions_tests() {
     return 0;
 }
 
+static int run_logic_b_reader_hidden_tests() {
+    using horeyeus::Perm;
+    using horeyeus::SitePrefs;
+
+    // A69 reader default
+    SitePrefs sp;
+    CHECK(!sp.reader_default("r.com"), "reader off by default");
+    sp.set_reader_default("R.com", true);
+    CHECK(sp.reader_default("r.com") && sp.reader_default("R.COM"), "reader on, host normalized");
+    CHECK(sp.hosts().size() == 1, "reader alone makes a host");
+    sp.set_reader_default("nope", false);
+    CHECK(sp.hosts().size() == 1, "turning off an unknown host adds nothing");
+    sp.set_reader_default("bad host", true);
+    CHECK(sp.hosts().size() == 1, "invalid host ignored");
+    SitePrefs back = SitePrefs::parse(sp.serialize());
+    CHECK(back == sp && back.reader_default("r.com"), "reader round trip");
+    CHECK(sp.serialize().find("reader=1") != std::string::npos, "reader line written");
+    sp.set_reader_default("r.com", false);
+    CHECK(sp.hosts().empty() && !sp.reader_default("r.com"), "reader off removes the host");
+
+    // old format (first version of this header) loads with reader false and no hidden selectors
+    SitePrefs old = SitePrefs::parse("[old.com]\nzoom=1.5\ncamera=allow\nuser_agent=X%2F1\n");
+    CHECK(!old.reader_default("old.com") && old.hidden_selectors("old.com").empty(), "old file: reader false, none hidden");
+    CHECK(*old.zoom("old.com") == 1.5 && old.permission("old.com", "camera") == Perm::Allow && old.user_agent("old.com") == "X/1",
+          "old file keeps its settings");
+    CHECK(SitePrefs::parse("[x.com]\nreader=0\n").hosts().empty(), "reader=0 makes no host");
+    CHECK(SitePrefs::parse("[x.com]\nreader=true\n").reader_default("x.com"), "reader=true accepted");
+    CHECK(!SitePrefs::parse("[x.com]\nreader=maybe\nzoom=1\n").reader_default("x.com"), "unknown reader value is off");
+
+    // A78 hidden selectors
+    SitePrefs h;
+    CHECK(h.hidden_selectors("h.com").empty(), "none hidden by default");
+    CHECK(h.add_hidden_selector("h.com", "div.cookie-banner"), "add");
+    CHECK(h.add_hidden_selector("h.com", "  #ad > .x:not(.y)  "), "add trims");
+    CHECK(h.add_hidden_selector("h.com", "a[href^=\"https://x.com/?a{\"]") == false, "brace inside quotes still rejected");
+    CHECK(h.add_hidden_selector("h.com", "a[href^=\"https://x.com/\"], a[title='q']"), "quotes and brackets ok");
+    CHECK(h.add_hidden_selector("h.com", "div.cookie-banner"), "duplicate counts as stored");
+    CHECK(h.hidden_selectors("h.com").size() == 3, "deduped");
+    CHECK(h.hidden_selectors("h.com")[1] == "#ad > .x:not(.y)", "stored trimmed, in order");
+    CHECK(h.hidden_selectors("other.com").empty(), "per host");
+
+    // rejection
+    const char* bad[] = {"", "   ", "a{b", "a}b", "a<b", "a */ b", "a/* b", "@import x", "a\nb", "a\tb", "a\x01" "b",
+                         "a\x7f" "b", "a[href", "a)", "a(b", "a]", "a[b=\"x]", "a\\", "a[b='x'", "p\\{x"};
+    for (const char* b : bad) {
+        CHECK(!h.add_hidden_selector("h.com", b), std::string("rejected selector: ") + b);
+    }
+    CHECK(h.add_hidden_selector("h.com", "a\\:b"), "escaped colon is fine");
+    CHECK(h.add_hidden_selector("h.com", "\xc3\xa9l\xc3\xa9ment"), "non-ASCII selector is fine");
+    CHECK(!h.add_hidden_selector("bad host", "div"), "invalid host rejected");
+    CHECK(!h.add_hidden_selector("", "div"), "empty host rejected");
+    std::string s300(300, 'a'), s301(301, 'a');
+    CHECK(h.add_hidden_selector("len.com", s300), "300 bytes accepted");
+    CHECK(!h.add_hidden_selector("len.com", s301), "301 bytes rejected");
+
+    // cap of 100
+    SitePrefs cap;
+    for (int i = 0; i < 100; ++i) CHECK(cap.add_hidden_selector("cap.com", ".c" + std::to_string(i)), "add up to cap");
+    CHECK(!cap.add_hidden_selector("cap.com", ".one-too-many"), "101st rejected");
+    CHECK(cap.add_hidden_selector("cap.com", ".c5"), "duplicate at the cap is still stored");
+    CHECK(cap.hidden_selectors("cap.com").size() == 100, "cap holds");
+    CHECK(cap.add_hidden_selector("cap2.com", ".c0"), "cap is per host");
+
+    // round trip with odd bytes
+    SitePrefs rt;
+    rt.add_hidden_selector("rt.com", "a[title=\"100%\"] \xff\xfe");
+    rt.add_hidden_selector("rt.com", "a[title='%41']");
+    rt.add_hidden_selector("rt.com", ".tail ");
+    rt.set_reader_default("rt.com", true);
+    rt.set_zoom("rt.com", 1.2);
+    SitePrefs rt2 = SitePrefs::parse(rt.serialize());
+    CHECK(rt == rt2, "hidden + reader round trip");
+    CHECK(rt2.hidden_selectors("rt.com") == rt.hidden_selectors("rt.com") && rt2.hidden_selectors("rt.com").size() == 3,
+          "selectors identical after round trip");
+    CHECK(h == SitePrefs::parse(h.serialize()), "hidden round trip, second set");
+    CHECK(rt.serialize().find('\r') == std::string::npos, "no raw CR in output");
+    // a hand-edited file with a bad selector line: the bad one is dropped, the rest stays
+    SitePrefs tol = SitePrefs::parse("[t.com]\nhidden=ok\nhidden=a{b\nhidden=ok\nhidden=\nhidden=.two\n");
+    CHECK((tol.hidden_selectors("t.com") == std::vector<std::string>{"ok", ".two"}), "bad hidden lines dropped on parse");
+
+    // clear
+    rt.clear_hidden_selectors("rt.com");
+    CHECK(rt.hidden_selectors("rt.com").empty() && rt.reader_default("rt.com") && rt.zoom("rt.com"), "clear only hidden");
+    rt.set_reader_default("rt.com", false);
+    rt.clear_zoom("rt.com");
+    CHECK(rt.hosts().empty(), "host disappears when last setting is gone");
+    cap.clear_hidden_selectors("cap.com");
+    CHECK(cap.hidden_selectors("cap.com").empty() && cap.hosts() == std::vector<std::string>{"cap2.com"}, "clear removes empty host");
+
+    // json
+    SitePrefs j;
+    j.set_reader_default("j.com", true);
+    j.add_hidden_selector("j.com", ".a");
+    j.add_hidden_selector("j.com", ".b\"quote");  // quote unbalanced: rejected
+    j.add_hidden_selector("j.com", ".b");
+    std::string js = j.to_json();
+    CHECK(js.find("\"reader\":true") != std::string::npos, "json reader true");
+    CHECK(js.find("\"hidden\":2") != std::string::npos, "json hidden count");
+    CHECK(js.find(".a") == std::string::npos, "json does not list the selectors");
+    j.set_reader_default("j.com", false);
+    CHECK(j.to_json().find("\"reader\":false") != std::string::npos, "json reader false");
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
+    if (run_logic_b_reader_hidden_tests() != 0) return 1;
     if (run_logic_b_keyword_tests() != 0) return 1;
     if (run_logic_b_sessions_tests() != 0) return 1;
     return 0;

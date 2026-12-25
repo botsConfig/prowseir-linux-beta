@@ -208,6 +208,48 @@ inline std::string ua_unescape(const std::string& s) {
     return out;
 }
 
+// A stored selector must never break out of a style rule such as "<selector> { display: none !important }".
+// Rejected: empty, over 300 bytes, control characters, { } < , "/*" and "*/", a leading '@', a trailing backslash,
+// unbalanced quotes, [] or ().
+inline constexpr size_t kMaxSelectorBytes = 300;
+inline constexpr size_t kMaxHiddenPerHost = 100;
+
+inline bool selector_ok(const std::string& sel) {
+    if (sel.empty() || sel.size() > kMaxSelectorBytes || sel[0] == '@') return false;
+    char quote = 0;
+    int brackets = 0, parens = 0;
+    for (size_t i = 0; i < sel.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(sel[i]);
+        if (c < 0x20 || c == 0x7F || c == '{' || c == '}' || c == '<') return false;
+        if (c == '*' && i + 1 < sel.size() && sel[i + 1] == '/') return false;
+        if (c == '/' && i + 1 < sel.size() && sel[i + 1] == '*') return false;
+        if (c == '\\') {
+            if (i + 1 >= sel.size()) return false;
+            ++i;  // the escaped character is literal
+            unsigned char n = static_cast<unsigned char>(sel[i]);
+            if (n < 0x20 || n == 0x7F || n == '{' || n == '}' || n == '<') return false;
+            continue;
+        }
+        if (quote) {
+            if (c == static_cast<unsigned char>(quote)) quote = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') { quote = static_cast<char>(c); continue; }
+        if (c == '[') ++brackets;
+        else if (c == ']') { if (--brackets < 0) return false; }
+        else if (c == '(') ++parens;
+        else if (c == ')') { if (--parens < 0) return false; }
+    }
+    return quote == 0 && brackets == 0 && parens == 0;
+}
+
+inline std::string trim_ws(const std::string& s) {
+    size_t b = 0, e = s.size();
+    while (b < e && (s[b] == ' ' || s[b] == '\t')) ++b;
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t')) --e;
+    return s.substr(b, e - b);
+}
+
 }  // namespace site_prefs_detail
 
 class SitePrefs {
@@ -305,6 +347,55 @@ public:
         data_[h].ua = ua;
     }
 
+    // A69: always open pages of this host in reader view.
+    bool reader_default(const std::string& host) const {
+        const Entry* e = find(host);
+        return e && e->reader;
+    }
+
+    void set_reader_default(const std::string& host, bool on) {
+        std::string h = site_prefs_detail::normalize_host(host);
+        if (h.empty()) return;
+        if (!on) {
+            auto it = data_.find(h);
+            if (it == data_.end()) return;
+            it->second.reader = false;
+            prune(it);
+            return;
+        }
+        data_[h].reader = true;
+    }
+
+    // A78: CSS selectors of page elements the user hid on this host, in the order they were added.
+    std::vector<std::string> hidden_selectors(const std::string& host) const {
+        const Entry* e = find(host);
+        return e ? e->hidden : std::vector<std::string>();
+    }
+
+    // True when the selector is stored afterwards (added now or already there). False when it was rejected (see
+    // site_prefs_detail::selector_ok), the host is invalid, or the host already has 100 selectors.
+    bool add_hidden_selector(const std::string& host, const std::string& selector) {
+        using namespace site_prefs_detail;
+        std::string h = normalize_host(host);
+        std::string sel = trim_ws(selector);
+        if (h.empty() || !selector_ok(sel)) return false;
+        auto it = data_.find(h);
+        if (it != data_.end()) {
+            const auto& v = it->second.hidden;
+            if (std::find(v.begin(), v.end(), sel) != v.end()) return true;
+            if (v.size() >= kMaxHiddenPerHost) return false;
+        }
+        data_[h].hidden.push_back(sel);
+        return true;
+    }
+
+    void clear_hidden_selectors(const std::string& host) {
+        auto it = data_.find(site_prefs_detail::normalize_host(host));
+        if (it == data_.end()) return;
+        it->second.hidden.clear();
+        prune(it);
+    }
+
     // Hosts that have at least one setting, sorted.
     std::vector<std::string> hosts() const {
         std::vector<std::string> out;
@@ -330,6 +421,8 @@ public:
                     out += std::string(kKinds[i]) + "=" + perm_name(kv.second.perms[i]) + "\n";
             }
             if (!kv.second.ua.empty()) out += "user_agent=" + ua_escape(kv.second.ua) + "\n";
+            if (kv.second.reader) out += "reader=1\n";
+            for (const auto& sel : kv.second.hidden) out += "hidden=" + ua_escape(sel) + "\n";
             out += '\n';
         }
         return out;
@@ -361,6 +454,11 @@ public:
             std::string val = line.substr(eq + 1);
             if (key == "user_agent") {
                 sp.set_user_agent(cur, ua_unescape(val));
+            } else if (key == "reader") {
+                std::string v = lower_str(trim_ws(val));
+                sp.set_reader_default(cur, v == "1" || v == "true" || v == "yes" || v == "on");
+            } else if (key == "hidden") {
+                sp.add_hidden_selector(cur, ua_unescape(val));
             } else if (key == "zoom") {
                 double z = 0;
                 std::string v = val;
@@ -377,7 +475,8 @@ public:
         return sp;
     }
 
-    // JSON array for a page: [{host, zoom (number or null), camera, ..., autoplay ("ask"|"allow"|"block"), user_agent}].
+    // JSON array for a page: [{host, zoom (number or null), camera, ..., autoplay ("ask"|"allow"|"block"), user_agent,
+    // reader (bool), hidden (number of hidden selectors)}].
     std::string to_json() const {
         using namespace site_prefs_detail;
         std::string out = "[";
@@ -390,7 +489,9 @@ public:
             out += kv.second.zoom ? num_to_string(*kv.second.zoom) : std::string("null");
             for (size_t i = 0; i < kKinds.size(); ++i)
                 out += std::string(",\"") + kKinds[i] + "\":\"" + perm_name(kv.second.perms[i]) + "\"";
-            out += ",\"user_agent\":" + json_escape(kv.second.ua) + "}";
+            out += ",\"user_agent\":" + json_escape(kv.second.ua);
+            out += std::string(",\"reader\":") + (kv.second.reader ? "true" : "false");
+            out += ",\"hidden\":" + std::to_string(kv.second.hidden.size()) + "}";
         }
         out += "]";
         return out;
@@ -401,13 +502,17 @@ private:
         std::optional<double> zoom;
         std::array<Perm, 6> perms{Perm::Ask, Perm::Ask, Perm::Ask, Perm::Ask, Perm::Ask, Perm::Ask};
         std::string ua;
+        bool reader = false;
+        std::vector<std::string> hidden;
         bool empty() const {
-            if (zoom || !ua.empty()) return false;
+            if (zoom || !ua.empty() || reader || !hidden.empty()) return false;
             for (Perm p : perms)
                 if (p != Perm::Ask) return false;
             return true;
         }
-        bool operator==(const Entry& o) const { return zoom == o.zoom && perms == o.perms && ua == o.ua; }
+        bool operator==(const Entry& o) const {
+            return zoom == o.zoom && perms == o.perms && ua == o.ua && reader == o.reader && hidden == o.hidden;
+        }
     };
 
     const Entry* find(const std::string& host) const {
