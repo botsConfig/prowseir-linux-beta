@@ -165,5 +165,19 @@ static int run_pkg1_tests() {
         CHECK(!horeyeus::UserConfig::valid_startup_url("javascript:alert(1)"), "a script start-up address is refused");
         CHECK(horeyeus::UserConfig::sanitize_spell_languages("en_us, DE-de") == "en_US,de_DE", "spell languages are cleaned");
     }
+
+    // Wiring items 13 and 14
+    {
+        for (const char* name : {"totp-set:", "totp-refresh:", "vault-export", "cfg_reset_defaults"}) {
+            const auto* m = horeyeus::page_messages::find(name);
+            CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
+        }
+        CHECK(horeyeus::page_messages::find("totp-refresh") == nullptr && horeyeus::page_messages::find("vault-export:") == nullptr,
+              "the stray entries no page posts are gone");
+        CHECK(horeyeus::http_fallback_for("https://example.org/a", "g-io-error-quark", 39, false, "Connection refused").value_or("") == "http://example.org/a",
+              "a refused connection offers the http address");
+        CHECK(!horeyeus::http_fallback_for("https://example.org/", "g-io-error-quark", 39, true, "").has_value(), "a TLS error never offers http");
+        CHECK(!horeyeus::http_fallback_for("http://example.org/", "g-io-error-quark", 39, false, "").has_value(), "an http address gets no second fallback");
+    }
     return 0;
 }

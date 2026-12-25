@@ -72,9 +72,9 @@ inline const std::vector<Message>& all() {
         {"autofill-save:", kPending}, {"autofill-delete:", kPending}, {"autofill-delete", kPending},
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
         {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
-        {"totp-refresh", kPending}, {"totp-refresh:", kPending}, {"history-export:", kPending}, {"download-retry:", kLinux},
+        {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kPending}, {"download-retry:", kLinux},
         {"hide-element", kPending}, {"hide-element:", kPending}, {"gesture", kPending}, {"gesture:", kPending},
-        {"vault-export", kPending}, {"vault-export:", kPending}, {"import-bookmarks-html", kPending}, {"import-bookmarks-html:", kPending},
+        {"vault-export", kLinux}, {"import-bookmarks-html", kPending}, {"import-bookmarks-html:", kPending},
         {"set-default-browser", kPending}, {"set-default-browser:", kPending},
         {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
         {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},

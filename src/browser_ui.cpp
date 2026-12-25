@@ -973,6 +973,12 @@ void filter_list_reload(const UserConfig& cfg) {
     }).detach();
 }
 
+void wipe_json_secrets(passkeys::Json& j) {
+    Vault::wipe(j.string);
+    for (auto& i : j.items) wipe_json_secrets(i);
+    for (auto& m : j.members) wipe_json_secrets(m.second);
+}
+
 // Set around the reader started by a stored per-site choice: no CSS fallback (a page without an article stays as it is).
 bool g_reader_auto = false;
 
@@ -5965,6 +5971,15 @@ void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
         tab->pending_tor_url = uri; uri = "horeyeus://tor-blocked/";
     }
     tab->uri = uri;
+    {
+        // An https address the browser chose itself (the user typed no scheme): remembered once, so a refused or
+        // timed-out connection can offer the plain http address instead (never for a typed https:// or a link).
+        const size_t sch = raw_url.find("://");
+        const bool typed_scheme = sch != std::string::npos && raw_url.find_first_of("/?# ") > sch;
+        const bool chosen = uri.rfind("https://", 0) == 0 && !typed_scheme && raw_url.rfind("go://", 0) != 0;
+        auto* mark = new std::string(chosen ? uri : std::string());
+        g_object_set_data_full(tab->web_view, "pw-https-chosen", mark, +[](gpointer p) { delete static_cast<std::string*>(p); });
+    }
     apply_js_policy_for_tab(tab);
     apply_site_view_settings(tab->web_view, uri, tab->isolated, tab->tor_enabled || config_.tor_whole_browser, build_user_agent(), config_.allow_popups);
     if (tab->udp) {
@@ -8894,6 +8909,77 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (trusted && msg.rfind("vault_", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
         app->handle_vault_message(msg);
         Vault::wipe(msg);
+    } else if (trusted && (msg.rfind("totp-refresh:", 0) == 0 || msg.rfind("totp-set:", 0) == 0 || msg == "vault-export") &&
+               source_uri.rfind("horeyeus://passwords", 0) == 0) {
+        // Two-factor codes and the password export. Secrets stay out of logs, page HTML and toasts; every copy is wiped.
+        if (!app->vault_ || !app->config_.password_manager_enabled || !app->vault_->unlocked()) {
+            if (msg != "vault-export" && msg.rfind("totp-refresh:", 0) == 0) return;  // a code request simply gets no answer
+            app->show_status_toast("Unlock the vault first.", 4000);
+            Vault::wipe(msg);
+            return;
+        }
+        if (msg == "vault-export") {
+            std::vector<VaultEntry> all;
+            if (!app->vault_->load(all)) { app->show_status_toast("The vault could not be read.", 4000); return; }
+            std::string csv = export_vault_csv(all);
+            Vault::wipe(all);
+            GtkFileChooserNative* dlg = gtk_file_chooser_native_new("Export passwords", reinterpret_cast<GtkWindow*>(app->window_),
+                                                                    1 /* GTK_FILE_CHOOSER_ACTION_SAVE */, "_Save", "_Cancel");
+            auto* chooser = reinterpret_cast<GtkFileChooser*>(dlg);
+            gtk_file_chooser_set_do_overwrite_confirmation(chooser, 1);
+            gtk_file_chooser_set_current_name(chooser, "prowseir-passwords.csv");
+            std::string picked;
+            if (gtk_native_dialog_run(reinterpret_cast<GtkNativeDialog*>(dlg)) == -3 /* GTK_RESPONSE_ACCEPT */) {
+                if (gchar* n = gtk_file_chooser_get_filename(chooser)) { picked = n; g_free(n); }
+            }
+            g_object_unref(dlg);
+            if (!picked.empty()) {
+                // Owner-only from the first byte: created 0600, and an existing file is cut and set to 0600 too.
+                const int fd = ::open(picked.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+                bool ok = fd >= 0;
+                if (ok) {
+                    ok = ::fchmod(fd, 0600) == 0;
+                    size_t off = 0;
+                    while (ok && off < csv.size()) {
+                        const ssize_t n = ::write(fd, csv.data() + off, csv.size() - off);
+                        if (n <= 0) ok = false; else off += static_cast<size_t>(n);
+                    }
+                    ok = (::close(fd) == 0) && ok;
+                }
+                app->show_status_toast(ok ? "Passwords exported (plain text, keep the file safe)." : "The passwords could not be exported.", 6000);
+            }
+            Vault::wipe(csv);
+            return;
+        }
+        const bool setting = msg.rfind("totp-set:", 0) == 0;
+        if (msg.size() > 2048) { Vault::wipe(msg); return; }
+        passkeys::Json j;
+        std::string id, secret;
+        const bool parsed = passkeys::json_parse(msg.substr(setting ? 9 : 13), j, 4) && j.is_object();
+        if (parsed) {
+            const passkeys::Json* ji = j.find("id");
+            if (ji && ji->is_string()) id = ji->string;
+            if (setting) if (const passkeys::Json* js = j.find("secret")) if (js->is_string()) secret = js->string;
+        }
+        wipe_json_secrets(j);
+        Vault::wipe(msg);
+        if (id.empty() || id.size() > 128) { Vault::wipe(secret); return; }
+        if (!setting) {
+            std::string code = app->vault_->totp_now(id, static_cast<int64_t>(std::time(nullptr)));
+            const std::string js = code.empty() ? std::string() : build_totp_code_js(id, code, totp_seconds_left(std::time(nullptr)));
+            Vault::wipe(code);
+            if (!js.empty() && sender && sender->web_view)
+                webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+            return;
+        }
+        if (secret.size() > 1024) { Vault::wipe(secret); return; }
+        const bool ok = app->vault_->set_totp(id, secret);
+        const bool removing = secret.empty();
+        Vault::wipe(secret);
+        app->show_status_toast(ok ? (removing ? "2FA SECRET REMOVED" : "2FA SECRET SAVED")
+                                  : "NOT A VALID 2FA SECRET (only 6-digit, 30 s codes are supported)", 5000);
+        for (const auto& t : app->tabs_)
+            if (t->web_view && t->uri.rfind("horeyeus://passwords", 0) == 0) app->load_uri_in_tab(t.get(), "horeyeus://passwords/");
     } else if (trusted && msg == "pwm_toggle" && (source_uri.rfind("horeyeus://extensions", 0) == 0 ||
                                                   source_uri.rfind("horeyeus://settings", 0) == 0)) {
         app->toggle_password_manager();
@@ -9477,6 +9563,8 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
     if (ev == WEBKIT_LOAD_COMMITTED) {
         const intptr_t mark = reinterpret_cast<intptr_t>(g_object_get_data(view, "pw-error-page"));
         g_object_set_data(view, "pw-error-page", reinterpret_cast<gpointer>(static_cast<intptr_t>(mark == 1 ? 2 : 0)));
+        // A page that really loaded ends the "browser chose https" offer: a later failure is a plain error.
+        if (mark != 1) if (auto* chosen = static_cast<std::string*>(g_object_get_data(view, "pw-https-chosen"))) chosen->clear();
     }
     // A page on a host with a remembered zoom opens at it; any other page opens at the default zoom.
     if (ev == WEBKIT_LOAD_COMMITTED && cur_uri && !tab->isolated && !tab->tor_enabled && !app->config_.tor_whole_browser &&
@@ -9753,6 +9841,20 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
 
     for(auto& tab:app->tabs_) if(tab->web_view==view && (tab->tor_enabled || app->config_.tor_whole_browser) && uri.rfind("horeyeus://",0)!=0) {
         tab->pending_tor_url=uri;app->load_uri_in_tab(tab.get(),"horeyeus://tor-blocked/");return 1;
+    }
+    {
+        // B53/B76: the browser itself chose https for a typed address and the connection was refused or timed out.
+        auto* chosen = static_cast<std::string*>(g_object_get_data(view, "pw-https-chosen"));
+        if (chosen && !chosen->empty() && *chosen == uri) {
+            chosen->clear();  // at most once per navigation
+            const auto fb = http_fallback_for(uri, error ? g_quark_to_string(error->domain) : "", error ? error->code : 0, false, msg);
+            if (fb && fb->rfind("http://", 0) == 0) {
+                g_object_set_data(view, "pw-error-page", reinterpret_cast<gpointer>(static_cast<intptr_t>(1)));
+                webkit_web_view_load_html(view, build_http_fallback_page_html(app->config_, uri, *fb).c_str(), uri.c_str());
+                app->show_status_toast("The secure connection to this site failed.", 5000);
+                return 1;
+            }
+        }
     }
     const std::string html = build_load_error_page_html(app->config_, uri, msg);
     g_object_set_data(view, "pw-error-page", reinterpret_cast<gpointer>(static_cast<intptr_t>(1)));  // 2 once the error page commits
