@@ -2276,7 +2276,9 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Split-screen tabs", "View two tabs side by side (Ctrl+\\)", "split screen tabs side by side",
                         "<button type=\"button\" class=\"btn\" onclick=\"post('split_toggle')\">Toggle split screen</button>")
         << settings_row("Default page zoom (" + std::to_string(zoom_pct) + "%)", "Applied to new tabs", "zoom page size default percent",
-                        settings_zoom_select(cfg.default_zoom));
+                        settings_zoom_select(cfg.default_zoom))
+        << settings_row("Sites with their own zoom", "A site you zoomed on its own keeps that zoom instead of the default.", "zoom sites own per site manage remembered",
+                        "<a class=\"btn\" href=\"horeyeus://site-settings\">Manage&hellip;</a>");
 #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     out << settings_row("Smallest tab size", "Tabs get smaller as the window narrows or more tabs open. At this size they stop and the tab strip scrolls.",
                         "tab size width shrink small narrow scroll",

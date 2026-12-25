@@ -676,6 +676,12 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "Smallest text on websites") && pkg2_has(html, "<option value=\"14\" selected>14 px</option>"), "A64: the select shows the saved size");
     }
 
+    // ---- B68: zoom settings link ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "browsing", &pm);
+        CHECK(pkg2_has(html, "Sites with their own zoom") && pkg2_has(html, "href=\"horeyeus://site-settings\">Manage&hellip;</a>"), "B68: Default zoom has a link to the sites with their own zoom");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
