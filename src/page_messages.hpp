@@ -9,7 +9,10 @@
 namespace horeyeus::page_messages {
 
 // ==================== MESSAGE LIST ====================
-enum Ports : unsigned { kLinux = 1, kMac = 2, kWindows = 4, kAll = 7 };
+enum Ports : unsigned { kLinux = 1, kMac = 2, kWindows = 4, kAll = 7,
+                        // Accepted from the page now, handler still to be wired in the port: no port is required to handle
+                        // it yet. The wiring change flips an entry to kLinux in the same commit as its handler.
+                        kPending = 0 };
 
 // A name ending in ':' carries a payload. `ports` lists the ports that must handle it.
 struct Message { const char* name; unsigned ports; };
@@ -54,6 +57,19 @@ inline const std::vector<Message>& all() {
         {"vault_add:", kLinux}, {"vault_update:", kLinux}, {"vault_delete:", kLinux},
         // Import data from other browsers (bookmarks/history on all ports; passwords CSV -> vault, Linux only)
         {"import_run:", kAll}, {"import_csv:", kLinux},
+        // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
+        // payload are listed with and without ':' because a page may post either form.
+        {"reopen-closed", kPending}, {"reopen-closed:", kPending},
+        {"site-pref-set:", kPending}, {"site-pref-clear:", kPending},
+        {"clear-data", kPending}, {"clear-data:", kPending}, {"clear-site-data", kPending}, {"clear-site-data:", kPending},
+        {"scroll-pos:", kPending}, {"top-site-hide:", kPending},
+        {"bookmark-edit:", kPending}, {"bookmark-move:", kPending},
+        {"session-save", kPending}, {"session-save:", kPending}, {"session-open:", kPending}, {"session-delete:", kPending},
+        {"download-open:", kPending}, {"download-show:", kPending}, {"download-copy-link:", kPending},
+        {"cookie-delete:", kPending},
+        {"password-generate", kPending}, {"password-generate:", kPending},
+        {"history-remove:", kPending},
+        {"autofill-save:", kPending}, {"autofill-delete:", kPending},
     };
     return list;
 }
@@ -80,7 +96,7 @@ inline std::vector<std::string> posted_by(const std::string& html) {
         for (size_t at = html.find(mark); at != std::string::npos; at = html.find(mark, at + 1)) {
             size_t p = at + mark.size();
             std::string name;
-            while (p < html.size() && ((html[p] >= 'a' && html[p] <= 'z') || html[p] == '_')) name.push_back(html[p++]);
+            while (p < html.size() && ((html[p] >= 'a' && html[p] <= 'z') || html[p] == '_' || html[p] == '-')) name.push_back(html[p++]);
             if (p < html.size() && html[p] == ':') name.push_back(':');
             else if (add_colon) name.push_back(':');
             if (name.size() > 1) out.push_back(name);
