@@ -280,5 +280,19 @@ static int run_pkg4_tests() {
         CHECK(horeyeus::PrivacyManager().export_history_csv() == "url,visited_at\r\n", "A57: empty history CSV");
     }
 
+    // A89 sites to purge on exit.
+    {
+        const std::vector<std::string> sites = {"example.com", "sub.example.com", "www.example.com", "notexample.com",
+                                                "example.com.evil.test", "other.org", ".tracker.net", "Cdn.Other.ORG"};
+        CHECK(horeyeus::sites_to_purge(sites, {}).size() == sites.size(), "A89: empty keep list purges everything");
+        CHECK(horeyeus::sites_to_purge(sites, {"", "  "}).size() == sites.size(), "A89: empty keep entries ignored");
+        const auto left = horeyeus::sites_to_purge(sites, {" WWW.Example.com ", ".other.org"});
+        CHECK(left.size() == 3 && left[0] == "notexample.com" && left[1] == "example.com.evil.test" && left[2] == ".tracker.net",
+              "A89: keep covers host, www and subdomains, not look-alikes");
+        CHECK(horeyeus::sites_to_purge({"a.b.example.com"}, {"b.example.com"}).empty(), "A89: deep subdomain covered");
+        CHECK(horeyeus::sites_to_purge({"example.com"}, {"sub.example.com"}).size() == 1, "A89: a subdomain keep does not cover the parent");
+        CHECK(horeyeus::sites_to_purge({"example.com"}, {"https://example.com/path", "*.x.test"}).empty(), "A89: URL and *. entries reduced to host");
+    }
+
     return 0;
 }
