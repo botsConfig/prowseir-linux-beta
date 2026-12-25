@@ -3580,6 +3580,11 @@ void BrowserApp::split_with_tab(BrowserTab* tab) {
     if (!tab || !tab->web_view || tab == current_tab_) return;
     if (split_tab_ == tab) return;
     if (split_tab_) close_split_screen();
+    {   // [life] A76/A77: a tab shown in the split pane must have its page: an unloaded or never loaded tab loads now
+        TabExtra& lx = tab_extra(tab->web_view);
+        if (lx.lazy) { lx.lazy = false; lx.sleeping = false; load_uri_in_tab(tab, tab->uri); }
+        else memory_saver_wake(tab);
+    }
     GtkWidget* wv = reinterpret_cast<GtkWidget*>(tab->web_view);
     g_object_ref(wv);
     gint page = gtk_notebook_page_num(reinterpret_cast<GtkNotebook*>(notebook_), wv);
