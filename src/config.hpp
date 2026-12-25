@@ -248,6 +248,8 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool spell_check = true;                  // check spelling in text fields with dictionaries installed on this computer
+    std::string spell_check_languages;        // "" = the interface language; else a comma list like "en_US,de_DE" (see sanitize_spell_languages)
     std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
     bool ask_download_location = false; // ask where to save each download (Settings -> General)
 
@@ -271,6 +273,53 @@ struct UserConfig {
         if (scheme_end >= u.size()) return false;  // no host or page after the scheme
         for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
         return true;
+    }
+
+    // "en_us, DE-de,,xx" -> "en_US,de_DE": a language is 2-3 letters, optionally "_" or "-" and a 2-letter region. Anything else is dropped,
+    // repeats are dropped, at most 8 remain. Empty result means "use the interface language".
+    static std::string sanitize_spell_languages(const std::string& raw) {
+        std::vector<std::string> out;
+        std::string cur;
+        auto flush = [&]() {
+            std::string s;
+            for (unsigned char c : cur) if (!std::isspace(c)) s.push_back(static_cast<char>(c));
+            cur.clear();
+            if (s.empty()) return;
+            const size_t sep = s.find_first_of("_-");
+            const std::string lang = sep == std::string::npos ? s : s.substr(0, sep);
+            const std::string region = sep == std::string::npos ? std::string() : s.substr(sep + 1);
+            if (lang.size() < 2 || lang.size() > 3 || (sep != std::string::npos && region.size() != 2)) return;
+            for (unsigned char c : lang) if (!std::isalpha(c)) return;
+            for (unsigned char c : region) if (!std::isalpha(c)) return;
+            std::string norm;
+            for (unsigned char c : lang) norm.push_back(static_cast<char>(std::tolower(c)));
+            if (!region.empty()) {
+                norm.push_back('_');
+                for (unsigned char c : region) norm.push_back(static_cast<char>(std::toupper(c)));
+            }
+            if (std::find(out.begin(), out.end(), norm) == out.end() && out.size() < 8) out.push_back(norm);
+        };
+        for (char c : raw) { if (c == ',') flush(); else cur.push_back(c); }
+        flush();
+        std::string joined;
+        for (const auto& l : out) joined += (joined.empty() ? "" : ",") + l;
+        return joined;
+    }
+    // Codes the spell checker should load: the saved list, or the interface language (en -> en_US).
+    std::vector<std::string> spell_check_language_list() const {
+        std::vector<std::string> out;
+        const std::string list = sanitize_spell_languages(spell_check_languages);
+        if (list.empty()) {
+            static const std::pair<const char*, const char*> kDefault[] = {{"en", "en_US"}, {"fr", "fr_FR"}, {"de", "de_DE"}, {"ru", "ru_RU"}, {"es", "es_ES"}, {"zh", "en_US"}};
+            std::string code = "en_US";
+            for (const auto& [l, c] : kDefault) if (ui_language == l) code = c;
+            out.push_back(code);
+            return out;
+        }
+        std::istringstream in(list);
+        std::string item;
+        while (std::getline(in, item, ',')) out.push_back(item);
+        return out;
     }
 
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
@@ -1014,6 +1063,10 @@ struct UserConfig {
                 ask_download_location = (v == "1" || v == "true" || v == "on");
             } else if (k == "startup_url") {
                 startup_url = valid_startup_url(v) ? v : "";
+            } else if (k == "spell_check") {
+                spell_check = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "spell_check_languages") {
+                spell_check_languages = sanitize_spell_languages(v);
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1093,6 +1146,8 @@ struct UserConfig {
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
+            << "spell_check=" << (spell_check ? "1" : "0") << "\n"
+            << "spell_check_languages=" << spell_check_languages << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1183,6 +1238,8 @@ struct UserConfig {
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
+            << "spell_check=" << (spell_check ? "1" : "0") << "\n"
+            << "spell_check_languages=" << spell_check_languages << "\n"
             << beta.export_text();
     }
 };

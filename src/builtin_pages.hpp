@@ -2147,7 +2147,16 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "bookmarks bar toolbar favorites row shortcut",
                         settings_switch("cfg_bmbar", cfg.bookmarks_bar_enabled, "Bookmarks bar"));
 #endif
-    out << "</div><div class=\"card\">" << card_title("camera", "Media") << ""
+    out << "</div><div class=\"card\">" << card_title("type", "Writing") << ""
+        << settings_row("Check spelling while I type", "Uses dictionaries installed on this computer. Nothing is sent anywhere.",
+                        "spell check spelling dictionary typo language writing",
+                        settings_switch("cfg_spell", cfg.spell_check, "Check spelling while I type"))
+        << settings_row("Spelling languages", "Language codes separated by commas, like en_US, de_DE. Empty uses the language of Prowseir.",
+                        "spell check spelling languages dictionary codes en_US de_DE",
+                        "<input id=\"cfg-spell-langs\" class=\"ctl-mid\" type=\"text\" spellcheck=\"false\" placeholder=\"en_US\" value=\"" +
+                            html_escape(UserConfig::sanitize_spell_languages(cfg.spell_check_languages)) + "\" aria-label=\"Spelling languages\">"
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_spell_langs:'+document.getElementById('cfg-spell-langs').value.trim());flashSaved()\">Save</button>")
+        << "</div><div class=\"card\">" << card_title("camera", "Media") << ""
         << settings_row("Smooth media playback", "GPU video compositing, MediaSource, WebAudio, WebGL, accelerated canvas and smooth scrolling", "media video smooth playback gpu mse webgl",
                         settings_switch("cfg_smooth_media", cfg.smooth_media_playback, "Smooth media playback"))
         << settings_row("Full-screen videos automatically", "Off by default so videos play inline. Turn on to expand playing videos automatically", "auto fullscreen full-screen video",

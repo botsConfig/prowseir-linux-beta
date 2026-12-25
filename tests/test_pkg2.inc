@@ -380,6 +380,34 @@ static int run_pkg2_round2_tests() {
         CHECK(!pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "id=\"cfg-block-popups\" checked"), "A41: the toggle is off by default");
     }
 
+    // ---- A42: spell checking ----
+    {
+        using horeyeus::UserConfig;
+        UserConfig fresh;
+        CHECK(fresh.spell_check && fresh.spell_check_languages.empty(), "A42: spell_check defaults to on, languages to empty");
+        CHECK(UserConfig::sanitize_spell_languages(" en_us, DE-de,,xx,en_US,fr,toolongcode,e1,pt_BRA, ru_RU ") == "en_US,de_DE,xx,fr,ru_RU",
+              "A42: language codes are normalised, de-duplicated and the bad ones dropped");
+        CHECK(UserConfig::sanitize_spell_languages("<script>,a;b").empty(), "A42: junk gives an empty list");
+        UserConfig a;
+        a.spell_check = false;
+        a.spell_check_languages = "en_GB,de_DE";
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(!b.spell_check && b.spell_check_languages == "en_GB,de_DE", "A42: both fields round-trip");
+        UserConfig c;
+        c.import_config_text("spell_check_languages=de-de, nonsense!\nspell_check=1\n");
+        CHECK(c.spell_check && c.spell_check_languages == "de_DE", "A42: the file value is validated");
+        UserConfig d;
+        d.ui_language = "de";
+        CHECK(d.spell_check_language_list() == std::vector<std::string>{"de_DE"}, "A42: empty languages use the interface language");
+        CHECK(b.spell_check_language_list() == (std::vector<std::string>{"en_GB", "de_DE"}), "A42: a saved list is used as it is");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "browsing", &pm);
+        CHECK(pkg2_has(html, "Nothing is sent anywhere.") && pkg2_has(html, "data-post=\"cfg_spell\" onchange") && pkg2_has(html, "id=\"cfg-spell-langs\"") &&
+                  pkg2_has(html, "value=\"en_GB,de_DE\"") && pkg2_has(html, "post('cfg_spell_langs:'"),
+              "A42: the toggle, the language field and the note are in the page");
+        CHECK(pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "data-post=\"cfg_spell\" checked"), "A42: the toggle is on by default");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
