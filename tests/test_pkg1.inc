@@ -2,6 +2,9 @@
 // Include the headers under test here, the same way test_suite.cpp does.
 #include "../src/command_palette.hpp"
 #include "../src/keybinds.hpp"
+#include "../src/content_scripts.hpp"
+#include "../src/navigation.hpp"
+#include "../src/page_messages.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
     const auto* a = horeyeus::keybinds::find_action(action);
@@ -75,5 +78,16 @@ static int run_pkg1_tests() {
     CHECK(ab::security_state("goudp://x", false) == ab::Security::Driftline, "goudp is Driftline");
     CHECK(ab::security_state("goudp://x", true) == ab::Security::NotSecure, "failed goudp is not Driftline");
     CHECK(ab::security_state("", false) == ab::Security::NotSecure, "empty address is Not secure");
+
+    // Wiring item 1: engine names, scripts the browser injects, scroll message whitelist
+    CHECK(horeyeus::is_known_engine("DDG") && horeyeus::is_known_engine("brave"), "known engines accepted case-insensitively");
+    CHECK(!horeyeus::is_known_engine("bing") && !horeyeus::known_engines_hint().empty(), "unknown engine has a hint");
+    {
+        const auto* sp = horeyeus::page_messages::find("scroll-pos:");
+        CHECK(sp && (sp->ports & horeyeus::page_messages::kLinux), "scroll-pos: is handled on Linux");
+        CHECK(horeyeus::scroll_restore_js(120).find("120") != std::string::npos, "scroll restore script carries the offset");
+        CHECK(!horeyeus::force_dark_css().empty() && !horeyeus::force_dark_guard_js().empty(), "force dark css and guard exist");
+        CHECK(!horeyeus::vim_scroll_js().empty() && !horeyeus::reader_extract_js().empty(), "vim scroll and reader scripts exist");
+    }
     return 0;
 }

@@ -454,6 +454,8 @@ void soup_cookie_free(SoupCookie* cookie);
 struct JSCValue;
 struct JSCContext;
 gboolean jsc_value_is_string(JSCValue* value);
+gboolean jsc_value_is_boolean(JSCValue* value);
+gboolean jsc_value_to_boolean(JSCValue* value);
 gchar* jsc_value_to_string(JSCValue* value);
 JSCContext* jsc_value_get_context(JSCValue* value);
 JSCValue* jsc_value_new_string(JSCContext* context, const char* string);
@@ -882,6 +884,7 @@ void gtk_style_context_get_color(GtkStyleContext* context, guint state, GdkRGBA*
 void g_object_get(gpointer object, const gchar* first_property_name, ...);
 void g_object_set_data(gpointer object, const gchar* key, gpointer data);
 gpointer g_object_get_data(gpointer object, const gchar* key);
+void g_object_set_data_full(gpointer object, const gchar* key, gpointer data, GDestroyNotify destroy);
 GtkSettings* gtk_settings_get_default(void);
 GtkWidget* gtk_switch_new(void);
 void gtk_switch_set_active(GtkSwitch* sw, gboolean is_active);

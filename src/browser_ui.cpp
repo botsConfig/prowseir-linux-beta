@@ -6,6 +6,7 @@
 #include "history_suggest.hpp"
 #include "web_suggest.hpp"
 #include "navigation.hpp"
+#include "content_scripts.hpp"
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
@@ -738,6 +739,75 @@ std::function<void(bool)> g_downloads_push;
 std::shared_ptr<std::atomic<bool>>& app_alive_flag() {
     static auto* flag = new std::shared_ptr<std::atomic<bool>>(std::make_shared<std::atomic<bool>>(true));
     return *flag;
+}
+
+// ==================== PAGE SCRIPT HELPERS (forced dark mode, scroll restore) ====================
+// Evaluates a script in a view and tells the result when it is the boolean true. The view is handed back from the
+// finished call (WebKit keeps it alive until then); nothing is called after the app is gone.
+void eval_js_bool(WebKitWebView* view, const std::string& js, std::function<void(WebKitWebView*, bool)> done) {
+    struct Ctx { std::shared_ptr<std::atomic<bool>> alive; std::function<void(WebKitWebView*, bool)> done; };
+    auto* c = new Ctx{app_alive_flag(), std::move(done)};
+    webkit_web_view_evaluate_javascript(
+        view, js.c_str(), -1, nullptr, nullptr, nullptr,
+        +[](GObject* src, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> ctx(static_cast<Ctx*>(d));
+            auto* v = reinterpret_cast<WebKitWebView*>(src);
+            GError* err = nullptr;
+            JSCValue* val = webkit_web_view_evaluate_javascript_finish(v, res, &err);
+            if (err) g_error_free(err);
+            const bool yes = val && jsc_value_is_boolean(val) && jsc_value_to_boolean(val);
+            if (val) g_object_unref(val);
+            if (!ctx->alive || !ctx->alive->load()) return;
+            if (ctx->done) ctx->done(v, yes);
+        }, c);
+}
+
+// Memory-only state that belongs to one view: scroll offsets seen per page address, and whether the navigation now
+// under way is a back/forward step. Freed with the view; never written to disk.
+struct TabExtra {
+    std::map<std::string, int> scroll;
+    bool back_forward = false;
+};
+TabExtra& tab_extra(WebKitWebView* view) {
+    auto* e = static_cast<TabExtra*>(g_object_get_data(view, "pw-extra"));
+    if (!e) {
+        e = new TabExtra;
+        g_object_set_data_full(view, "pw-extra", e, +[](gpointer p) { delete static_cast<TabExtra*>(p); });
+    }
+    return *e;
+}
+
+// Forced dark mode: the browser decides per page (guard script) and then adds or removes one style sheet.
+bool g_force_dark_on = false;
+
+std::string force_dark_apply_js() {
+    return "(function(){try{var D=document;if(window.__horeyeusFD)return;var css=" +
+           content_scripts_detail::js_literal(force_dark_css()) +
+           ";try{var sh=new CSSStyleSheet();sh.replaceSync(css);D.adoptedStyleSheets=D.adoptedStyleSheets.concat([sh]);window.__horeyeusFD=sh;return;}catch(_){}"
+           "var s=D.createElement('style');s.textContent=css;(D.head||D.documentElement).appendChild(s);window.__horeyeusFD=s;}catch(_){}})()";
+}
+std::string force_dark_remove_js() {
+    return "(function(){try{var h=window.__horeyeusFD;if(!h)return;"
+           "if(typeof CSSStyleSheet!=='undefined'&&h instanceof CSSStyleSheet){document.adoptedStyleSheets=document.adoptedStyleSheets.filter(function(x){return x!==h;});}"
+           "else if(h.parentNode){h.parentNode.removeChild(h);}window.__horeyeusFD=null;}catch(_){}})()";
+}
+
+// Only ordinary web pages are ever darkened: never horeyeus://, goudp://, go:// or local files.
+void force_dark_apply_to_view(WebKitWebView* view) {
+    if (!view) return;
+    const gchar* u = webkit_web_view_get_uri(view);
+    if (!u || !is_web_uri(u)) return;
+    eval_js_bool(view, force_dark_guard_js(), [](WebKitWebView* v, bool apply) {
+        if (!apply || !g_force_dark_on) return;
+        const gchar* now = webkit_web_view_get_uri(v);
+        if (!now || !is_web_uri(now)) return;
+        webkit_web_view_evaluate_javascript(v, force_dark_apply_js().c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+    });
+}
+
+// A user script that runs only on web pages (the shared user scripts also reach built-in pages).
+std::string web_pages_only_js(const std::string& script) {
+    return "if(/^https?:$/.test(location.protocol)){" + script + "\n}";
 }
 
 } // namespace
@@ -1705,7 +1775,26 @@ void BrowserApp::rebuild_user_scripts() {
         webkit_user_content_manager_add_script(manager, escript);
         webkit_user_script_unref(escript);
     }
+
+    // Web pages only (the guard in web_pages_only_js): scroll position memory, and the vim-style keys when vim mode is on.
+    {
+        const std::string scroll_js = web_pages_only_js(scroll_save_js());
+        WebKitUserScript* sscript = webkit_user_script_new(
+            scroll_js.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+        webkit_user_content_manager_add_script(manager, sscript);
+        webkit_user_script_unref(sscript);
     }
+    if (config_.vim_mode_enabled) {
+        const std::string vim_js = web_pages_only_js(vim_scroll_js());
+        WebKitUserScript* vscript = webkit_user_script_new(
+            vim_js.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+        webkit_user_content_manager_add_script(manager, vscript);
+        webkit_user_script_unref(vscript);
+    }
+    }
+    g_force_dark_on = config_.force_dark_web;
 }
 
 void BrowserApp::apply_extension_live_to_all_tabs(const HoreyeusExtension& ext) {
@@ -1926,9 +2015,22 @@ void BrowserApp::toggle_reader_mode() {
         show_status_toast("Reader Mode applies to web articles (http/https).", 3500);
         return;
     }
-    current_tab_->reader_mode = !current_tab_->reader_mode;
-    const std::string js = port::reader_mode_script(config_.palette(), current_tab_->reader_mode);
     if (current_tab_->udp) return;
+    if (!current_tab_->reader_mode) {
+        // The article reader first; when the page has no article it falls back to the plain CSS reader below.
+        BrowserTab* tab = current_tab_;
+        eval_js_bool(tab->web_view, reader_extract_js(), [this, tab](WebKitWebView* v, bool opened) {
+            if (!tab_alive(tab) || tab->web_view != v) return;
+            if (opened) { show_status_toast("READER MODE ON (press Esc or the button to close)", 3500); return; }
+            tab->reader_mode = true;
+            const std::string css_js = port::reader_mode_script(config_.palette(), true);
+            webkit_web_view_evaluate_javascript(v, css_js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+            show_status_toast("READER MODE ON (click again to restore full layout)", 3500);
+        });
+        return;
+    }
+    current_tab_->reader_mode = false;
+    const std::string js = port::reader_mode_script(config_.palette(), false);
     webkit_web_view_evaluate_javascript(current_tab_->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     show_status_toast(current_tab_->reader_mode ? "READER MODE ON (click again to restore full layout)" : "READER MODE OFF", 3500);
 }
@@ -5712,9 +5814,15 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
         if (!arg.empty()) set_theme(arg);
         else cycle_theme();
     } else if (verb == "engine" && !arg.empty()) {
-        config_.search_engine = arg;
-        config_.save();
-        show_status_toast("SEARCH ENGINE -> " + arg);
+        if (!is_known_engine(arg)) {
+            show_status_toast("Unknown search engine \"" + arg + "\". Known engines: " + known_engines_hint(), 6000);
+        } else {
+            std::string eng = arg;
+            for (auto& ch : eng) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            config_.search_engine = eng;
+            config_.save();
+            show_status_toast("SEARCH ENGINE -> " + eng);
+        }
     } else if (verb == "find" && !arg.empty()) {
         open_find_bar();
         gtk_entry_set_text(reinterpret_cast<GtkEntry*>(find_entry_), arg.c_str());
@@ -7857,6 +7965,26 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         return;
     }
     else if (msg.rfind("resources:",0)==0) { if(msg.size()>4106)return; }
+    else if (msg.rfind("scroll-pos:", 0) == 0) {
+        // Plain web content (the page's own script): never trusted, only ever a number that is remembered in memory.
+        if (msg.size() > 64 || !is_web_uri(source_uri) || sender->udp) return;
+        const std::string body = msg.substr(11);
+        const size_t k = body.find("\"y\"");
+        if (k == std::string::npos) return;
+        size_t q = body.find(':', k + 3);
+        if (q == std::string::npos) return;
+        ++q;
+        while (q < body.size() && (body[q] == ' ' || body[q] == '\t')) ++q;
+        long long y = 0;
+        size_t digits = 0;
+        for (; q < body.size() && body[q] >= '0' && body[q] <= '9' && digits < 12; ++q, ++digits) y = y * 10 + (body[q] - '0');
+        if (digits == 0) return;
+        y = std::clamp<long long>(y, 0, 10000000);
+        TabExtra& ex = tab_extra(sender->web_view);
+        if (ex.scroll.size() >= 200 && !ex.scroll.count(source_uri)) ex.scroll.erase(ex.scroll.begin());
+        ex.scroll[source_uri] = static_cast<int>(y);
+        return;
+    }
     else if (msg.rfind("ext_install:",0)==0) {
         if(msg.size()>1024*1024 || !parse_web_address(source_uri).valid || source_uri.rfind("https://",0)!=0)return;
     } else if (msg.rfind("theme_install:",0)==0) {
@@ -7901,7 +8029,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->print_current_page();
     } else if (msg == "find_open:") {
         app->open_find_bar();
-    } else if (trusted && (msg.rfind("reopen-closed:", 0) == 0 || msg.rfind("reopen_closed:", 0) == 0)) {
+    } else if (trusted && msg.rfind("reopen-closed:", 0) == 0) {
         const int idx = extract_json_int_field(msg.substr(14), "index", -1);
         if (idx >= 0 && static_cast<size_t>(idx) < g_closed_tabs.items().size()) {
             const ClosedTab ct = g_closed_tabs.items()[static_cast<size_t>(idx)];
@@ -8253,7 +8381,14 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->config_.force_dark_web = (msg.substr(15) == "1");
         app->config_.save();
         app->rebuild_user_scripts();
-        // FORCE_DARK_APPLY_HOOK (item 11)
+        // Open web tabs follow at once: darken the ones the guard says are light, take the style off the rest.
+        for (const auto& t : app->tabs_) {
+            if (!t->web_view || t->udp) continue;
+            const gchar* tu = webkit_web_view_get_uri(t->web_view);
+            if (!tu || !is_web_uri(tu)) continue;
+            if (app->config_.force_dark_web) force_dark_apply_to_view(t->web_view);
+            else webkit_web_view_evaluate_javascript(t->web_view, force_dark_remove_js().c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        }
         app->show_status_toast(std::string("DARK WEBSITES -> ") + (app->config_.force_dark_web ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_search_keywords:", 0) == 0) {
         // Rows are validated by parse_search_keywords_payload; an empty payload goes back to the built-in keywords ("").
@@ -8533,6 +8668,20 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         }
         // Two sites that share one icon address give no notify::favicon, so look again at the end.
         if (ev == WEBKIT_LOAD_FINISHED) app->update_tab_icon(tab);
+        // Web pages only (never horeyeus://, goudp://, go://): forced dark mode, and the scroll position after back/forward.
+        if (ev == WEBKIT_LOAD_FINISHED && !tab->udp && is_web_uri(tab->uri)) {
+            g_force_dark_on = app->config_.force_dark_web;
+            if (g_force_dark_on) force_dark_apply_to_view(view);
+            TabExtra& ex = tab_extra(view);
+            if (ex.back_forward) {
+                ex.back_forward = false;
+                const auto hit = ex.scroll.find(tab->uri);
+                if (hit != ex.scroll.end() && hit->second > 0) {
+                    const std::string rjs = scroll_restore_js(hit->second);
+                    webkit_web_view_evaluate_javascript(view, rjs.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+                }
+            }
+        }
     }
     if (tab == app->current_tab_) {
         if (ev == WEBKIT_LOAD_STARTED) {
@@ -8613,6 +8762,9 @@ gboolean BrowserApp::on_decide_policy(WebKitWebView* view,
     std::string uri = uri_c;
     const bool browser_step = app->go_step_view_ == view;
     if (browser_step) app->go_step_view_ = nullptr;
+    // Remember that this navigation is a back/forward step: the page opens at the scroll position it was left at.
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)
+        tab_extra(view).back_forward = webkit_navigation_action_get_navigation_type(action) == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD;
 
     // A goudp:// app has no network: it may not navigate or open windows. Only the browser moves the tab.
     for (const auto& t : app->tabs_) {
