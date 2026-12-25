@@ -1913,7 +1913,8 @@ void BrowserApp::apply_media_settings(WebKitSettings* settings) {
     webkit_settings_set_enable_page_cache(settings, 1);
     webkit_settings_set_media_playback_allows_inline(settings, 1);
     webkit_settings_set_media_playback_requires_user_gesture(settings, 0);
-    webkit_settings_set_enable_smooth_scrolling(settings, config_.smooth_media_playback ? 1 : 0);
+    webkit_settings_set_enable_smooth_scrolling(settings, config_.smooth_scrolling ? 1 : 0);
+    webkit_settings_set_minimum_font_size(settings, static_cast<guint>(std::clamp(config_.min_font_size, 0, 24)));  // 0 = WebKit default
     webkit_settings_set_enable_accelerated_2d_canvas(
         settings, (config_.smooth_media_playback || config_.hardware_acceleration) ? 1 : 0);
     webkit_settings_set_hardware_acceleration_policy(
@@ -4839,6 +4840,7 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     update_security_badge();
     update_bookmark_button();
     update_privacy_control_buttons();
+    if (config_.bookmarks_bar_mode_effective() == "new_tab_only") apply_bookmarks_bar();  // the bar follows the tab shown
     if (privacy_panel_ && gtk_widget_is_visible(privacy_panel_)) render_privacy_panel();
     if (tab->web_view) gtk_widget_grab_focus(reinterpret_cast<GtkWidget*>(tab->web_view));
 }
@@ -6623,7 +6625,14 @@ void BrowserApp::apply_bookmarks_bar() {
     g_list_free(kids);
     if (home_at >= 0 && bar_at >= 0 && bar_at != home_at + 1)
         gtk_box_reorder_child(reinterpret_cast<GtkBox*>(root_box_), bm_bar_scroll_, bar_at < home_at ? home_at : home_at + 1);
-    const bool show = config_.bookmarks_bar_enabled && !is_window_fullscreen_ && !is_html_fullscreen_;
+    // always: shown everywhere; new_tab_only: only while the current tab shows the start page or an empty new tab; never: hidden.
+    const std::string mode = config_.bookmarks_bar_mode_effective();
+    bool wanted = mode == "always";
+    if (mode == "new_tab_only" && current_tab_) {
+        const std::string& u = current_tab_->uri;
+        wanted = u.empty() || u == "about:blank" || u.rfind("horeyeus://home", 0) == 0 || u == config_.new_tab_url();
+    }
+    const bool show = wanted && !is_window_fullscreen_ && !is_html_fullscreen_;
     if (!show) { gtk_widget_hide(bm_bar_scroll_); return; }
     if (!gtk_widget_get_visible(bm_bar_scroll_)) {
         rebuild_bookmarks_bar();
@@ -6694,7 +6703,7 @@ void BrowserApp::rebuild_bookmarks_bar() {
     bm_more_btn_ = nullptr;
     bm_fitted_ = 0;
     bm_fit_width_ = -1;
-    if (!config_.bookmarks_bar_enabled) return;  // built when the bar is shown (apply_bookmarks_bar)
+    if (config_.bookmarks_bar_mode_effective() == "never") return;  // built when the bar is shown (apply_bookmarks_bar)
     const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
     const int side = static_cast<int>(std::lround(16 * sc));
     const auto& all = bookmarks_.page_bookmarks();
@@ -9104,6 +9113,34 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_smooth_scroll:", 0) == 0) {
+        const std::string v = msg.substr(18);
+        if (v != "1" && v != "0") return;
+        app->config_.smooth_scrolling = (v == "1");
+        app->config_.save();
+        app->sync_media_settings_to_webviews();  // every view's WebKitSettings, now
+        app->show_status_toast(std::string("SMOOTH SCROLLING -> ") + (app->config_.smooth_scrolling ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_min_font:", 0) == 0) {
+        const std::string v = msg.substr(13);
+        if (v.empty() || v.size() > 3 || v.find_first_not_of("0123456789") != std::string::npos) return;
+        app->config_.min_font_size = UserConfig::clamp_min_font_size(std::stoll(v));
+        app->config_.save();
+        app->sync_media_settings_to_webviews();
+        app->show_status_toast(app->config_.min_font_size ? "SMALLEST TEXT SIZE -> " + std::to_string(app->config_.min_font_size) + " px" : std::string("SMALLEST TEXT SIZE -> OFF"));
+    } else if (msg.rfind("cfg_bmbar_mode:", 0) == 0) {
+        if (!app->config_.set_bookmarks_bar_mode(msg.substr(15))) return;
+        app->config_.save();
+        app->apply_bookmarks_bar();
+        app->show_status_toast("BOOKMARKS BAR -> " + app->config_.bookmarks_bar_mode_effective());
+    } else if (msg == "reload_tabs") {
+        // Settings -> Privacy "Reload open tabs": every web page of every window, not built-in pages or goudp:// tabs.
+        int n = 0;
+        for (const auto& t : app->tabs_) {
+            if (!t->web_view || t->udp || !is_web_uri(t->uri)) continue;
+            webkit_web_view_reload(t->web_view);
+            ++n;
+        }
+        app->show_status_toast(n ? "Reloading " + std::to_string(n) + (n == 1 ? " tab" : " tabs") : std::string("No web pages to reload"));
     } else if (msg.rfind("cfg_bmbar:", 0) == 0) {
         app->config_.bookmarks_bar_enabled = msg.substr(10) == "1";
         app->config_.save();
@@ -9670,6 +9707,7 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         app->update_nav_buttons();
         app->update_security_badge();
         app->update_bookmark_button();
+        if (app->config_.bookmarks_bar_mode_effective() == "new_tab_only") app->apply_bookmarks_bar();  // navigation off/onto the start page
     }
 }
 

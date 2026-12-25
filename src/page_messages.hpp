@@ -78,6 +78,9 @@ inline const std::vector<Message>& all() {
         {"set-default-browser", kPending}, {"set-default-browser:", kPending},
         {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
         {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
+        {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},
+        {"cfg_unload_minutes:", kPending}, {"cfg_gestures:", kPending}, {"cfg_autofill:", kPending},
+        {"cfg_clear_cookies_exit:", kPending}, {"cfg_cookie_keep:", kPending},
     };
     return list;
 }

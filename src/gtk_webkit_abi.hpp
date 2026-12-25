@@ -753,6 +753,7 @@ void webkit_settings_set_enable_webaudio(WebKitSettings* settings, gboolean enab
 void webkit_settings_set_enable_webgl(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_accelerated_2d_canvas(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_smooth_scrolling(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_minimum_font_size(WebKitSettings* settings, guint font_size);
 void webkit_settings_set_enable_page_cache(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_encrypted_media(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_site_specific_quirks(WebKitSettings* settings, gboolean enabled);

@@ -179,5 +179,26 @@ static int run_pkg1_tests() {
         CHECK(!horeyeus::http_fallback_for("https://example.org/", "g-io-error-quark", 39, true, "").has_value(), "a TLS error never offers http");
         CHECK(!horeyeus::http_fallback_for("http://example.org/", "g-io-error-quark", 39, false, "").has_value(), "an http address gets no second fallback");
     }
+
+    // Wiring (third coder) item 1: the new settings messages
+    {
+        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs"}) {
+            const auto* m = horeyeus::page_messages::find(name);
+            CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
+        }
+        for (const char* name : {"cfg_unload_minutes:", "cfg_gestures:", "cfg_autofill:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:"})
+            CHECK(horeyeus::page_messages::find(name) != nullptr, std::string(name) + " is on the whitelist");
+        CHECK(horeyeus::UserConfig::clamp_min_font_size(0) == 0 && horeyeus::UserConfig::clamp_min_font_size(5) == 9 &&
+                  horeyeus::UserConfig::clamp_min_font_size(99) == 24, "the smallest text size is 0 or 9..24");
+        horeyeus::UserConfig c;
+        CHECK(c.bookmarks_bar_mode_effective() == "never", "the bookmarks bar is off by default");
+        CHECK(c.set_bookmarks_bar_mode("new_tab_only") && c.bookmarks_bar_mode_effective() == "new_tab_only" && !c.bookmarks_bar_enabled,
+              "new_tab_only keeps the boolean off");
+        CHECK(!c.set_bookmarks_bar_mode("sometimes") && c.bookmarks_bar_mode_effective() == "new_tab_only", "an unknown mode changes nothing");
+        CHECK(c.set_bookmarks_bar_mode("always") && c.bookmarks_bar_enabled, "always sets the boolean");
+        // the router keeps a fragment: it only uses the part before ? and # to pick the page
+        CHECK(horeyeus::normalize_browser_input("horeyeus://settings#privacy", c) == "horeyeus://settings#privacy",
+              "the address bar keeps the #fragment of a settings address");
+    }
     return 0;
 }
