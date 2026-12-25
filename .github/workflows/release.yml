@@ -97,6 +97,9 @@ jobs:
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>2.6.4</string>
             <key>NSHumanReadableCopyright</key><string>Copyright 2026 Roman A. S. Arco (by roman a. s. arco)</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>NSPrincipalClass</key><string>NSApplication</string>
+            <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
           </dict></plist>
           PLIST
           ./scripts/installers/build_macos_pkg.sh \
