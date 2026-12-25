@@ -252,6 +252,226 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(home, "pages saved on this device") && !pkg2_has(home, "pages this session"), "0: the home History row says history is saved on this device");
     }
 
+    // ---- B29: reset settings ----
+    {
+        horeyeus::UserConfig c;
+        c.set_theme_by_name("light");
+        c.search_engine = "brave";
+        c.restore_tabs = true;
+        c.hardware_acceleration = true;
+        c.isolate_tabs = true;
+        c.confirm_close_tabs = false;
+        c.hide_top_site("a.example");
+        c.search_keywords = "x";
+        c.ui_language = "fr";
+        c.homepage = "https://example.org";
+        c.set_ui_scale(1.5);
+        c.beta.prompted = true;
+        c.beta.vote_id = "abc";
+        const std::string token = c.bridge_token;
+        c.reset_to_defaults();
+        horeyeus::UserConfig fresh;
+        fresh.beta.prompted = true;
+        fresh.beta.vote_id = "abc";
+        CHECK(c.export_config_text() == fresh.export_config_text(), "B29: after a reset every saved field equals a default-constructed config");
+        CHECK(c.bridge_token == token && c.beta.prompted && c.beta.vote_id == "abc", "B29: the bridge token and the first-run flag survive a reset");
+        CHECK(!c.hardware_acceleration && !c.vim_mode_enabled && !c.strip_tracking_params && !c.auto_fullscreen_videos, "B29: the protected defaults are unchanged");
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "advanced", &pm);
+        CHECK(pkg2_has(html, "Reset settings to defaults") && pkg2_has(html, "id=\"rs-confirm\" hidden") && pkg2_has(html, "post('cfg_reset_defaults')") &&
+                  pkg2_has(html, "Yes, reset settings") && !pkg2_has(html, "confirm("),
+              "B29: the button, the in-page confirm step and the message are in Advanced");
+        CHECK(pkg2_has(html, "bookmarks, history, saved passwords, extensions and downloads are kept"), "B29: the page says what is kept");
+    }
+
+    // ---- B30: the search pill names the engine ----
+    {
+        for (const char* spec : {"ddg=DuckDuckGo", "brave=Brave", "startpage=Startpage", "wikipedia=Wikipedia", "scholar=Scholar", "wiki=Wikipedia"}) {
+            const std::string s = spec;
+            horeyeus::UserConfig c;
+            c.search_engine = s.substr(0, s.find('='));
+            const std::string home = horeyeus::build_home_page_html(bm, c, &pm);
+            CHECK(pkg2_has(home, "placeholder=\"Search with " + s.substr(s.find('=') + 1) + " or type an address\""), "B30: placeholder names " + s);
+        }
+        horeyeus::UserConfig custom;
+        custom.search_engine = "custom";
+        custom.custom_search_url = "https://example.com/search?q=%s";
+        CHECK(pkg2_has(horeyeus::build_home_page_html(bm, custom, &pm), "placeholder=\"Search or type an address\""), "B30: a custom engine gets the plain placeholder");
+        CHECK(!pkg2_has(horeyeus::build_home_page_html(bm, custom, &pm), "Search or enter a web address\" "), "B30: the old placeholder is gone");
+        CHECK(horeyeus::home_search_placeholder("Brave") == "Search with Brave or type an address" && horeyeus::home_search_placeholder("", true) == "Search or type an address", "B30: the helper builds both texts");
+    }
+
+    // ---- B32: Run setup again ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        CHECK(pkg2_has(html, "href=\"horeyeus://onboarding/\">Run setup again</a>"), "B32: General has a Run setup again link to horeyeus://onboarding/");
+        CHECK(pkg2_has(horeyeus::build_onboarding_page_html(cfg), "Welcome to Prowseir"), "B32: the page behind it is the onboarding page");
+    }
+
+    // ---- B66: default zoom as a select of percentages ----
+    {
+        const std::vector<int> want = {50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250};
+        CHECK(horeyeus::zoom_percent_options() == want, "B66: the zoom choices are 50..250 percent");
+        CHECK(std::fabs(horeyeus::zoom_from_percent(67) - 0.67) < 1e-9 && horeyeus::zoom_from_percent(250) == 2.5 && horeyeus::zoom_from_percent(50) == 0.5 &&
+                  horeyeus::zoom_from_percent(100) == 1.0,
+              "B66: each percentage maps to the stored default_zoom value");
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "browsing", &pm);
+        for (int z : want) CHECK(pkg2_has(html, "<option value=\"" + std::to_string(z) + "\"" + (z == 100 ? " selected" : "") + ">" + std::to_string(z) + "%</option>"),
+                                 "B66: option " + std::to_string(z) + "% is in the select");
+        CHECK(pkg2_has(html, "data-post=\"cfg_zoom\"") && pkg2_has(html, "aria-label=\"Default page zoom\""), "B66: the select posts cfg_zoom");
+        horeyeus::UserConfig odd = cfg;
+        odd.default_zoom = 1.2;
+        const std::string html2 = horeyeus::build_settings_page_html(odd, em, "browsing", &pm);
+        CHECK(pkg2_has(html2, "<option value=\"120\" selected>120%</option>"), "B66: a hand-set zoom stays selectable");
+    }
+
+    // ---- B38: ask where to save downloads ----
+    {
+        horeyeus::UserConfig fresh;
+        CHECK(!fresh.ask_download_location, "B38: ask_download_location defaults to false");
+        horeyeus::UserConfig a;
+        a.ask_download_location = true;
+        horeyeus::UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.ask_download_location, "B38: ask_download_location round-trips");
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        CHECK(pkg2_has(html, "Ask where to save each file") && pkg2_has(html, "data-post=\"cfg_ask_download\" onchange"), "B38: the toggle is in General, off by default");
+        const std::string html2 = horeyeus::build_settings_page_html(a, em, "general", &pm);
+        CHECK(pkg2_has(html2, "data-post=\"cfg_ask_download\" checked"), "B38: the toggle follows the saved value");
+    }
+
+    // ---- B39: start-up page ----
+    {
+        using horeyeus::UserConfig;
+        CHECK(UserConfig().startup_url.empty(), "B39: startup_url defaults to empty");
+        CHECK(UserConfig::valid_startup_url("https://example.com/a?b=1") && UserConfig::valid_startup_url("http://localhost:8080/") &&
+                  UserConfig::valid_startup_url("horeyeus://bookmarks/"),
+              "B39: http, https and horeyeus:// addresses are accepted");
+        for (const char* bad : {"", "javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "ftp://example.com/", "about:blank", "https://", "https://a b.com/",
+                                "https://example.com/\"x", "example.com", "HTTPS://example.com", "https://example.com/\r\nx=1"})
+            CHECK(!UserConfig::valid_startup_url(bad), std::string("B39: rejected: ") + bad);
+        UserConfig a;
+        a.startup_url = "https://example.org/start";
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.startup_url == "https://example.org/start", "B39: startup_url round-trips");
+        UserConfig c;
+        c.import_config_text("startup_url=javascript:alert(1)\n");
+        CHECK(c.startup_url.empty(), "B39: an invalid value in the file is dropped");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "general", &pm);
+        CHECK(pkg2_has(html, "Open a specific page at start-up") && pkg2_has(html, "id=\"cfg-startup\"") && pkg2_has(html, "value=\"https://example.org/start\"") &&
+                  pkg2_has(html, "post('cfg_startup_url:'"),
+              "B39: the settings row has the address field");
+    }
+
+    // ---- A41: pop-up blocker maps onto allow_popups ----
+    {
+        horeyeus::UserConfig fresh;
+        CHECK(fresh.allow_popups && !fresh.block_popups(), "A41: pop-ups are allowed by default, as before");
+        horeyeus::UserConfig a;
+        a.set_block_popups(true);
+        CHECK(!a.allow_popups && a.block_popups(), "A41: blocking sets allow_popups to false");
+        horeyeus::UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.block_popups() && pkg2_has(a.export_config_text(), "allow_popups=0\n"), "A41: the choice round-trips through the existing allow_popups key");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "browsing", &pm);
+        CHECK(pkg2_has(html, "Block pop-up windows") && pkg2_has(html, "id=\"cfg-block-popups\" checked") && pkg2_has(html, "post('cfg_popups:'+(this.checked?'0':'1'))") &&
+                  pkg2_has(html, "You can allow a site on its own in Site settings."),
+              "A41: the toggle is checked when pop-ups are blocked and posts the inverted cfg_popups value");
+        CHECK(!pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "id=\"cfg-block-popups\" checked"), "A41: the toggle is off by default");
+    }
+
+    // ---- A42: spell checking ----
+    {
+        using horeyeus::UserConfig;
+        UserConfig fresh;
+        CHECK(fresh.spell_check && fresh.spell_check_languages.empty(), "A42: spell_check defaults to on, languages to empty");
+        CHECK(UserConfig::sanitize_spell_languages(" en_us, DE-de,,xx,en_US,fr,toolongcode,e1,pt_BRA, ru_RU ") == "en_US,de_DE,xx,fr,ru_RU",
+              "A42: language codes are normalised, de-duplicated and the bad ones dropped");
+        CHECK(UserConfig::sanitize_spell_languages("<script>,a;b").empty(), "A42: junk gives an empty list");
+        UserConfig a;
+        a.spell_check = false;
+        a.spell_check_languages = "en_GB,de_DE";
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(!b.spell_check && b.spell_check_languages == "en_GB,de_DE", "A42: both fields round-trip");
+        UserConfig c;
+        c.import_config_text("spell_check_languages=de-de, nonsense!\nspell_check=1\n");
+        CHECK(c.spell_check && c.spell_check_languages == "de_DE", "A42: the file value is validated");
+        UserConfig d;
+        d.ui_language = "de";
+        CHECK(d.spell_check_language_list() == std::vector<std::string>{"de_DE"}, "A42: empty languages use the interface language");
+        CHECK(b.spell_check_language_list() == (std::vector<std::string>{"en_GB", "de_DE"}), "A42: a saved list is used as it is");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "browsing", &pm);
+        CHECK(pkg2_has(html, "Nothing is sent anywhere.") && pkg2_has(html, "data-post=\"cfg_spell\" onchange") && pkg2_has(html, "id=\"cfg-spell-langs\"") &&
+                  pkg2_has(html, "value=\"en_GB,de_DE\"") && pkg2_has(html, "post('cfg_spell_langs:'"),
+              "A42: the toggle, the language field and the note are in the page");
+        CHECK(pkg2_has(horeyeus::build_settings_page_html(cfg, em, "browsing", &pm), "data-post=\"cfg_spell\" checked"), "A42: the toggle is on by default");
+    }
+
+    // ---- A40: filter-list blocking ----
+    {
+        using horeyeus::UserConfig;
+        UserConfig fresh;
+        CHECK(!fresh.adblock_enabled && fresh.filter_list_path.empty(), "A40: blocking is off and no list is set by default");
+        CHECK(UserConfig::valid_filter_list_path("/home/me/easylist.txt") && !UserConfig::valid_filter_list_path("") && !UserConfig::valid_filter_list_path("relative/list.txt") &&
+                  !UserConfig::valid_filter_list_path("/a\nb") && !UserConfig::valid_filter_list_path(std::string(1100, '/')),
+              "A40: only an absolute one-line path is accepted");
+        const fs::path list = dir / "easylist.txt";
+        { std::ofstream(list) << "||ads.example^\n"; }
+        UserConfig a;
+        a.adblock_enabled = true;
+        a.filter_list_path = list.string();
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.adblock_enabled && b.filter_list_path == a.filter_list_path && b.filter_list_file_exists(), "A40: both fields round-trip and the file is found");
+        UserConfig c;
+        c.import_config_text("filter_list_path=not/absolute\nadblock_enabled=1\n");
+        CHECK(c.adblock_enabled && c.filter_list_path.empty(), "A40: a bad path in the file is dropped");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "privacy", &pm);
+        CHECK(pkg2_has(html, "Block ads and trackers with a filter list") && pkg2_has(html, "Prowseir never downloads a list by itself.") &&
+                  pkg2_has(html, "data-post=\"cfg_adblock\" checked") && pkg2_has(html, "id=\"cfg-filter-list\"") && pkg2_has(html, "post('cfg_filter_list:'"),
+              "A40: the toggle, the path field and the note are in Privacy");
+        UserConfig gone = a;
+        gone.filter_list_path = (dir / "missing.txt").string();
+        CHECK(pkg2_has(horeyeus::build_settings_page_html(gone, em, "privacy", &pm), "The file was not found. Check the path."), "A40: a missing file is pointed out");
+        CHECK(pkg2_has(horeyeus::build_settings_page_html(cfg, em, "privacy", &pm), "data-post=\"cfg_adblock\" onchange"), "A40: the toggle is off by default");
+    }
+
+    // ---- A29 + B31: bookmark folders and inline edit ----
+    {
+        const std::vector<horeyeus::BookmarkPageRow> rows = {
+            {"https://top.example/", "Top one", "", "2026-12-01"},
+            {"https://a.example/1", "In Work", "Work", "2026-12-02"},
+            {"https://b.example/2", "In <Home>", "Home & Garden", "2026-12-03"},
+            {"https://a.example/3", "Also Work", "Work", "2026-12-04"}};
+        const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
+        const size_t top = html.find("data-group=\"\"");
+        const size_t home = html.find("<summary>Home &amp; Garden (1)</summary>");
+        const size_t work = html.find("<summary>Work (2)</summary>");
+        CHECK(top != std::string::npos && home != std::string::npos && work != std::string::npos && top < home && home < work,
+              "A29: unfiled bookmarks come first, then the folders in name order, each collapsible");
+        CHECK(pkg2_has(html, "<details class=\"folder\" open>") && pkg2_has(html, "data-group=\"Work\""), "A29: folders are collapsible groups");
+        CHECK(html.find("Top one") < home && html.find("In Work") > work && html.find("Also Work") > html.find("In Work"), "A29: each row sits in its group");
+        CHECK(pkg2_has(html, "data-folder=\"Work\"") && pkg2_has(html, "data-folder=\"\""), "A29: rows carry their folder");
+        CHECK(pkg2_has(html, "<option value=\"f:Work\">Work</option>") && pkg2_has(html, "<option value=\"f:Home &amp; Garden\">Home &amp; Garden</option>") &&
+                  pkg2_has(html, "<option value=\"new\">New folder&hellip;</option>") && pkg2_has(html, "Move to folder"),
+              "A29: Move to folder offers the existing folders and a new one");
+        CHECK(pkg2_has(html, "const BM_MOVE_MSG='bookmark-move'") && pkg2_has(html, "JSON.stringify({url:row.dataset.url,folder:folder})"), "A29: the move message carries url and folder");
+        CHECK(pkg2_has(html, "onclick=\"bmEdit(this,true)\">Edit</button>") && pkg2_has(html, "data-f=\"title\"") && pkg2_has(html, "data-f=\"url\"") &&
+                  pkg2_has(html, "onclick=\"bmSave(this)\">Save</button>") && pkg2_has(html, "onclick=\"bmEdit(this,false)\">Cancel</button>"),
+              "B31: every row has Edit with title and address fields and Save / Cancel");
+        CHECK(pkg2_has(html, "BM_EDIT_MSG='bookmark-edit'") && pkg2_has(html, "JSON.stringify({old_url:row.dataset.url,title:title,url:url})"), "B31: the edit message carries old_url, title and url");
+        CHECK(pkg2_has(html, "In &lt;Home&gt;") && !pkg2_has(html, "In <Home>"), "A29: titles are escaped");
+        CHECK(pkg2_has(html, "4 bookmarks"), "A29: the count is shown");
+        // the old signature still works and puts everything at the top level
+        horeyeus::BookmarkManager bm2;
+        bm2.init((dir / "bm2.txt").string());
+        bm2.add_or_update_page("https://old.example/", "Old");
+        const std::string old_html = horeyeus::build_bookmarks_page_html(bm2, cfg);
+        CHECK(pkg2_has(old_html, "Old") && pkg2_has(old_html, "data-group=\"\"") && !pkg2_has(old_html, "<details class=\"folder\""), "A29: the BookmarkManager overload still works");
+        CHECK(pkg2_has(old_html, "post('bm_del_page:'"), "A29: Remove still posts bm_del_page");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
