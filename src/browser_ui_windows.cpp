@@ -707,6 +707,66 @@ fs::path pick_bookmarks_html_file(HWND owner) {
     return out;
 }
 
+// ==================== WINDOW PLACEMENT FILE ====================
+// window-placement.ini in the data root: where the main window was when it closed (normal rectangle in workspace
+// coordinates, maximized or not, and the DPI it was measured at). Written atomically, read once at start.
+struct SavedPlacement {
+    RECT rc{0, 0, 0, 0};
+    bool maximized = false;
+    UINT dpi = dpi::kBase;
+    bool valid = false;
+};
+
+fs::path placement_file() { return fs::path(UserConfig::data_root_dir()) / "window-placement.ini"; }
+
+void save_window_placement(const WINDOWPLACEMENT& wp, UINT win_dpi) {
+    const RECT& r = wp.rcNormalPosition;
+    if (r.right - r.left < 200 || r.bottom - r.top < 150) return;
+    const bool maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED) != 0;  // never "minimized"
+    std::ostringstream out;
+    out << "left=" << r.left << "\ntop=" << r.top << "\nright=" << r.right << "\nbottom=" << r.bottom
+        << "\nmaximized=" << (maximized ? 1 : 0) << "\ndpi=" << win_dpi << "\n";
+    const fs::path target = placement_file();
+    std::error_code ec;
+    const fs::path tmp = target.wstring() + L".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        f << out.str();
+        if (!f) { f.close(); fs::remove(tmp, ec); return; }
+    }
+    platform::atomic_replace_file(tmp, target, ec);
+    if (ec) fs::remove(tmp, ec);
+}
+
+// The saved placement when it exists and still lies on a monitor; otherwise !valid (the default size is used).
+SavedPlacement load_window_placement() {
+    SavedPlacement sp;
+    std::ifstream f(placement_file(), std::ios::binary);
+    if (!f) return sp;
+    std::string line;
+    int got = 0;
+    while (std::getline(f, line)) {
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos || line.size() > 64) continue;
+        const std::string k = line.substr(0, eq);
+        long v = 0;
+        try { v = std::stol(line.substr(eq + 1)); } catch (...) { continue; }
+        if (k == "left") { sp.rc.left = v; got |= 1; }
+        else if (k == "top") { sp.rc.top = v; got |= 2; }
+        else if (k == "right") { sp.rc.right = v; got |= 4; }
+        else if (k == "bottom") { sp.rc.bottom = v; got |= 8; }
+        else if (k == "maximized") sp.maximized = v != 0;
+        else if (k == "dpi" && v >= 48 && v <= 1000) sp.dpi = static_cast<UINT>(v);
+    }
+    if (got != 15) return sp;
+    const long w = sp.rc.right - sp.rc.left, h = sp.rc.bottom - sp.rc.top;
+    if (w < 200 || h < 150 || w > 20000 || h > 20000) return sp;
+    if (!MonitorFromRect(&sp.rc, MONITOR_DEFAULTTONULL)) return sp;  // that monitor is gone
+    sp.valid = true;
+    return sp;
+}
+
 } // namespace
 
 // ==================== BROWSER WINDOW IMPLEMENTATION ====================
@@ -2884,6 +2944,13 @@ struct BrowserApp::Impl {
             const std::string result=data_import::apply_bookmarks_html(html,bookmarks);
             bookmarks_changed();
             answer(result);
+            return;
+        }
+        if(trusted && msg=="set-default-browser") {
+            // Windows only lets the user pick the default browser: open Settings -> Default apps.
+            const HINSTANCE r=ShellExecuteW(nullptr,L"open",L"ms-settings:defaultapps",nullptr,nullptr,SW_SHOWNORMAL);
+            if(reinterpret_cast<INT_PTR>(r)<=32)set_toast("Open Windows Settings -> Apps -> Default apps and choose Prowseir.");
+            else set_toast("Choose Prowseir in Windows Settings -> Default apps");
             return;
         }
         if(msg=="driftline_local_start" && tab->url.rfind("horeyeus://home",0)==0) {local_chatd_start();return;}
@@ -5905,6 +5972,12 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         }
         case WM_DESTROY: {
+            {
+                WINDOWPLACEMENT wpl{sizeof(WINDOWPLACEMENT)};
+                if (impl->is_fullscreen) wpl = impl->saved_placement;  // the window before full screen, not the monitor-sized one
+                else GetWindowPlacement(hwnd, &wpl);
+                if (wpl.length == sizeof(WINDOWPLACEMENT)) save_window_placement(wpl, impl->win_dpi);
+            }
             std::vector<port::SavedTab> saved;  // never Tor, isolated or goudp:// app tabs; pinned ones are marked
             for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) saved.push_back({tb->url, tb->pinned});
             port::save_open_session(impl->config, saved, UserConfig::data_root_dir());
@@ -6012,7 +6085,24 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     // 1340 x 860 design pixels, scaled by the DPI of the monitor the window opens on (the primary one) and kept
     // inside its work area, so a small or highly scaled screen still shows the whole window.
     int start_w = 1340, start_h = 860;
-    {
+    int start_x = CW_USEDEFAULT, start_y = CW_USEDEFAULT;
+    SavedPlacement last = load_window_placement();  // where the window was when it was closed
+    if (last.valid) {
+        // Create the window on that monitor from the start, so it opens with that monitor's DPI and is not rescaled.
+        const HMONITOR mon = MonitorFromRect(&last.rc, MONITOR_DEFAULTTONEAREST);
+        const UINT mon_dpi = dpi::of_monitor(mon);
+        impl_->win_dpi = mon_dpi >= 48 ? mon_dpi : dpi::kBase;
+        // The monitor's scale may have changed since: keep the size in design pixels.
+        if (last.dpi != impl_->win_dpi) {
+            const double f = static_cast<double>(impl_->win_dpi) / last.dpi;
+            last.rc.right = last.rc.left + static_cast<LONG>(std::lround((last.rc.right - last.rc.left) * f));
+            last.rc.bottom = last.rc.top + static_cast<LONG>(std::lround((last.rc.bottom - last.rc.top) * f));
+        }
+        start_x = last.rc.left;
+        start_y = last.rc.top;
+        start_w = last.rc.right - last.rc.left;
+        start_h = last.rc.bottom - last.rc.top;
+    } else {
         const HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         const UINT mon_dpi = dpi::of_monitor(mon);
         impl_->win_dpi = mon_dpi >= 48 ? mon_dpi : dpi::kBase;  // px() is right from the first call
@@ -6025,7 +6115,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         }
     }
     impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prowseir // by roman a. s. arco",
-                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, start_w, start_h,
+                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, start_x, start_y, start_w, start_h,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
     impl_->update_dpi();  // the DPI of the monitor the window really landed on
     SetWindowPos(impl_->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -6075,6 +6165,13 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                      WS_CHILD | WS_VISIBLE, 0, 0, 600, 18, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
     impl_->engine_lbl = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_CENTER, 0, 0, 100, 100,
                                       impl_->hwnd, nullptr, wc.hInstance, nullptr);
+    if (last.valid) {  // back to where the window was (maximized or its normal rectangle); never starts minimized
+        WINDOWPLACEMENT wpl{sizeof(WINDOWPLACEMENT)};
+        wpl.rcNormalPosition = last.rc;
+        wpl.showCmd = last.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        SetWindowPlacement(impl_->hwnd, &wpl);
+        impl_->update_dpi();
+    }
     impl_->rebuild_chrome();
     impl_->layout();
     impl_->init_webview();
