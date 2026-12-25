@@ -104,10 +104,42 @@ static int tools_test_site_settings() {
     return 0;
 }
 
+static int tools_test_clear_data() {
+    using namespace horeyeus;
+    const std::string html = clear_data_html();
+    for (const char* item : {"history", "cookies", "cache", "downloads", "closed_tabs"}) {
+        CHECK(html.find(std::string("type=\"checkbox\" name=\"item\" value=\"") + item + "\"") != std::string::npos, std::string("clear data: checkbox ") + item);
+    }
+    for (const char* r : {"hour", "day", "week", "all"}) {
+        CHECK(html.find(std::string("type=\"radio\" name=\"range\" value=\"") + r + "\"") != std::string::npos, std::string("clear data: range ") + r);
+    }
+    CHECK(html.find("Last hour") != std::string::npos && html.find("Last 24 hours") != std::string::npos &&
+          html.find("Last 7 days") != std::string::npos && html.find("All time") != std::string::npos, "clear data: range labels");
+    CHECK(html.find("Cookies and site data") != std::string::npos && html.find("Download list") != std::string::npos, "clear data: item labels");
+    CHECK(html.find("id=\"clear-btn\" onclick=\"doClear()\" disabled>Clear</button>") != std::string::npos, "clear data: Clear starts disabled");
+    CHECK(html.find("disabled=picked().length===0") != std::string::npos, "clear data: button enabled only with a ticked box");
+    CHECK(html.find("post('clear_data:'+JSON.stringify({items:items,range:") != std::string::npos, "clear data: posts clear_data");
+    CHECK(valid_clear_data_payload("{\"items\":[\"history\",\"cache\"],\"range\":\"day\"}"), "clear data: good payload accepted");
+    CHECK(valid_clear_data_payload("{\"range\":\"all\",\"items\":[\"closed_tabs\",\"cookies\",\"downloads\"]}"), "clear data: key order does not matter");
+    CHECK(!valid_clear_data_payload(""), "clear data: empty rejected");
+    CHECK(!valid_clear_data_payload("[]"), "clear data: array rejected");
+    CHECK(!valid_clear_data_payload("{\"items\":[],\"range\":\"day\"}"), "clear data: no items rejected");
+    CHECK(!valid_clear_data_payload("{\"items\":[\"history\"]}"), "clear data: missing range rejected");
+    CHECK(!valid_clear_data_payload("{\"items\":[\"history\"],\"range\":\"year\"}"), "clear data: unknown range rejected");
+    CHECK(!valid_clear_data_payload("{\"items\":[\"passwords\"],\"range\":\"day\"}"), "clear data: unknown item rejected");
+    CHECK(!valid_clear_data_payload("{\"items\":[\"history\",\"history\"],\"range\":\"day\"}"), "clear data: repeated item rejected");
+    CHECK(!valid_clear_data_payload("{\"items\":[\"history\",3],\"range\":\"day\"}"), "clear data: non-string item rejected");
+    CHECK(!valid_clear_data_payload("{\"items\":\"history\",\"range\":\"day\"}"), "clear data: items must be an array");
+    CHECK(!valid_clear_data_payload("{\"items\":[\"history\"],\"range\":\"day\",\"extra\":1}"), "clear data: unknown key rejected");
+    CHECK(!valid_clear_data_payload("{\"items\":[\"history\"],\"range\":7}"), "clear data: non-string range rejected");
+    return 0;
+}
+
 static int run_tools_tests() {
     if (int r = tools_test_source_view()) return r;
     if (int r = tools_test_recently_closed()) return r;
     if (int r = tools_test_page_info()) return r;
     if (int r = tools_test_site_settings()) return r;
+    if (int r = tools_test_clear_data()) return r;
     return 0;
 }

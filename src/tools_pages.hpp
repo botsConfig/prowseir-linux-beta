@@ -352,4 +352,67 @@ inline std::string site_settings_html(const std::string& prefs_json, const UserC
                    "Site settings", cfg);
 }
 
+// ==================== A18: CLEAR BROWSING DATA ====================
+// Sends: clear_data:{"items":[...],"range":"hour|day|week|all"}.
+// Items: history, cookies (cookies and site data), cache, downloads (the download list), closed_tabs.
+inline const std::vector<std::string>& clear_data_items() {
+    static const std::vector<std::string> v = {"history", "cookies", "cache", "downloads", "closed_tabs"};
+    return v;
+}
+inline const std::vector<std::string>& clear_data_ranges() {
+    static const std::vector<std::string> v = {"hour", "day", "week", "all"};
+    return v;
+}
+
+// True only for {"items":[known, ...] (at least one, no repeats),"range":known} and nothing else.
+inline bool valid_clear_data_payload(const std::string& json) {
+    passkeys::Json j;
+    if (!passkeys::json_parse(json, j, 8) || !j.is_object()) return false;
+    for (const auto& m : j.members) if (m.first != "items" && m.first != "range") return false;
+    const passkeys::Json* items = j.find("items");
+    const passkeys::Json* range = j.find("range");
+    if (!items || !items->is_array() || items->items.empty() || !range || !range->is_string()) return false;
+    bool range_ok = false;
+    for (const auto& r : clear_data_ranges()) if (r == range->string) range_ok = true;
+    if (!range_ok) return false;
+    std::set<std::string> seen;
+    for (const auto& it : items->items) {
+        if (!it.is_string()) return false;
+        bool known = false;
+        for (const auto& k : clear_data_items()) if (k == it.string) known = true;
+        if (!known || !seen.insert(it.string).second) return false;
+    }
+    return true;
+}
+
+inline std::string clear_data_html(const UserConfig* cfg = nullptr) {
+    namespace d = tools_pages_detail;
+    static const char* const kLabels[][2] = {{"history", "Browsing history"},
+                                             {"cookies", "Cookies and site data"},
+                                             {"cache", "Cached images and files"},
+                                             {"downloads", "Download list"},
+                                             {"closed_tabs", "Recently closed tabs"}};
+    static const char* const kRanges[][2] = {{"hour", "Last hour"}, {"day", "Last 24 hours"}, {"week", "Last 7 days"}, {"all", "All time"}};
+    std::ostringstream body;
+    body << "<section class=\"card\"><h2>What to clear</h2><div class=\"opts\">";
+    for (const auto& it : kLabels) {
+        body << "<label><input type=\"checkbox\" name=\"item\" value=\"" << it[0] << "\" onchange=\"updateClear()\"> " << it[1] << "</label>";
+    }
+    body << "</div><h2>Time range</h2><div class=\"opts\">";
+    for (const auto& r : kRanges) {
+        body << "<label><input type=\"radio\" name=\"range\" value=\"" << r[0] << "\"" << (std::string(r[0]) == "hour" ? " checked" : "")
+             << "> " << r[1] << "</label>";
+    }
+    body << "</div><div class=\"actions\"><button type=\"button\" class=\"btn btn-del\" id=\"clear-btn\" onclick=\"doClear()\" disabled>Clear</button>"
+         << "<span class=\"muted\" id=\"clear-status\" role=\"status\" aria-live=\"polite\">Tick at least one item to clear.</span></div></section>";
+    const std::string script =
+        "function picked(){return Array.prototype.map.call(document.querySelectorAll('input[name=item]:checked'),function(e){return e.value;});}"
+        "function updateClear(){document.getElementById('clear-btn').disabled=picked().length===0;}"
+        "function doClear(){const items=picked();if(!items.length)return;const r=document.querySelector('input[name=range]:checked');"
+        "post('clear_data:'+JSON.stringify({items:items,range:r?r.value:'hour'}));"
+        "document.getElementById('clear-status').textContent='Request sent to the browser.';}";
+    return d::page("Clear browsing data", "Choose what to remove from this computer", "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>",
+                   body.str(), script, "Clear browsing data", cfg);
+}
+
 } // namespace horeyeus
