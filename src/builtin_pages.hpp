@@ -2298,9 +2298,10 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Rearrange tabs by dragging", "Drag a tab left or right and the other tabs make room as you go. Off keeps every tab in its place; you can still pull a tab out into its own window.",
                         "tab drag move reorder rearrange order animation slide",
                         settings_choice("cfg_tab_drag", cfg.tab_drag_mode, {{"animated", "Animated"}, {"instant", "No animation"}, {"off", "Off"}}, "Rearrange tabs by dragging"));
-    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar (Ctrl+Shift+B)",
+    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar. Ctrl+Shift+B turns it on or off.",
                         "bookmarks bar toolbar favorites row shortcut",
-                        settings_switch("cfg_bmbar", cfg.bookmarks_bar_enabled, "Bookmarks bar"));
+                        settings_choice("cfg_bmbar_mode", cfg.bookmarks_bar_mode_effective(),
+                                        {{"always", "Always"}, {"new_tab_only", "Only on the new tab page"}, {"never", "Never"}}, "Bookmarks bar"));
 #endif
     out << "</div><div class=\"card\">" << card_title("type", "Writing") << ""
         << settings_row("Check spelling while I type", "Uses dictionaries installed on this computer. Nothing is sent anywhere.",

@@ -690,6 +690,37 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "function gotoHash()") && pkg2_has(html, "window.addEventListener('hashchange',gotoHash)") && pkg2_has(html, " gotoHash();"), "B69: the script opens the section named in the address and flashes the heading");
     }
 
+    // ---- A74: bookmarks bar modes ----
+    {
+        using horeyeus::UserConfig;
+        UserConfig fresh;
+        CHECK(fresh.bookmarks_bar_mode_effective() == "never" && !fresh.bookmarks_bar_enabled, "A74: hidden by default, as before");
+        UserConfig old_on;
+        old_on.import_config_text("bookmarks_bar_enabled=1\n");
+        UserConfig old_off;
+        old_off.import_config_text("bookmarks_bar_enabled=0\n");
+        CHECK(old_on.bookmarks_bar_mode == "always" && old_on.bookmarks_bar_mode_effective() == "always" && old_off.bookmarks_bar_mode == "never" && old_off.bookmarks_bar_mode_effective() == "never",
+              "A74: an old boolean maps to always or never");
+        UserConfig nt;
+        nt.import_config_text("bookmarks_bar_mode=new_tab_only\nbookmarks_bar_enabled=0\n");
+        CHECK(nt.bookmarks_bar_mode_effective() == "new_tab_only" && !nt.bookmarks_bar_enabled, "A74: new_tab_only is read");
+        UserConfig mode_wins;
+        mode_wins.import_config_text("bookmarks_bar_enabled=1\nbookmarks_bar_mode=never\n");
+        CHECK(mode_wins.bookmarks_bar_mode_effective() == "never" && !mode_wins.bookmarks_bar_enabled, "A74: a saved mode wins over the old boolean");
+        UserConfig bad;
+        bad.import_config_text("bookmarks_bar_mode=sometimes\nbookmarks_bar_enabled=1\n");
+        CHECK(bad.bookmarks_bar_mode_effective() == "always", "A74: an unknown mode is ignored");
+        UserConfig a;
+        CHECK(a.set_bookmarks_bar_mode("new_tab_only") && !a.bookmarks_bar_enabled && !a.set_bookmarks_bar_mode("bogus") && a.bookmarks_bar_mode == "new_tab_only", "A74: the setter validates");
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.bookmarks_bar_mode_effective() == "new_tab_only", "A74: the mode round-trips");
+        a.bookmarks_bar_enabled = true;  // Ctrl+Shift+B still flips the boolean
+        CHECK(a.bookmarks_bar_mode_effective() == "always" && pkg2_has(a.export_config_text(), "bookmarks_bar_mode=always\n"), "A74: the old toggle still means always");
+        const std::string html = horeyeus::build_settings_page_html(nt, em, "browsing", &pm);
+        CHECK(pkg2_has(html, "<option value=\"new_tab_only\" selected>Only on the new tab page</option>") && pkg2_has(html, "data-post=\"cfg_bmbar_mode\""), "A74: the select shows the mode");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
