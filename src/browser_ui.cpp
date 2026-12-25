@@ -5272,7 +5272,11 @@ void BrowserApp::life_extend_context_menu(WebKitWebView* view, WebKitContextMenu
     BrowserApp* app = this;
     if (!menu || !hit || !view) return;
     auto life_menu_add = [&](const std::string& label, int kind, const std::string& text) {
-        GSimpleAction* action = g_simple_action_new("prowseir-life", nullptr);
+        // [fix2] 1: WebKit resolves a GAction menu item by its NAME, so every entry needs its own name
+        // (one shared name made every entry run the last one registered).
+        static unsigned life_menu_seq = 0;
+        const std::string action_name = "prowseir-life-" + std::to_string(++life_menu_seq);
+        GSimpleAction* action = g_simple_action_new(action_name.c_str(), nullptr);
         auto* act = new LifeMenuAct{app, view, app_alive_flag(), kind, text};
         g_signal_connect_data(action, "activate", reinterpret_cast<GCallback>(+[](GSimpleAction*, GVariant*, gpointer d) {
             auto* a = static_cast<LifeMenuAct*>(d);
