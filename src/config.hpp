@@ -258,6 +258,21 @@ struct UserConfig {
         ui_scale = std::clamp(ui_scale, 0.75, 2.0);
     }
 
+    // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
+    // Kept: the per-run bridge token, the first-run flag, the installed reskins and the reskin vote bookkeeping (these are
+    // not settings). Bookmarks, history, passwords and extensions live in other files and are not touched. The caller
+    // saves the result and re-applies what is live (theme, zoom, language, tabs).
+    void reset_to_defaults() {
+        UserConfig fresh;
+        fresh.bridge_token = bridge_token;
+        fresh.beta.prompted = beta.prompted;
+        fresh.beta.installed = beta.installed;
+        fresh.beta.vote_consent = beta.vote_consent;
+        fresh.beta.vote_id = beta.vote_id;
+        fresh.beta.voted = beta.voted;
+        *this = fresh;
+    }
+
     // ---- Start page: removed top sites (hidden_top_sites) ----
     static constexpr size_t kMaxHiddenTopSites = 200;
 

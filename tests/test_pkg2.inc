@@ -252,6 +252,37 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(home, "pages saved on this device") && !pkg2_has(home, "pages this session"), "0: the home History row says history is saved on this device");
     }
 
+    // ---- B29: reset settings ----
+    {
+        horeyeus::UserConfig c;
+        c.set_theme_by_name("light");
+        c.search_engine = "brave";
+        c.restore_tabs = true;
+        c.hardware_acceleration = true;
+        c.isolate_tabs = true;
+        c.confirm_close_tabs = false;
+        c.hide_top_site("a.example");
+        c.search_keywords = "x";
+        c.ui_language = "fr";
+        c.homepage = "https://example.org";
+        c.set_ui_scale(1.5);
+        c.beta.prompted = true;
+        c.beta.vote_id = "abc";
+        const std::string token = c.bridge_token;
+        c.reset_to_defaults();
+        horeyeus::UserConfig fresh;
+        fresh.beta.prompted = true;
+        fresh.beta.vote_id = "abc";
+        CHECK(c.export_config_text() == fresh.export_config_text(), "B29: after a reset every saved field equals a default-constructed config");
+        CHECK(c.bridge_token == token && c.beta.prompted && c.beta.vote_id == "abc", "B29: the bridge token and the first-run flag survive a reset");
+        CHECK(!c.hardware_acceleration && !c.vim_mode_enabled && !c.strip_tracking_params && !c.auto_fullscreen_videos, "B29: the protected defaults are unchanged");
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "advanced", &pm);
+        CHECK(pkg2_has(html, "Reset settings to defaults") && pkg2_has(html, "id=\"rs-confirm\" hidden") && pkg2_has(html, "post('cfg_reset_defaults')") &&
+                  pkg2_has(html, "Yes, reset settings") && !pkg2_has(html, "confirm("),
+              "B29: the button, the in-page confirm step and the message are in Advanced");
+        CHECK(pkg2_has(html, "bookmarks, history, saved passwords, extensions and downloads are kept"), "B29: the page says what is kept");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

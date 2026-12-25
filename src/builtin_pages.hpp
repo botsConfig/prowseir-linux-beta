@@ -1820,6 +1820,8 @@ function filterSettings(raw){
  nr.hidden=total>0;
  const t=document.getElementById('sec-title');if(t)t.textContent='Search results';
 }
+function rsAsk(on){const c=document.getElementById('rs-confirm'),b=document.getElementById('rs-ask');if(c)c.hidden=!on;if(b)b.hidden=on;}
+function rsDo(){post('cfg_reset_defaults');setTimeout(()=>location.reload(),500);}
 function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
 function kwField(r,k){const i=r.querySelector('[data-kw='+k+']');return i?i.value.trim():'';}
 function kwSay(m){const e=document.getElementById('kw-msg');if(e)e.textContent=m;}
@@ -2239,6 +2241,14 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Community forum URL", "", "forum community url",
                         "<input id=\"cfg-forum-url\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.forum_url) + "\" aria-label=\"Community forum URL\">"
                         "<button class=\"btn\" onclick=\"post('cfg_forum_url:'+document.getElementById('cfg-forum-url').value);flashSaved()\">Save forum URL</button>")
+        << "</div><div class=\"card\" data-keywords=\"reset settings defaults restore factory start over\">" << card_title("sync", "Reset settings") << ""
+        << settings_row("Reset settings to defaults", "Puts every Prowseir setting back to how it was when you installed it. Your bookmarks, history, saved passwords, extensions and downloads are kept.",
+                        "reset settings defaults restore factory start over",
+                        "<button type=\"button\" class=\"btn btn-del\" id=\"rs-ask\" onclick=\"rsAsk(true)\">Reset settings to defaults</button>")
+        << "<div id=\"rs-confirm\" hidden><p><strong>Reset all settings?</strong></p>"
+           "<p class=\"muted\">This cannot be undone. Only settings change; your bookmarks, history, saved passwords and extensions are kept.</p>"
+           "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-del\" onclick=\"rsDo()\">Yes, reset settings</button>"
+           "<button type=\"button\" class=\"btn\" onclick=\"rsAsk(false)\">Cancel</button></div></div>"
         << "</div><div class=\"card\" data-keywords=\"config ini export import backup edit raw\">" << card_title("archive", "Export and import config (config.ini)") << ""
         << "<p class=\"muted\">Reflects the browser settings on these pages (account credentials are never included). Export to save or share your setup, or edit and import to apply it immediately.</p>"
         << "<textarea id=\"cfg-export-box\" class=\"ctl-raw\" aria-label=\"config.ini\">" << html_escape(cfg_export_text) << "</textarea>"
