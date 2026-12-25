@@ -206,5 +206,20 @@ static int run_scripts_tests() {
         CHECK(p.find("innerHTML") == std::string::npos && p.find("document.write") == std::string::npos, "print selection uses no innerHTML or document.write");
         for (unsigned char c : p) CHECK(c < 0x80, "print selection script is ASCII only");
     }
+    // ---- A93 copy page as Markdown ----
+    {
+        const std::string m = page_to_markdown_js();
+        CHECK(m.rfind("(function(){", 0) == 0, "markdown is an IIFE");
+        CHECK(m.find("function extractArticle()") != std::string::npos, "markdown shares the reader's article finder");
+        const std::string r = reader_extract_js();
+        const size_t at = r.find("function extractArticle()");
+        const size_t end_at = r.find("var A=extractArticle();");
+        CHECK(at != std::string::npos && end_at != std::string::npos && m.find(r.substr(at, end_at - at - 1)) != std::string::npos,
+              "markdown and reader embed the identical article finder text");
+        for (const char* x : {"'# '+mdEsc(", "mdBlocks", "'!['+", "replace(/\\\\[/g,'\\\\\\\\[')", "'- '", "'> '", "mdUrl", "return null"})
+            CHECK(m.find(x) != std::string::npos, std::string("markdown has ") + x);
+        CHECK(m.find("innerHTML") == std::string::npos && m.find("fetch(") == std::string::npos && m.find("postMessage") == std::string::npos, "markdown sends and shows nothing");
+        for (unsigned char c : m) CHECK(c < 0x80, "markdown script is ASCII only");
+    }
     return 0;
 }
