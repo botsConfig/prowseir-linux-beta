@@ -2766,6 +2766,7 @@ void BrowserApp::adjust_window_scale(double delta, bool reset) {
 
 void BrowserApp::toggle_tab_isolation_mode() {
     config_.isolate_tabs = !config_.isolate_tabs;
+    config_.save();  // the switch is kept for the next start
     update_privacy_control_buttons();
     if (current_tab_ && current_tab_->uri.rfind("horeyeus://home", 0) == 0) {
         load_uri_in_tab(current_tab_, "horeyeus://home/");
@@ -2791,6 +2792,7 @@ void BrowserApp::toggle_active_tab_isolation() {
 
 void BrowserApp::toggle_tor_whole_browser() {
     config_.tor_whole_browser = !config_.tor_whole_browser;
+    config_.save();  // the switch is kept for the next start
     if (config_.tor_whole_browser) {
         for (auto& t : tabs_) go_udp_stop(t->udp, true);
         active_tor_proxy_uri_="socks5://127.0.0.1:"+std::to_string(config_.tor_socks_port);
@@ -2867,6 +2869,7 @@ void BrowserApp::toggle_active_tab_tor() {
 
 void BrowserApp::toggle_js_blocker() {
     config_.js_blocker_enabled = !config_.js_blocker_enabled;
+    config_.save();  // the switch is kept for the next start
     for (auto& t : tabs_) {
         apply_js_policy_for_tab(t.get());
         if (t.get() == current_tab_ && t->web_view && t->uri.rfind("horeyeus://", 0) != 0) {
@@ -2936,7 +2939,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         "base-data-directory", privacy_.data_dir().c_str(),
         "base-cache-directory", privacy_.cache_dir().c_str(),
         nullptr);
-    apply_tor_proxy_to_wdm(wdm_, false, active_tor_proxy_uri_);
+    // Tor for the whole browser was left on: the proxy is set before any tab exists, so nothing can load directly.
+    // If Tor is not reachable the proxy stays and pages fail into the tor-blocked page (never a direct connection).
+    if (config_.tor_whole_browser)
+        active_tor_proxy_uri_ = "socks5://127.0.0.1:" + std::to_string(config_.tor_socks_port);
+    apply_tor_proxy_to_wdm(wdm_, config_.tor_whole_browser, active_tor_proxy_uri_);
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
     webkit_web_context_set_favicon_database_directory(web_ctx_, privacy_.favicon_dir().c_str());
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
@@ -3035,6 +3042,16 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
     apply_theme_css();
     build_window();
+
+    if (config_.tor_whole_browser) {
+        const TorStatus st = tor_.ensure_tor_ready(config_.tor_socks_port);
+        if (st.running) {
+            active_tor_proxy_uri_ = st.proxy_uri;
+            apply_tor_proxy_to_wdm(wdm_, true, active_tor_proxy_uri_);
+        } else {
+            show_status_toast("Tor is on but not reachable: pages stay blocked until it runs. " + st.message, 9000);
+        }
+    }
 
     const bool first_run = !config_.beta.prompted;
     const std::vector<port::SavedTab> session = port::load_open_session(config_, UserConfig::data_root_dir());
