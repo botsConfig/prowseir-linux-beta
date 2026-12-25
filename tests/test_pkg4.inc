@@ -348,5 +348,54 @@ static int run_pkg4_tests() {
         pfs::remove_all(horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_dups_empty", ec);
     }
 
+    // A97 bookmark keywords.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_keywords";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        pfs::create_directories(dir, ec);
+        // Old format: three columns, then four (folder only).
+        std::ofstream(dir / "bookmarks.tsv")
+            << "https://en.wikipedia.org/wiki/Special:Search?search=%s\tWiki\t2024-01-01 10:00\n"
+            << "https://home.test/\tHome\t2024-01-01 10:00\tWork\n";
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(bm.page_bookmarks().size() == 2 && bm.page_bookmarks()[0].keyword.empty() && bm.page_bookmarks()[1].keyword.empty() &&
+                  bm.page_bookmarks()[1].folder == "Work", "A97: old 3 and 4 column files load with no keyword");
+            CHECK(bm.set_keyword("https://en.wikipedia.org/wiki/Special:Search?search=%s", "Wiki"), "A97: set (lower-cased)");
+            CHECK(bm.page_bookmarks()[0].keyword == "wiki", "A97: stored lower-case");
+            CHECK(!bm.set_keyword("https://home.test/", "wiki"), "A97: keyword must be unique");
+            CHECK(bm.set_keyword("https://en.wikipedia.org/wiki/Special:Search?search=%s", "wiki"), "A97: same keyword on same bookmark ok");
+            CHECK(!bm.set_keyword("https://home.test/", "bad kw") && !bm.set_keyword("https://home.test/", "a_b") &&
+                  !bm.set_keyword("https://home.test/", std::string(21, 'a')) && !bm.set_keyword("https://nope.test/", "x"),
+                  "A97: invalid keyword, too long, unknown url rejected");
+            CHECK(bm.set_keyword("https://home.test/", "h-1") && bm.set_keyword("https://home.test/", std::string(20, 'z')), "A97: hyphen, digit and 20 chars ok");
+            CHECK(bm.set_keyword("https://home.test/", "home"), "A97: home keyword");
+            const auto e = bm.expand_keyword("  wiki   rust lang & more ");
+            CHECK(e && *e == "https://en.wikipedia.org/wiki/Special:Search?search=rust%20lang%20%26%20more", "A97: expansion percent-encodes the rest");
+            CHECK(bm.expand_keyword("WIKI x") && !bm.expand_keyword("wiki") && !bm.expand_keyword("wiki   "), "A97: %s bookmark needs a query");
+            CHECK(bm.expand_keyword("home") && *bm.expand_keyword("home") == "https://home.test/", "A97: no %s opens as is when typed alone");
+            CHECK(!bm.expand_keyword("home extra") && !bm.expand_keyword("nothing x") && !bm.expand_keyword("") && !bm.expand_keyword("   "),
+                  "A97: extra text, unknown keyword and empty input give nullopt");
+        }
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(bm.page_bookmarks()[0].keyword == "wiki" && bm.page_bookmarks()[1].keyword == "home" && bm.page_bookmarks()[1].folder == "Work",
+                  "A97: keywords and folders persisted");
+            CHECK(bm.set_keyword("https://home.test/", ""), "A97: clear keyword");
+            CHECK(!bm.expand_keyword("home"), "A97: cleared keyword no longer expands");
+        }
+        {
+            // Folder empty, keyword set: the folder column is written empty so the keyword stays in column 5.
+            std::ifstream in(dir / "bookmarks.tsv");
+            std::string l1;
+            std::getline(in, l1);
+            CHECK(l1.find("\t2024-01-01 10:00\t\twiki") != std::string::npos, "A97: keyword written as 5th column after empty folder");
+        }
+        pfs::remove_all(dir, ec);
+    }
+
     return 0;
 }

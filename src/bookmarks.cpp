@@ -103,6 +103,14 @@ void BookmarkManager::load() {
         b.title = cols[1];
         b.added_at = cols[2];
         if (cols.size() >= 4) b.folder = clean_folder_name(cols[3]);
+        if (cols.size() >= 5) {
+            std::string kw;
+            if (normalize_keyword(cols[4], kw) && !kw.empty()) {
+                bool taken = false;
+                for (const auto& o : pages_) if (o.keyword == kw) { taken = true; break; }
+                if (!taken) b.keyword = kw;
+            }
+        }
         pages_.push_back(std::move(b));
     }
 }
@@ -116,7 +124,11 @@ void BookmarkManager::save_pages() const {
             << sanitize_field(b.title) << '\t'
             << sanitize_field(b.added_at);
         // Old builds read three columns and ignore any further one, so the folder column is only written when set.
-        if (!b.folder.empty()) out << '\t' << sanitize_field(b.folder);
+        // The keyword is a 5th column, written (after a possibly empty folder column) only when set. An older build
+        // reads the first three columns and ignores the rest, so old builds still load these files but drop folders
+        // and keywords the next time they save.
+        if (!b.folder.empty() || !b.keyword.empty()) out << '\t' << sanitize_field(b.folder);
+        if (!b.keyword.empty()) out << '\t' << sanitize_field(b.keyword);
         out << '\n';
     }
 }
@@ -234,6 +246,69 @@ const PageBookmark* BookmarkManager::find_equivalent(const std::string& url) con
         if (equivalence_key(b.url) == key) return &b;
     }
     return nullptr;
+}
+
+bool BookmarkManager::normalize_keyword(const std::string& in, std::string& out) {
+    std::string t;
+    for (char c : in) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) {
+            return false;
+        }
+        t.push_back(c);
+    }
+    if (t.size() > kMaxKeywordChars) return false;
+    out = t;
+    return true;
+}
+
+bool BookmarkManager::set_keyword(const std::string& url, const std::string& keyword) {
+    std::string kw;
+    if (!normalize_keyword(keyword, kw)) return false;
+    PageBookmark* target = nullptr;
+    for (auto& b : pages_) {
+        if (b.url == url) target = &b;
+        else if (!kw.empty() && b.keyword == kw) return false;
+    }
+    if (!target) return false;
+    target->keyword = kw;
+    save_pages();
+    return true;
+}
+
+std::optional<std::string> BookmarkManager::expand_keyword(const std::string& typed) const {
+    auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    size_t a = 0, b = typed.size();
+    while (a < b && is_ws(typed[a])) ++a;
+    while (b > a && is_ws(typed[b - 1])) --b;
+    size_t sp = a;
+    while (sp < b && !is_ws(typed[sp])) ++sp;
+    std::string kw;
+    if (sp == a || !normalize_keyword(typed.substr(a, sp - a), kw) || kw.empty()) return std::nullopt;
+    size_t r = sp;
+    while (r < b && is_ws(typed[r])) ++r;
+    const std::string rest = typed.substr(r, b - r);
+    for (const auto& bm : pages_) {
+        if (bm.keyword != kw) continue;
+        if (bm.url.find("%s") == std::string::npos) {
+            if (!rest.empty()) return std::nullopt;
+            return bm.url;
+        }
+        if (rest.empty()) return std::nullopt;
+        static const char* kHex = "0123456789ABCDEF";
+        std::string enc;
+        for (unsigned char c : rest) {
+            if (std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') enc.push_back(static_cast<char>(c));
+            else { enc.push_back('%'); enc.push_back(kHex[c >> 4]); enc.push_back(kHex[c & 15]); }
+        }
+        std::string out;
+        for (size_t i = 0; i < bm.url.size(); ++i) {
+            if (bm.url[i] == '%' && i + 1 < bm.url.size() && bm.url[i + 1] == 's') { out += enc; ++i; }
+            else out.push_back(bm.url[i]);
+        }
+        return out;
+    }
+    return std::nullopt;
 }
 
 bool BookmarkManager::update(const std::string& old_url, const std::string& title, const std::string& new_url) {

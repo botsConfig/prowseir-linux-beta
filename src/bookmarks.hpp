@@ -1,6 +1,7 @@
 #pragma once
 // Declares the page bookmark record and BookmarkManager.
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,7 @@ struct PageBookmark {
     std::string title;
     std::string added_at;
     std::string folder;  // empty = top level; stored as an optional 4th TSV column
+    std::string keyword;  // empty = none; 1..20 of a-z0-9-, unique; optional 5th TSV column
 };
 
 class BookmarkManager {
@@ -43,6 +45,17 @@ public:
     const PageBookmark* find_equivalent(const std::string& url) const;
     // The comparison key behind find_equivalent (equal keys = equivalent URLs).
     static std::string equivalence_key(const std::string& url);
+
+    // Keywords (omnibox shortcuts). A keyword is 1..kMaxKeywordChars characters of a-z, 0-9 and '-', lower-cased on
+    // input and unique across bookmarks. set_keyword("" ) clears it. False for an unknown url, an invalid keyword or
+    // a keyword another bookmark already has (setting the same keyword on the same bookmark is fine).
+    static constexpr size_t kMaxKeywordChars = 20;
+    static bool normalize_keyword(const std::string& in, std::string& out);
+    bool set_keyword(const std::string& url, const std::string& keyword);
+    // "wiki rust lang" -> URL of the bookmark with keyword "wiki", every "%s" replaced by the percent-encoded rest
+    // ("rust%20lang"). A keyword bookmark without "%s" opens as it is when the keyword is typed alone. nullopt when no
+    // keyword matches, when a "%s" bookmark gets no query, or when a bookmark without "%s" gets extra text.
+    std::optional<std::string> expand_keyword(const std::string& typed) const;
 
     std::string export_all_text() const;
     const std::string& storage_dir() const { return storage_dir_; }
