@@ -10,6 +10,7 @@
 #include "password_gen.hpp"
 #include "sessions_store.hpp"
 #include "ui_life.hpp"
+#include "ui_gaps.hpp"  // [gaps] pure helpers of the gaps wiring (A77, B51, ...)
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
@@ -267,6 +268,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".tab-item { background-color: " << tc.fill << "; background-image: none; border: 1px solid " << tc.line << "; border-radius: " << px(8)
         << "px; margin: 0px " << px(2) << "px 0px 0px; min-height: " << px(36) << "px; }\n"
         << ".tab-item:hover { background-color: " << tc.hover << "; }\n"
+        << ".tab-item.tab-asleep .tab-btn { opacity: 0.6; }\n"  // [gaps] A77: an unloaded tab's label is dimmed (opacity only, no new colour)
         << ".tab-item.tab-grouped { border-top-color: " << accent << "; }\n"  // [tabs] A55: tab group marker, existing accent
         << ".tab-item.tab-active { background-color: " << tc.active << "; border-color: " << accent << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
         // Status dot instead of a coloured border: isolated (info), Tor, split screen (ok).
@@ -872,6 +874,7 @@ void memory_saver_wake(BrowserTab* tab) {
     TabExtra& ex = tab_extra(tab->web_view);
     if (!ex.sleeping) return;
     ex.sleeping = false;
+    if (tab->tab_box) gtk_style_context_remove_class(gtk_widget_get_style_context(tab->tab_box), "tab-asleep");  // [gaps] A77
     ex.last_active = memory_saver_now();
     ex.back_forward = true;  // the scroll position of the page comes back as after Back
     if (ex.state) {
@@ -895,6 +898,7 @@ void memory_saver_put_to_sleep(BrowserTab* tab) {
     if (ex.sleeping) return;
     ex.state = webkit_web_view_get_session_state(tab->web_view);
     ex.sleeping = true;
+    if (tab->tab_box) gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-asleep");  // [gaps] A77: dimmed label
     webkit_web_view_load_uri(tab->web_view, "about:blank");  // frees the page; tab->uri and the title stay for the strip and sessions
 }
 // [life] A76: the address a session file holds for a tab. A tab that was never loaded keeps its pending address (its view
@@ -5823,7 +5827,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         if (!app_alive_flag() || !app_alive_flag()->load() || !tc->app->tab_alive(tc->tab)) return 0;
         if (animations_enabled()) return 0;  // [tabs] A75: the hover card replaces this tooltip (with animations off it stays)
         const BrowserTab* t = tc->tab;
-        const std::string text = uitabs::tab_tooltip(!t->custom_title.empty() ? t->custom_title : t->title, t->uri);
+        const std::string text = ui_gaps::tab_tooltip_dash(!t->custom_title.empty() ? t->custom_title : t->title, t->uri);  // [gaps] B51: "title - address"
         if (text.empty()) return 0;
         gtk_tooltip_set_text(tip, text.c_str());
         return 1;
@@ -5967,17 +5971,43 @@ void BrowserApp::close_tab(BrowserTab* tab) {
     }
 }
 
+// [gaps] A77: one modal question with a Cancel button (default) and one action button, the pattern of "Forget this site".
+// true = the user pressed the action button. Plain label text (no markup).
+static bool gaps_confirm(GtkWidget* window, const char* title, const std::string& text, const char* action) {
+    static bool asking = false;
+    if (asking || !window) return false;
+    asking = true;
+    GtkWidget* dlg = gtk_dialog_new();
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), title);
+    gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window));
+    gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
+    gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
+    GtkWidget* box = gtk_dialog_get_content_area(reinterpret_cast<GtkDialog*>(dlg));
+    GtkWidget* lbl = gtk_label_new(text.c_str());
+    gtk_label_set_line_wrap(reinterpret_cast<GtkLabel*>(lbl), 1);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), lbl, 0, 0, 12);
+    gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), "Cancel", 1);
+    gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), action, 2);
+    gtk_dialog_set_default_response(reinterpret_cast<GtkDialog*>(dlg), 1);
+    gtk_widget_show_all(box);
+    const gint answer = gtk_dialog_run(reinterpret_cast<GtkDialog*>(dlg));
+    gtk_widget_destroy(dlg);
+    asking = false;
+    return answer == 2;
+}
+
 // [life] A77: "Unload tab" in the tab menu. Same rules and the same unload as the memory saver (memory_saver_put_to_sleep):
-// never pinned, audio-playing, private, loading or split tabs, nor a page with typed-in text; the current tab only when
+// never private, loading or split tabs, nor a page with typed-in text; a pinned or audio-playing tab only after a question [gaps]; the current tab only when
 // another tab can be shown first.
 void BrowserApp::unload_tab(BrowserTab* tab) {
     if (!tab || !tab->web_view) return;
-    auto facts_for = [this](BrowserTab* t) {
+    // [gaps] A77: `asked` = the user confirmed unloading a pinned tab or one that plays sound (those two rules are then waived)
+    auto facts_for = [this](BrowserTab* t, bool asked) {
         ui_life::UnloadFacts f;
         f.web_page = is_web_uri(t->uri);
         f.private_tab = t->isolated || t->tor_enabled || t->udp || config_.tor_whole_browser;
-        f.pinned = t->pinned;
-        f.playing_audio = webkit_web_view_is_playing_audio(t->web_view) != 0;
+        f.pinned = t->pinned && !asked;
+        f.playing_audio = webkit_web_view_is_playing_audio(t->web_view) != 0 && !asked;
         f.loading = webkit_web_view_is_loading(t->web_view) != 0;
         f.already_unloaded = tab_extra(t->web_view).sleeping;
         f.split_pane = t == split_tab_;
@@ -5985,14 +6015,23 @@ void BrowserApp::unload_tab(BrowserTab* tab) {
         f.tab_count = tabs_.size();
         return f;
     };
-    const ui_life::UnloadVerdict v = ui_life::unload_verdict(facts_for(tab));
+    bool asked = false;
+    ui_life::UnloadVerdict v = ui_life::unload_verdict(facts_for(tab, false));
+    if (v == ui_life::UnloadVerdict::Pinned || v == ui_life::UnloadVerdict::PlayingAudio) {
+        // [gaps] A77: a pinned tab or one that plays sound is not refused: the user is asked first (the same modal dialog as
+        // "Forget this site"); the other rules (private, loading, split pane, only tab, unsaved input) still apply.
+        const std::string ask = ui_gaps::unload_ask_text(tab->pinned, webkit_web_view_is_playing_audio(tab->web_view) != 0);
+        if (!gaps_confirm(window_, "Unload tab", ask, "Unload tab") || !tab_alive(tab) || !tab->web_view) return;
+        asked = true;
+        v = ui_life::unload_verdict(facts_for(tab, true));
+    }
     if (v != ui_life::UnloadVerdict::Ok) { show_status_toast(ui_life::unload_refusal_text(v), 4000); return; }
-    eval_js_bool(tab->web_view, memory_saver_unsaved_js(), [this, facts_for](WebKitWebView* view, bool unsaved) {
+    eval_js_bool(tab->web_view, memory_saver_unsaved_js(), [this, facts_for, asked](WebKitWebView* view, bool unsaved) {
         BrowserTab* t = nullptr;
         for (const auto& x : tabs_) if (x->web_view == view) { t = x.get(); break; }
         if (!t) return;
         if (unsaved) { show_status_toast(ui_life::unsaved_input_refusal_text(), 5000); return; }
-        const ui_life::UnloadVerdict again = ui_life::unload_verdict(facts_for(t));  // the page may have changed meanwhile
+        const ui_life::UnloadVerdict again = ui_life::unload_verdict(facts_for(t, asked));  // the page may have changed meanwhile
         if (again != ui_life::UnloadVerdict::Ok) { show_status_toast(ui_life::unload_refusal_text(again), 4000); return; }
         if (t == current_tab_) {
             std::vector<bool> sleeping;
@@ -7100,13 +7139,15 @@ void BrowserApp::hover_card_show(BrowserTab* tab) {
     gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(tl), 3);
     gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tl), 36);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(hover_box_), tl, 0, 0, 0);
-    const std::string host = tab->uri.rfind("file://", 0) == 0 ? std::string("Local file") : uitabs::hover_host(tab->uri);
+    // [gaps] B51: the second line is the address (middle-ellipsised; a built-in page only by its name), else the host as before
+    std::string host = tab->uri.rfind("file://", 0) == 0 ? std::string("Local file") : uitabs::hover_host(tab->uri);
+    if (tab->uri.rfind("file://", 0) != 0) { const std::string addr = ui_gaps::tab_address_line(tab->uri); if (!addr.empty()) host = addr; }
     if (!host.empty()) {
         GtkWidget* hl = gtk_label_new(host.c_str());
         gtk_style_context_add_class(gtk_widget_get_style_context(hl), "menu-key");
         gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(hl), 0.0f);
         gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(hl), 3);
-        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(hl), 36);
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(hl), static_cast<gint>(ui_gaps::kTabAddressChars));  // [gaps] B51
         gtk_box_pack_start(reinterpret_cast<GtkBox*>(hover_box_), hl, 0, 0, 0);
     }
     if (tab->web_view && uitabs::hover_snapshot_allowed(tab->uri, tab->isolated, tab->tor_enabled || config_.tor_whole_browser)) {
@@ -7241,6 +7282,8 @@ void BrowserApp::update_tab_styles() {
         else gtk_style_context_remove_class(sc, "tab-split");
         if (t->pinned) gtk_style_context_add_class(sc, "tab-pinned");
         else gtk_style_context_remove_class(sc, "tab-pinned");
+        if (t->web_view && tab_extra(t->web_view).sleeping) gtk_style_context_add_class(sc, "tab-asleep");  // [gaps] A77: unloaded = dimmed label
+        else gtk_style_context_remove_class(sc, "tab-asleep");
         if (t->tor_enabled || config_.tor_whole_browser) {
             gtk_style_context_add_class(sc, "tab-tor");
             gtk_style_context_remove_class(sc, "tab-iso");

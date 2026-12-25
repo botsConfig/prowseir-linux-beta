@@ -6,6 +6,7 @@
 #include "../src/site_prefs.hpp"
 #include "../src/ui_keys.hpp"
 #include "../src/keybinds.hpp"
+#include "../src/ui_gaps.hpp"
 
 static int run_logic_b_site_prefs_tests() {
     using horeyeus::Perm;
@@ -763,6 +764,57 @@ static int run_logic_b_chip_hover_tests() {
     return 0;
 }
 
+// [gaps] A59 / A77 / B51 (and the later gaps items): pure helpers of src/ui_gaps.hpp and the autosave files they rely on.
+static int run_logic_b_gaps_tests() {
+    namespace gp = horeyeus::ui_gaps;
+    using namespace horeyeus;
+    // A77: the question differs by reason; nothing to ask for an ordinary tab
+    CHECK(gp::unload_ask_text(false, false).empty(), "A77: nothing to ask for a plain tab");
+    CHECK(gp::unload_ask_text(true, false).find("pinned") != std::string::npos, "A77: pinned wording");
+    CHECK(gp::unload_ask_text(false, true).find("sound") != std::string::npos, "A77: audio wording");
+    CHECK(gp::unload_ask_text(true, true).find("pinned") != std::string::npos && gp::unload_ask_text(true, true).find("sound") != std::string::npos,
+          "A77: both reasons named");
+    // B51: address line
+    CHECK(gp::tab_address_line("https://example.com/a?b=1") == "https://example.com/a?b=1", "B51: short address unchanged");
+    CHECK(gp::tab_address_line("https://user:secret@example.com/x") == "https://example.com/x", "B51: user and password dropped");
+    CHECK(gp::tab_address_line("https://user@example.com") == "https://example.com", "B51: user dropped");
+    CHECK(gp::tab_address_line("https://example.com/a@b") == "https://example.com/a@b", "B51: an @ in the path stays");
+    CHECK(gp::tab_address_line("horeyeus://passwords/?token=abc#x") == "horeyeus://passwords", "B51: built-in page only by its name");
+    CHECK(gp::tab_address_line("HOREYEUS://home/") == "horeyeus://home", "B51: built-in name, any case");
+    CHECK(gp::tab_address_line("data:text/html;base64,AAAA") == "data:", "B51: data: only the scheme");
+    CHECK(gp::tab_address_line("javascript:alert(1)") == "javascript:", "B51: javascript: only the scheme");
+    CHECK(gp::tab_address_line("").empty(), "B51: empty address");
+    {
+        const std::string long_url = "https://example.com/" + std::string(200, 'a') + "/END";
+        const std::string cut = gp::tab_address_line(long_url);
+        CHECK(cut.find("\xE2\x80\xA6") != std::string::npos, "B51: long address is cut with an ellipsis");
+        CHECK(cut.rfind("https://example.com", 0) == 0 && cut.size() >= 4 && cut.compare(cut.size() - 4, 4, "/END") == 0,
+              "B51: both ends of a long address stay visible");
+        CHECK(cut.size() <= 3 * horeyeus::ui_gaps::kTabAddressChars, "B51: bounded length");
+    }
+    CHECK(gp::tab_address_line("https://a.example/\x01\xE2\x80\xAE" "evil") == "https://a.example/evil", "B51: control and direction characters dropped");
+    // B51: plain tooltip
+    CHECK(gp::tab_tooltip_dash("Example", "https://example.com/") == "Example \xE2\x80\x94 https://example.com/", "B51: tooltip is 'title - address'");
+    CHECK(gp::tab_tooltip_dash("", "https://example.com/") == "https://example.com/", "B51: tooltip without a title is the address");
+    CHECK(gp::tab_tooltip_dash("https://example.com/", "https://example.com/") == "https://example.com/", "B51: title equal to the address once");
+    CHECK(gp::tab_tooltip_dash("Passwords", "horeyeus://passwords/?x=1") == "Passwords \xE2\x80\x94 horeyeus://passwords", "B51: built-in page tooltip by name");
+    CHECK(gp::tab_tooltip_dash("", "").empty(), "B51: nothing at all");
+    // A59: the autosave the menu entry reads. Newest first, and clearing removes every file.
+    {
+        const fs::path dir = test_tmp_path("gaps-autosave");
+        const std::string d = dir.string();
+        CHECK(!last_autosave(d).has_value(), "A59: no autosave in an empty directory (entry not shown)");
+        CHECK(autosave_session(d, {{"https://one.example/", "One", false}}), "A59: first autosave written");
+        CHECK(autosave_session(d, {{"https://two.example/", "Two", true}, {"https://three.example/", "Three", false}}), "A59: second autosave");
+        const auto last = last_autosave(d);
+        CHECK(last.has_value() && last->size() == 2 && (*last)[0].url == "https://two.example/" && (*last)[0].pinned, "A59: the newest autosave comes back");
+        CHECK(clear_autosaves(d) && !last_autosave(d).has_value(), "A59: clearing data removes the autosaves");
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
@@ -775,5 +827,6 @@ static int run_logic_b_tests() {
     if (run_logic_b_keys_tests() != 0) return 1;
     if (run_logic_b_wheel_markdown_tests() != 0) return 1;
     if (run_logic_b_chip_hover_tests() != 0) return 1;
+    if (run_logic_b_gaps_tests() != 0) return 1;
     return 0;
 }

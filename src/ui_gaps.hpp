@@ -1,0 +1,65 @@
+#pragma once
+
+// [gaps] Pure logic for the "gaps" wiring in browser_ui.cpp (A77, A86, B91, B51, A48, A65). No GTK calls here:
+// everything can be unit-tested (tests/test_logic_b.inc).
+
+#include "ui_keys.hpp"
+#include "ui_tabs.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace horeyeus {
+namespace ui_gaps {
+
+// ---- A77: ask before unloading a pinned tab or one that plays sound ----------------------------------------------------
+// The sentence of the confirmation dialog; "" when nothing needs asking.
+inline std::string unload_ask_text(bool pinned, bool playing_audio) {
+    if (pinned && playing_audio) return "This tab is pinned and playing sound. Unload it anyway?\nIt loads again when you select it.";
+    if (pinned) return "This tab is pinned. Unload it anyway?\nIt loads again when you select it.";
+    if (playing_audio) return "This tab is playing sound. Unload it anyway?\nThe sound stops, and the page loads again when you select it.";
+    return std::string();
+}
+
+// ---- B51: the address on the tab hover card and in the plain tooltip -----------------------------------------------------
+constexpr size_t kTabAddressChars = 48;
+
+// The address of a tab as one plain line for the hover card: no user name or password, control and direction characters
+// dropped, cut in the middle when longer than max_chars. A built-in horeyeus:// page shows only its name (never the rest of
+// the address: it can carry a token or a query), data: and javascript: addresses only their scheme. "" for an empty address.
+inline std::string tab_address_line(const std::string& url, size_t max_chars = kTabAddressChars) {
+    if (url.empty()) return std::string();
+    auto starts = [&](const char* p) { return uitabs::ascii_ieq_prefix(url, p); };
+    if (starts("horeyeus://")) {
+        const size_t b = std::string("horeyeus://").size();
+        const size_t e = url.find_first_of("/?#", b);
+        return link_hover_text("horeyeus://" + url.substr(b, e == std::string::npos ? std::string::npos : e - b), max_chars);
+    }
+    if (starts("data:")) return "data:";
+    if (starts("javascript:")) return "javascript:";
+    if (starts("blob:")) return "blob:";
+    std::string shown = url;
+    const size_t scheme = shown.find("://");
+    if (scheme != std::string::npos && scheme <= 12) {
+        const size_t b = scheme + 3;
+        const size_t e = shown.find_first_of("/?#", b);
+        const size_t at = shown.rfind('@', e == std::string::npos ? std::string::npos : e);
+        if (at != std::string::npos && at >= b && (e == std::string::npos || at < e)) shown.erase(b, at + 1 - b);  // user:password@
+    }
+    return link_hover_text(shown, max_chars);
+}
+
+// Plain tooltip (animations off): "title - address". Only the address when there is no title or it is the address.
+inline std::string tab_tooltip_dash(const std::string& title, const std::string& url) {
+    const std::string t = uitabs::plain_line(title, uitabs::kTooltipTitleChars);
+    const std::string a = tab_address_line(url);
+    if (t.empty()) return a;
+    if (a.empty() || t == a || t == uitabs::plain_line(url, uitabs::kTooltipTitleChars)) return t;
+    return t + " \xE2\x80\x94 " + a;
+}
+
+}  // namespace ui_gaps
+}  // namespace horeyeus
