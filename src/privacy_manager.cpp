@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <map>
@@ -309,6 +310,45 @@ std::string cookies_to_json(const std::vector<CookieRow>& rows) {
     return out;
 }
 
+// ==================== DELETE ON EXIT ====================
+namespace {
+
+std::string purge_key(const std::string& raw) {
+    size_t a = 0, b = raw.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
+    std::string s = raw.substr(a, b - a);
+    if (s.rfind("*.", 0) == 0) s.erase(0, 2);
+    if (s.find("://") != std::string::npos) {
+        const std::string h = PrivacyManager::extract_site_host(s);
+        if (!h.empty()) s = h;
+    }
+    std::string k = trim_dot(s);
+    if (k.rfind("www.", 0) == 0 && k.size() > 4) k.erase(0, 4);
+    return k;
+}
+
+} // namespace
+
+std::vector<std::string> sites_to_purge(const std::vector<std::string>& sites_with_data,
+                                        const std::vector<std::string>& keep) {
+    std::vector<std::string> keys;
+    for (const auto& k : keep) {
+        std::string key = purge_key(k);
+        if (!key.empty()) keys.push_back(std::move(key));
+    }
+    std::vector<std::string> out;
+    for (const auto& site : sites_with_data) {
+        const std::string key = purge_key(site);
+        bool kept = false;
+        for (const auto& k : keys) {
+            if (!key.empty() && host_matches_suffix(key, k)) { kept = true; break; }
+        }
+        if (!kept) out.push_back(site);
+    }
+    return out;
+}
+
 // ==================== TRACKER CLASSIFICATION ====================
 bool PrivacyManager::is_tracker_domain(const std::string& raw_host) {
     const std::string host = trim_dot(raw_host);
@@ -484,6 +524,116 @@ size_t PrivacyManager::clear_history_since(int64_t since_unix) {
     if (removed == 0) return 0;
     history_ = std::move(kept);
     history_times_ = std::move(kept_times);
+    persist_history();
+    return removed;
+}
+
+namespace {
+
+std::string iso_utc(int64_t t) {
+    if (t <= 0) return "";
+    // civil-from-days (Howard Hinnant), valid for the whole proleptic Gregorian range used here.
+    int64_t days = t / 86400;
+    const int64_t rem = t % 86400;
+    days += 719468;
+    const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+    const int64_t doe = days - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = yoe + era * 400;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153;
+    const int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    const int64_t m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) ++y;
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ", static_cast<long long>(y),
+                  static_cast<long long>(m), static_cast<long long>(d), static_cast<long long>(rem / 3600),
+                  static_cast<long long>((rem % 3600) / 60), static_cast<long long>(rem % 60));
+    return buf;
+}
+
+std::string csv_field(const std::string& s) {
+    if (s.find_first_of(",\"\r\n") == std::string::npos) return s;
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"') out += "\"\"";
+        else out.push_back(c);
+    }
+    out += "\"";
+    return out;
+}
+
+std::string html_escape_text(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool linkable_scheme(const std::string& url) {
+    const std::string low = lower_str(url.substr(0, 8));
+    return low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0 || low.rfind("file://", 0) == 0;
+}
+
+} // namespace
+
+std::string PrivacyManager::export_history_csv() const {
+    std::string out = "url,visited_at\r\n";
+    for (size_t k = history_.size(); k-- > 0;) {
+        out += csv_field(history_[k]) + "," + iso_utc(history_time(k)) + "\r\n";
+    }
+    return out;
+}
+
+std::string PrivacyManager::export_history_html() const {
+    std::string out =
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>History</title></head><body>\n"
+        "<h1>History</h1>\n<ul>\n";
+    for (size_t k = history_.size(); k-- > 0;) {
+        const std::string& u = history_[k];
+        const std::string esc = html_escape_text(u);
+        out += "<li>";
+        if (linkable_scheme(u)) out += "<a href=\"" + esc + "\" rel=\"noreferrer\">" + esc + "</a>";
+        else out += esc;
+        const std::string when = iso_utc(history_time(k));
+        if (!when.empty()) out += " <small>" + when + "</small>";
+        out += "</li>\n";
+    }
+    out += "</ul>\n</body></html>\n";
+    return out;
+}
+
+size_t PrivacyManager::remove_history_for_host(const std::string& host) {
+    auto key = [](const std::string& h) {
+        std::string k = trim_dot(h);
+        if (k.rfind("www.", 0) == 0 && k.size() > 4) k.erase(0, 4);
+        return k;
+    };
+    const std::string target = key(extract_site_host(host).empty() ? host : extract_site_host(host));
+    if (target.empty()) return 0;
+    history_times_.resize(history_.size(), 0);
+    size_t w = 0;
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const std::string h = key(extract_site_host(history_[i]));
+        if (!h.empty() && host_matches_suffix(h, target)) continue;
+        if (w != i) {
+            history_[w] = std::move(history_[i]);
+            history_times_[w] = history_times_[i];
+        }
+        ++w;
+    }
+    const size_t removed = history_.size() - w;
+    if (removed == 0) return 0;
+    history_.resize(w);
+    history_times_.resize(w);
     persist_history();
     return removed;
 }

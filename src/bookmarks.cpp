@@ -79,6 +79,7 @@ std::string BookmarkManager::now_timestamp() {
 // ==================== LOAD AND SAVE ====================
 bool BookmarkManager::init(const std::string& custom_dir) {
     pages_.clear();
+    last_removed_.reset();
     if (!custom_dir.empty()) {
         storage_dir_ = custom_dir;
     } else {
@@ -103,6 +104,14 @@ void BookmarkManager::load() {
         b.title = cols[1];
         b.added_at = cols[2];
         if (cols.size() >= 4) b.folder = clean_folder_name(cols[3]);
+        if (cols.size() >= 5) {
+            std::string kw;
+            if (normalize_keyword(cols[4], kw) && !kw.empty()) {
+                bool taken = false;
+                for (const auto& o : pages_) if (o.keyword == kw) { taken = true; break; }
+                if (!taken) b.keyword = kw;
+            }
+        }
         pages_.push_back(std::move(b));
     }
 }
@@ -116,7 +125,11 @@ void BookmarkManager::save_pages() const {
             << sanitize_field(b.title) << '\t'
             << sanitize_field(b.added_at);
         // Old builds read three columns and ignore any further one, so the folder column is only written when set.
-        if (!b.folder.empty()) out << '\t' << sanitize_field(b.folder);
+        // The keyword is a 5th column, written (after a possibly empty folder column) only when set. An older build
+        // reads the first three columns and ignores the rest, so old builds still load these files but drop folders
+        // and keywords the next time they save.
+        if (!b.folder.empty() || !b.keyword.empty()) out << '\t' << sanitize_field(b.folder);
+        if (!b.keyword.empty()) out << '\t' << sanitize_field(b.keyword);
         out << '\n';
     }
 }
@@ -141,10 +154,33 @@ bool BookmarkManager::add_or_update_page(const std::string& url, const std::stri
 }
 
 bool BookmarkManager::remove_page(const std::string& url) {
-    auto it = std::remove_if(pages_.begin(), pages_.end(),
-                             [&](const PageBookmark& b) { return b.url == url; });
-    if (it == pages_.end()) return false;
-    pages_.erase(it, pages_.end());
+    size_t first = pages_.size();
+    for (size_t i = 0; i < pages_.size(); ++i) {
+        if (pages_[i].url == url) { first = i; break; }
+    }
+    if (first == pages_.size()) return false;
+    last_removed_ = Removed{pages_[first], first};
+    pages_.erase(std::remove_if(pages_.begin(), pages_.end(),
+                                [&](const PageBookmark& b) { return b.url == url; }),
+                 pages_.end());
+    save_pages();
+    return true;
+}
+
+bool BookmarkManager::restore_last_removed() {
+    if (!last_removed_) return false;
+    for (const auto& b : pages_) {
+        if (b.url == last_removed_->bookmark.url) return false;
+    }
+    PageBookmark bm = last_removed_->bookmark;
+    if (!bm.keyword.empty()) {
+        for (const auto& b : pages_) {
+            if (b.keyword == bm.keyword) { bm.keyword.clear(); break; }
+        }
+    }
+    const size_t at = std::min(last_removed_->index, pages_.size());
+    pages_.insert(pages_.begin() + static_cast<std::ptrdiff_t>(at), std::move(bm));
+    last_removed_.reset();
     save_pages();
     return true;
 }
@@ -194,6 +230,111 @@ bool BookmarkManager::move_to_folder(const std::string& url, const std::string& 
     return false;
 }
 
+std::string BookmarkManager::equivalence_key(const std::string& url) {
+    size_t rest = 0;
+    auto starts_ci = [&](const char* p) {
+        const size_t n = std::char_traits<char>::length(p);
+        if (url.size() < n) return false;
+        for (size_t i = 0; i < n; ++i) {
+            char c = url[i];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (c != p[i]) return false;
+        }
+        return true;
+    };
+    if (starts_ci("https://")) rest = 8;
+    else if (starts_ci("http://")) rest = 7;
+    else return url;  // other schemes: exact match only
+    const size_t auth_end = url.find_first_of("/?#", rest);
+    std::string host = url.substr(rest, auth_end == std::string::npos ? std::string::npos : auth_end - rest);
+    for (char& c : host) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (host.rfind("www.", 0) == 0 && host.size() > 4) host.erase(0, 4);
+    std::string tail = auth_end == std::string::npos ? std::string() : url.substr(auth_end);
+    const size_t frag = tail.find('#');
+    if (frag != std::string::npos) tail.erase(frag);
+    const size_t q = tail.find('?');
+    std::string path = q == std::string::npos ? tail : tail.substr(0, q);
+    const std::string query = q == std::string::npos ? std::string() : tail.substr(q);
+    if (!path.empty() && path.back() == '/') path.pop_back();
+    return "web://" + host + path + query;
+}
+
+const PageBookmark* BookmarkManager::find_equivalent(const std::string& url) const {
+    for (const auto& b : pages_) {
+        if (b.url == url) return &b;
+    }
+    const std::string key = equivalence_key(url);
+    for (const auto& b : pages_) {
+        if (equivalence_key(b.url) == key) return &b;
+    }
+    return nullptr;
+}
+
+bool BookmarkManager::normalize_keyword(const std::string& in, std::string& out) {
+    std::string t;
+    for (char c : in) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) {
+            return false;
+        }
+        t.push_back(c);
+    }
+    if (t.size() > kMaxKeywordChars) return false;
+    out = t;
+    return true;
+}
+
+bool BookmarkManager::set_keyword(const std::string& url, const std::string& keyword) {
+    std::string kw;
+    if (!normalize_keyword(keyword, kw)) return false;
+    PageBookmark* target = nullptr;
+    for (auto& b : pages_) {
+        if (b.url == url) target = &b;
+        else if (!kw.empty() && b.keyword == kw) return false;
+    }
+    if (!target) return false;
+    target->keyword = kw;
+    save_pages();
+    return true;
+}
+
+std::optional<std::string> BookmarkManager::expand_keyword(const std::string& typed) const {
+    auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    size_t a = 0, b = typed.size();
+    while (a < b && is_ws(typed[a])) ++a;
+    while (b > a && is_ws(typed[b - 1])) --b;
+    size_t sp = a;
+    while (sp < b && !is_ws(typed[sp])) ++sp;
+    std::string kw;
+    if (sp == a || !normalize_keyword(typed.substr(a, sp - a), kw) || kw.empty()) return std::nullopt;
+    size_t r = sp;
+    while (r < b && is_ws(typed[r])) ++r;
+    const std::string rest = typed.substr(r, b - r);
+    for (const auto& bm : pages_) {
+        if (bm.keyword != kw) continue;
+        if (bm.url.find("%s") == std::string::npos) {
+            if (!rest.empty()) return std::nullopt;
+            return bm.url;
+        }
+        if (rest.empty()) return std::nullopt;
+        static const char* kHex = "0123456789ABCDEF";
+        std::string enc;
+        for (unsigned char c : rest) {
+            if (std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') enc.push_back(static_cast<char>(c));
+            else { enc.push_back('%'); enc.push_back(kHex[c >> 4]); enc.push_back(kHex[c & 15]); }
+        }
+        std::string out;
+        for (size_t i = 0; i < bm.url.size(); ++i) {
+            if (bm.url[i] == '%' && i + 1 < bm.url.size() && bm.url[i + 1] == 's') { out += enc; ++i; }
+            else out.push_back(bm.url[i]);
+        }
+        return out;
+    }
+    return std::nullopt;
+}
+
 bool BookmarkManager::update(const std::string& old_url, const std::string& title, const std::string& new_url) {
     size_t a = 0, b = new_url.size();
     auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
@@ -229,6 +370,26 @@ std::string BookmarkManager::export_all_text() const {
         out << "[BOOKMARK] " << p.title << " — " << p.url << " (" << p.added_at << ")\n";
     }
     return out.str();
+}
+
+// ==================== DUPLICATE FINDER ====================
+std::vector<std::vector<std::string>> find_duplicate_bookmarks(const BookmarkManager& manager) {
+    std::vector<std::vector<std::string>> groups;
+    std::vector<std::string> keys;  // key of each group, same index
+    for (const auto& b : manager.page_bookmarks()) {
+        const std::string key = BookmarkManager::equivalence_key(b.url);
+        size_t g = 0;
+        while (g < keys.size() && keys[g] != key) ++g;
+        if (g == keys.size()) {
+            keys.push_back(key);
+            groups.emplace_back();
+        }
+        groups[g].push_back(b.url);
+    }
+    groups.erase(std::remove_if(groups.begin(), groups.end(),
+                                [](const std::vector<std::string>& g) { return g.size() < 2; }),
+                 groups.end());
+    return groups;
 }
 
 // ==================== HTML BOOKMARK IMPORT ====================

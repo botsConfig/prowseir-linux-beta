@@ -1,6 +1,7 @@
 #pragma once
 // Declares the page bookmark record and BookmarkManager.
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,7 @@ struct PageBookmark {
     std::string title;
     std::string added_at;
     std::string folder;  // empty = top level; stored as an optional 4th TSV column
+    std::string keyword;  // empty = none; 1..20 of a-z0-9-, unique; optional 5th TSV column
 };
 
 class BookmarkManager {
@@ -20,6 +22,12 @@ public:
 
     bool add_or_update_page(const std::string& url, const std::string& title);
     bool remove_page(const std::string& url);
+    // Undo for remove_page: the last removed bookmark (all fields and its list index) is kept in memory only.
+    // restore_last_removed() puts it back at its old index (the end if the list got shorter) and returns true;
+    // false when nothing is stored or a bookmark with that URL exists again (the stored one is kept then). A
+    // keyword that another bookmark took meanwhile is dropped on restore. Success clears the stored bookmark.
+    bool can_restore() const { return last_removed_.has_value(); }
+    bool restore_last_removed();
     bool is_bookmarked(const std::string& url) const;
     const std::vector<PageBookmark>& page_bookmarks() const { return pages_; }
 
@@ -37,6 +45,24 @@ public:
     // (after trimming), a new_url with control characters, or a new_url that another bookmark already uses.
     bool update(const std::string& old_url, const std::string& title, const std::string& new_url);
 
+    // First bookmark whose URL equals `url` apart from: http vs https, a leading "www." on the host, host case, a
+    // trailing slash on the path, and a #fragment. The query string must match exactly. An exact match wins over an
+    // equivalent one. Only http(s) URLs are normalised; any other URL must match exactly. is_bookmarked() is unchanged.
+    const PageBookmark* find_equivalent(const std::string& url) const;
+    // The comparison key behind find_equivalent (equal keys = equivalent URLs).
+    static std::string equivalence_key(const std::string& url);
+
+    // Keywords (omnibox shortcuts). A keyword is 1..kMaxKeywordChars characters of a-z, 0-9 and '-', lower-cased on
+    // input and unique across bookmarks. set_keyword("" ) clears it. False for an unknown url, an invalid keyword or
+    // a keyword another bookmark already has (setting the same keyword on the same bookmark is fine).
+    static constexpr size_t kMaxKeywordChars = 20;
+    static bool normalize_keyword(const std::string& in, std::string& out);
+    bool set_keyword(const std::string& url, const std::string& keyword);
+    // "wiki rust lang" -> URL of the bookmark with keyword "wiki", every "%s" replaced by the percent-encoded rest
+    // ("rust%20lang"). A keyword bookmark without "%s" opens as it is when the keyword is typed alone. nullopt when no
+    // keyword matches, when a "%s" bookmark gets no query, or when a bookmark without "%s" gets extra text.
+    std::optional<std::string> expand_keyword(const std::string& typed) const;
+
     std::string export_all_text() const;
     const std::string& storage_dir() const { return storage_dir_; }
 
@@ -48,7 +74,17 @@ private:
 
     std::string storage_dir_;
     std::vector<PageBookmark> pages_;
+    struct Removed {
+        PageBookmark bookmark;
+        size_t index = 0;
+    };
+    std::optional<Removed> last_removed_;
 };
+
+// ==================== DUPLICATE FINDER ====================
+// Groups of two or more bookmark URLs that are equivalent under BookmarkManager::find_equivalent's rule. Each group
+// lists its URLs in saved order; groups are ordered by the saved position of their first member.
+std::vector<std::vector<std::string>> find_duplicate_bookmarks(const BookmarkManager& manager);
 
 // ==================== HTML BOOKMARK IMPORT ====================
 // Parses the Netscape bookmark export format written by every browser (<DT><H3>Folder</H3><DL> ... <DT><A HREF=...>).

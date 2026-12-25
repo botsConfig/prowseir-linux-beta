@@ -47,6 +47,14 @@ std::vector<std::pair<std::string, std::vector<CookieRow>>> group_cookies_by_sit
 // to embed in a script block.
 std::string cookies_to_json(const std::vector<CookieRow>& rows);
 
+// Delete-cookies-on-exit helper: returns the entries of `sites_with_data` (original strings, original order) that
+// are NOT covered by `keep`. A keep entry covers its own host and every subdomain of it; entries are compared
+// case-insensitively with whitespace, a leading "." or "*." and a leading "www." ignored, and a full URL is reduced
+// to its host. Empty keep entries are ignored; an empty keep list returns every site. notexample.com is not
+// covered by example.com.
+std::vector<std::string> sites_to_purge(const std::vector<std::string>& sites_with_data,
+                                        const std::vector<std::string>& keep);
+
 // ==================== PRIVACY MANAGER ====================
 class PrivacyManager {
 public:
@@ -82,6 +90,15 @@ public:
     size_t clear_history_since(int64_t since_unix);
     // Removes all entries for exactly this URL and persists. Returns true if anything was removed.
     bool remove_history_entry(const std::string& url);
+    // "Forget this site": removes every entry whose host equals `host` or is a subdomain of it (case-insensitive,
+    // a leading "www." on either side is ignored; notexample.com is not a subdomain of example.com), persists, and
+    // returns how many entries were removed. Entries without an http(s) host (file:, about:) are never touched.
+    size_t remove_history_for_host(const std::string& host);
+    // Export, newest first. CSV: header "url,visited_at", CRLF line ends, RFC 4180 quoting, visited_at as ISO 8601 UTC
+    // ("2023-11-14T22:13:20Z") or empty when unknown. HTML: a minimal standalone page (no script, no external
+    // resources); every value is escaped and only http, https and file URLs become links.
+    std::string export_history_csv() const;
+    std::string export_history_html() const;
     // Visit time (unix seconds) of history()[i], parallel to history(); 0 = unknown (old entry).
     int64_t history_time(size_t index) const { return index < history_times_.size() ? history_times_[index] : 0; }
     const std::vector<int64_t>& history_times() const { return history_times_; }
