@@ -27,6 +27,7 @@ struct Action {
 inline const std::vector<Action>& actions() {
     static const std::vector<Action> k = {
         {"tab_switcher", "Tab switcher with previews", {"shift_r"}},
+        {"tab_search", "Search open tabs", {"ctrl+shift+e"}},  // [tabs] A54
         {"new_tab", "New tab", {"ctrl+t"}},
         {"new_window", "New window", {"ctrl+n"}},
         {"new_iso_tab", "New isolated tab", {"ctrl+alt+i"}},

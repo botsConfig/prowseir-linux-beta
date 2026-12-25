@@ -7,6 +7,9 @@
 #include "../src/vault.hpp"
 #include "../src/data_import.hpp"
 #include "../src/passkeys_openssl.hpp"
+#include "../src/ui_tabs.hpp"
+#include "../src/tab_groups.hpp"
+#include "../src/keybinds.hpp"
 
 #include <set>
 
@@ -541,11 +544,185 @@ static int logic_a_totp_storage_tests() {
     return 0;
 }
 
+// [tabs] B51 A45 A96 A54: tab strip text helpers, drops and tab search (src/ui_tabs.hpp).
+static int logic_a_ui_tabs_tests() {
+    using namespace horeyeus;
+    namespace ut = horeyeus::uitabs;
+    // plain_line: one line, no control or direction characters, cut with an ellipsis.
+    CHECK(ut::plain_line("  a\tb\nc\r\n d  ", 50) == "a b c d", "tabs: plain_line folds whitespace");
+    CHECK(ut::plain_line("", 5).empty(), "tabs: plain_line empty");
+    CHECK(ut::plain_line(std::string("a\0b", 3), 10) == "a b", "tabs: plain_line NUL is a space");
+    CHECK(ut::plain_line("abcdefghij", 10) == "abcdefghij", "tabs: plain_line exact fit is not cut");
+    CHECK(ut::plain_line("abcdefghijk", 10) == "abcdefghi\xE2\x80\xA6", "tabs: plain_line cut ends in an ellipsis");
+    CHECK(ut::plain_line("a\xE2\x80\xAE" "b", 10) == "ab", "tabs: plain_line drops RLO");
+    CHECK(ut::plain_line("a\xE2\x81\xA7" "b", 10) == "ab", "tabs: plain_line drops RLI");
+    CHECK(ut::plain_line("a\xC2\x85" "b", 10) == "a b", "tabs: plain_line C1 control is a space");
+    CHECK(ut::plain_line("a\xFF" "b", 10) == "a\xEF\xBF\xBD" "b", "tabs: plain_line invalid UTF-8 becomes U+FFFD");
+    CHECK(ut::plain_line("a\xE2\x82", 10) == "a\xEF\xBF\xBD\xEF\xBF\xBD", "tabs: plain_line truncated sequence");
+    {
+        // 60 two-byte letters cut at 50 characters never splits a character.
+        std::string s;
+        for (int i = 0; i < 60; ++i) s += "\xC3\xA4";
+        const std::string cut = ut::plain_line(s, 50);
+        size_t n = 0;
+        for (unsigned char c : cut) if ((c & 0xC0) != 0x80) ++n;
+        CHECK(n == 50 && cut.size() == 49 * 2 + 3 && cut.compare(cut.size() - 3, 3, "\xE2\x80\xA6") == 0,
+              "tabs: plain_line cuts on a character boundary");
+    }
+    CHECK(ut::plain_line("<b>x</b> &amp; _y_", 50) == "<b>x</b> &amp; _y_", "tabs: markup stays literal text");
+
+    // B51: tooltip is title + URL as plain text.
+    CHECK(ut::tab_tooltip("Title", "https://a.test/x") == "Title\nhttps://a.test/x", "tabs: tooltip title and url");
+    CHECK(ut::tab_tooltip("", "https://a.test/x") == "https://a.test/x", "tabs: tooltip without title");
+    CHECK(ut::tab_tooltip("https://a.test/x", "https://a.test/x") == "https://a.test/x", "tabs: tooltip same title and url");
+    CHECK(ut::tab_tooltip("T", "") == "T", "tabs: tooltip without url");
+    CHECK(ut::tab_tooltip("<big>T</big>\nline2", "u") == "<big>T</big> line2\nu", "tabs: tooltip title is one line, no markup handling");
+    CHECK(ut::tab_tooltip(std::string(1000, 'x'), "u").size() <= 3 * ut::kTooltipTitleChars + 3, "tabs: tooltip title is capped");
+    CHECK(ut::tab_tooltip("T", std::string(5000, 'y')).size() < 2 + 3 * ut::kTooltipUrlChars + 8, "tabs: tooltip url is capped");
+
+    // A45: recently closed labels.
+    CHECK(ut::recent_label("Hello", "https://a.test/") == "Hello", "tabs: recent label is the title");
+    CHECK(ut::recent_label("", "https://a.test/") == "https://a.test/", "tabs: recent label falls back to the url");
+    CHECK(ut::recent_label("", "") == "(untitled)", "tabs: recent label with nothing");
+    CHECK(ut::recent_label(std::string(80, 'a'), "u") == std::string(49, 'a') + "\xE2\x80\xA6", "tabs: recent label cut to 50 characters");
+    CHECK(ut::recent_label("a_b <i>c</i>", "u") == "a_b <i>c</i>", "tabs: recent label keeps markup and underscores literal");
+    CHECK(ut::kRecentMenuEntries == 10, "tabs: recent menu has 10 entries");
+
+    // A96: drop classification.
+    using K = ut::DropAction::Kind;
+    {
+        auto a = ut::classify_drop("https://example.com/a?b=1");
+        CHECK(a.kind == K::OpenUrl && a.value == "https://example.com/a?b=1", "tabs: drop https opens");
+        a = ut::classify_drop("HTTP://Example.com");
+        CHECK(a.kind == K::OpenUrl && a.value == "HTTP://Example.com", "tabs: drop scheme is case-insensitive");
+        a = ut::classify_drop("file:///home/u/doc.pdf");
+        CHECK(a.kind == K::OpenUrl, "tabs: drop file url opens");
+        a = ut::classify_drop("# comment\r\nhttps://a.test/\r\nhttps://b.test/\r\n");
+        CHECK(a.kind == K::OpenUrl && a.value == "https://a.test/", "tabs: uri-list opens its first address");
+        a = ut::classify_drop("  https://a.test/  \n");
+        CHECK(a.kind == K::OpenUrl && a.value == "https://a.test/", "tabs: drop address is trimmed");
+        a = ut::classify_drop("javascript:alert(1)");
+        CHECK(a.kind == K::Search && a.value == "javascript:alert(1)", "tabs: drop javascript: is searched, never opened");
+        a = ut::classify_drop("data:text/html,<script>x</script>");
+        CHECK(a.kind == K::Search, "tabs: drop data: is searched");
+        a = ut::classify_drop("horeyeus://settings/");
+        CHECK(a.kind == K::Search, "tabs: drop internal page is searched");
+        a = ut::classify_drop("ftp://a.test/f");
+        CHECK(a.kind == K::Search, "tabs: drop ftp is searched");
+        a = ut::classify_drop("https://");
+        CHECK(a.kind == K::Search, "tabs: drop bare scheme is searched");
+        a = ut::classify_drop("https://a.test/ and more words");
+        CHECK(a.kind == K::Search && a.value == "https://a.test/ and more words", "tabs: drop address followed by words is text");
+        a = ut::classify_drop("rust borrow checker");
+        CHECK(a.kind == K::Search && a.value == "rust borrow checker", "tabs: drop text is searched");
+        a = ut::classify_drop("line one\nline two");
+        CHECK(a.kind == K::Search && a.value == "line one line two", "tabs: multi-line text becomes one search");
+        a = ut::classify_drop("");
+        CHECK(a.kind == K::None, "tabs: empty drop does nothing");
+        a = ut::classify_drop(" \n\t \r\n");
+        CHECK(a.kind == K::None, "tabs: blank drop does nothing");
+        a = ut::classify_drop("# only a comment");
+        CHECK(a.kind == K::None, "tabs: comment-only drop does nothing");
+        a = ut::classify_drop(std::string(100000, 'q'));
+        CHECK(a.kind == K::Search && a.value.size() <= 3 * ut::kDropSearchMaxChars, "tabs: long text is capped");
+        a = ut::classify_drop("https://a.test/" + std::string(5000, 'p'));
+        CHECK(a.kind == K::Search, "tabs: over-long address is not opened");
+        a = ut::classify_drop(std::string("https://a.test/\x01x", 17));
+        CHECK(a.kind == K::Search, "tabs: control character in an address is not opened");
+        a = ut::classify_drop("<script>alert(1)</script>");
+        CHECK(a.kind == K::Search && a.value == "<script>alert(1)</script>", "tabs: markup is plain search text");
+    }
+
+    // A54: ranking.
+    {
+        std::vector<ut::TabEntry> t = {
+            {"Inbox - Mail", "https://mail.example.com/"},
+            {"Rust Programming Language", "https://www.rust-lang.org/"},
+            {"New Tab", "horeyeus://home/"},
+            {"Docs", "https://docs.rs/"},
+        };
+        auto all = ut::rank_tabs("", t);
+        CHECK(all == std::vector<size_t>({0, 1, 2, 3}), "tabs: empty query lists every tab in strip order");
+        auto r = ut::rank_tabs("rust", t);
+        CHECK(!r.empty() && r[0] == 1, "tabs: rust finds the rust tab first");
+        r = ut::rank_tabs("zzzz", t);
+        CHECK(r.empty(), "tabs: no match gives nothing");
+        r = ut::rank_tabs("mail", t);
+        CHECK(!r.empty() && r[0] == 0, "tabs: title match ranks first");
+        r = ut::rank_tabs("docs.rs", t);
+        CHECK(!r.empty() && r[0] == 3, "tabs: address match finds the tab");
+        r = ut::rank_tabs("RUST", t);
+        CHECK(!r.empty() && r[0] == 1, "tabs: query is case-insensitive");
+        std::vector<ut::TabEntry> many;
+        for (int i = 0; i < 200; ++i) many.push_back({"Tab " + std::to_string(i), "https://x.test/" + std::to_string(i)});
+        CHECK(ut::rank_tabs("", many).size() == ut::kTabSearchMaxResults, "tabs: result list is capped");
+        CHECK(ut::rank_tabs("", many, 7).size() == 7, "tabs: explicit cap");
+        std::vector<ut::TabEntry> tie = {{"abc", ""}, {"abc", ""}};
+        CHECK(ut::rank_tabs("abc", tie) == std::vector<size_t>({0, 1}), "tabs: equal scores keep strip order");
+    }
+
+    // A55: groups.
+    CHECK(ut::group_chip_label("") == "Group" && ut::group_chip_label("  \n ") == "Group", "tabs: unnamed group chip");
+    CHECK(ut::group_chip_label("Work") == "Work", "tabs: chip shows the name");
+    CHECK(ut::group_chip_label("A very long group name indeed") == "A very long gro\xE2\x80\xA6", "tabs: chip name cut to 16");
+    CHECK(ut::group_chip_label("<b>x</b>") == "<b>x</b>", "tabs: chip name is plain text");
+    CHECK(ut::clean_group_name(" a\tb\n") == "a b", "tabs: group name is one line");
+    CHECK(ut::group_join_slot(5, {}) == 5, "tabs: join slot without other tabs stays");
+    CHECK(ut::group_join_slot(5, {1, 2}) == 3, "tabs: tab from the right goes behind the group");
+    CHECK(ut::group_join_slot(0, {2, 3}) == 3, "tabs: tab from the left goes to the last slot of the group");
+    CHECK(ut::group_join_slot(2, {1, 3}) == 3, "tabs: tab between the group's tabs");
+    CHECK(ut::group_tab_visible(false, false, false), "tabs: expanded group shows every tab");
+    CHECK(ut::group_tab_visible(true, true, false) && ut::group_tab_visible(true, false, true), "tabs: collapsed group keeps first and current tab");
+    CHECK(!ut::group_tab_visible(true, false, false), "tabs: collapsed group hides the others");
+    {
+        std::vector<ut::SessionTabInfo> strip = {{10, false, true}, {11, true, true}, {12, false, false}, {13, false, true}, {14, true, true}};
+        CHECK(ut::session_order(strip) == std::vector<uint64_t>({11, 14, 10, 13}), "tabs: session order is pinned first, unsaveable tabs left out");
+        std::vector<ut::SessionTabInfo> many;
+        for (uint64_t i = 1; i <= 150; ++i) many.push_back({i, false, true});
+        CHECK(ut::session_order(many).size() == 100, "tabs: session order is capped at 100");
+        // groups go through serialize_by_position / parse_by_position with that order
+        TabGroups g;
+        const int a = g.create("Work");
+        g.assign(10, a);
+        g.assign(13, a);
+        const std::string text = g.serialize_by_position(ut::session_order(strip));
+        TabGroups back = TabGroups::parse_by_position(text, {101, 102, 103, 104});
+        CHECK(back.tabs_in(back.groups().front()) == std::vector<uint64_t>({103, 104}) && back.name(back.groups().front()) == "Work",
+              "tabs: groups survive a session round trip by position");
+    }
+    // A75: hover card.
+    CHECK(ut::kHoverCardDelayMs == 600, "tabs: hover card delay");
+    CHECK(ut::hover_snapshot_allowed("https://a.test/", false, false), "tabs: snapshot of a normal web tab");
+    CHECK(ut::hover_snapshot_allowed("file:///x.html", false, false), "tabs: snapshot of a local file");
+    CHECK(!ut::hover_snapshot_allowed("https://a.test/", true, false), "tabs: no snapshot for an isolated tab");
+    CHECK(!ut::hover_snapshot_allowed("https://a.test/", false, true), "tabs: no snapshot for a Tor tab");
+    for (const char* u : {"horeyeus://passwords/", "horeyeus://passkeys/", "horeyeus://account/", "horeyeus://ai/", "horeyeus://home/",
+                          "about:blank", "data:text/html,x", "javascript:1", ""})
+        CHECK(!ut::hover_snapshot_allowed(u, false, false), "tabs: no snapshot for an internal or odd address");
+    CHECK(ut::hover_host("https://user:pw@www.example.com:8080/a/b?c#d") == "www.example.com", "tabs: hover host without user and port");
+    CHECK(ut::hover_host("https://example.com") == "example.com", "tabs: hover host without path");
+    CHECK(ut::hover_host("file:///x.html").empty() && ut::hover_host("about:blank").empty(), "tabs: no host for files");
+    CHECK(ut::hover_host("http://[::1]:80/") == "[::1]:80", "tabs: ipv6 host kept as written");
+    CHECK(ut::hover_snapshot_fresh(0) && ut::hover_snapshot_fresh(29) && !ut::hover_snapshot_fresh(30) && !ut::hover_snapshot_fresh(-1),
+          "tabs: snapshot cache lasts 30 seconds");
+    // Keybind: tab_search exists, is Ctrl+Shift+E and clashes with nothing.
+    {
+        const keybinds::Action* a = keybinds::find_action("tab_search");
+        CHECK(a != nullptr && a->defaults.size() == 1 && a->defaults[0] == "ctrl+shift+e", "tabs: tab_search defaults to Ctrl+Shift+E");
+        int uses = 0;
+        for (const auto& act : keybinds::actions())
+            for (const auto& c : act.defaults) if (c == "ctrl+shift+e") ++uses;
+        CHECK(uses == 1, "tabs: Ctrl+Shift+E is bound to one action only");
+    }
+    return 0;
+}
+
 static int run_logic_a_tests() {
     if (logic_a_find_tests() != 0) return 1;
     if (logic_a_closed_tests() != 0) return 1;
     if (logic_a_password_tests() != 0) return 1;
     if (logic_a_vault_tests() != 0) return 1;
     if (logic_a_totp_storage_tests() != 0) return 1;
+    if (logic_a_ui_tabs_tests() != 0) return 1;  // [tabs]
     return 0;
 }
