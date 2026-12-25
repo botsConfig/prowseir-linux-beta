@@ -804,6 +804,7 @@ struct TabExtra {
     // unloaded. An unloaded view shows about:blank; `state` keeps its back/forward list for the wake-up.
     int64_t last_active = 0;
     int64_t last_pw_ms = 0;       // password-generate: from the page, rate limit
+    int64_t last_gesture_ms = 0;  // [save] A81: gesture:* from the page, rate limit (one per 300 ms)
     int64_t picker_until_ms = 0;  // the element picker was started from the menu: hide-element: is accepted until then
     bool sleeping = false;
     WebKitWebViewSessionState* state = nullptr;
@@ -2412,6 +2413,15 @@ void BrowserApp::rebuild_user_scripts() {
             WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
         webkit_user_content_manager_add_script(manager, pscript);
         webkit_user_script_unref(pscript);
+    }
+    // [save] A81: mouse gestures (right button drag), only when switched on; top frame of http(s) pages.
+    if (config_.mouse_gestures) {
+        const std::string gest_js = web_pages_only_js(gestures_js());
+        WebKitUserScript* gscript = webkit_user_script_new(
+            gest_js.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
+        webkit_user_content_manager_add_script(manager, gscript);
+        webkit_user_script_unref(gscript);
     }
     if (config_.vim_mode_enabled) {
         const std::string vim_js = web_pages_only_js(vim_scroll_js());
@@ -9101,6 +9111,29 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }
         return;
     }
+    else if (msg.rfind("gesture:", 0) == 0) {
+        // [save] A81: a mouse gesture from an ordinary web page: unprivileged input. Only the four known names, only from the tab
+        // shown, only with the setting on, at most one per 300 ms. Each acts on the sending tab and nothing else.
+        const std::string name = msg.substr(8);
+        if (msg.size() > 20 || !app->config_.mouse_gestures || sender != app->current_tab_ || sender->udp || !is_web_uri(source_uri)) return;
+        if (name != "back" && name != "forward" && name != "reload" && name != "close") return;
+        TabExtra& ex = tab_extra(sender->web_view);
+        const int64_t now_ms = g_get_monotonic_time() / 1000;
+        if (ex.last_gesture_ms != 0 && now_ms - ex.last_gesture_ms < 300) return;
+        ex.last_gesture_ms = now_ms;
+        if (name == "back") { if (webkit_web_view_can_go_back(sender->web_view)) { app->go_step_view_ = sender->web_view; webkit_web_view_go_back(sender->web_view); } }
+        else if (name == "forward") { if (webkit_web_view_can_go_forward(sender->web_view)) { app->go_step_view_ = sender->web_view; webkit_web_view_go_forward(sender->web_view); } }
+        else if (name == "reload") { app->go_step_view_ = sender->web_view; webkit_web_view_reload(sender->web_view); }
+        else if (!sender->pinned && app->tabs_.size() > 1) {  // close: deferred (the page is inside its own message); never the last or a pinned tab
+            struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<Close> c(static_cast<Close*>(p));
+                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab) && !c->tab->pinned && c->app->tabs_.size() > 1) c->app->close_tab(c->tab);
+                return 0;
+            }, new Close{app, sender, app_alive_flag()});
+        }
+        return;
+    }
     else if (msg.rfind("password-generate:", 0) == 0) {
         // The "Use a strong password" button of a sign-up form on an ordinary web page: untrusted. Only the tab shown, only
         // with the password manager on, at most one answer per 300 ms; the payload is ignored (20 characters, with symbols).
@@ -9720,6 +9753,14 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                 return 0;
             }, new R{app, alive, ok});
         }).detach();
+    } else if (msg.rfind("cfg_gestures:", 0) == 0) {
+        // [save] A81: the Settings switch for mouse gestures; the scripts are rebuilt so it takes effect for pages loaded from now on.
+        const std::string v = msg.substr(13);
+        if (v != "1" && v != "0") return;
+        app->config_.mouse_gestures = (v == "1");
+        app->config_.save();
+        app->rebuild_user_scripts();
+        app->show_status_toast(std::string("MOUSE GESTURES -> ") + (app->config_.mouse_gestures ? "ON (applies to pages loaded from now on)" : "OFF"));
     } else if (msg.rfind("cfg_autofill:", 0) == 0) {
         const std::string v = msg.substr(13);
         if (v != "1" && v != "0") return;
@@ -10244,6 +10285,23 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }
         else if (verb == "reading_open") app->reading_.set_read(url, true);  // the link itself navigates; no reload
         if (changed && sender->uri.rfind("horeyeus://reading", 0) == 0) app->load_uri_in_tab(sender, "horeyeus://reading/");
+    } else if (trusted && msg.rfind("reading-open-offline:", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
+        // [save] reading-open-offline: open the offline copy of a reading-list item. The path comes only from the list
+        // (offline_path_of(url)), never from the message, and must be a regular .mhtml file directly inside reading_offline.
+        std::map<std::string, std::string> f;
+        if (msg.size() > 4200 || !json_string_members(msg.substr(21), f) || !f.count("url")) return;
+        const std::string& url = f["url"];
+        if (url.empty() || url.size() > ReadingList::kMaxUrl) return;
+        const std::string stored = app->reading_.offline_path_of(url);
+        if (stored.empty()) { app->show_status_toast("No offline copy of this page.", 4000); return; }
+        std::error_code ec;
+        const fs::path dir = fs::weakly_canonical(fs::path(app->bookmarks_.storage_dir()) / "reading_offline", ec);
+        const fs::path file = ec ? fs::path() : fs::canonical(fs::path(stored), ec);
+        if (ec || file.empty() || dir.empty() || file.parent_path() != dir || file.extension() != ".mhtml" || !fs::is_regular_file(file, ec) || ec) {
+            app->show_status_toast("The offline copy is missing.", 4000);
+            return;
+        }
+        app->open_tab(path_to_file_uri(file), true);
     } else if (msg.rfind("resources:", 0) == 0) {
         const std::vector<std::string> hosts = port::parse_resource_hosts(msg);
         if (!hosts.empty()) {

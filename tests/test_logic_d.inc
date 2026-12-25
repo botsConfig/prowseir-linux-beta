@@ -5,6 +5,8 @@
 #include "../src/port_common.hpp"
 #include "../src/reading_list.hpp"
 #include "../src/extensions_manager.hpp"
+#include "../src/ui_save.hpp"
+#include "../src/page_messages.hpp"
 
 static int run_logic_d_tests() {
     // ==================== B14: engine names ====================
@@ -681,6 +683,30 @@ static int run_logic_d_tests() {
             CHECK(h.size() == 2 && h[0] == "ok.org" && h[1] == "up.example.com", "exclude: damaged list is cleaned on load");
         }
         fs::remove_all(d, ec);
+    }
+    // ==================== [save] download hand-off is not a load failure ====================
+    {
+        using horeyeus::is_download_handoff_failure;
+        CHECK(is_download_handoff_failure("webkit-policy-error-quark", 102), "handoff: policy 102 (Frame load interrupted)");
+        CHECK(is_download_handoff_failure("WebKitPolicyError", 102), "handoff: policy 102, class name");
+        CHECK(is_download_handoff_failure("webkit-network-error-quark", 302), "handoff: network cancelled 302");
+        CHECK(!is_download_handoff_failure("webkit-policy-error-quark", 101), "handoff: policy 101 (cannot show MIME type) is a real failure");
+        CHECK(!is_download_handoff_failure("webkit-policy-error-quark", 100), "handoff: policy 100 is a real failure");
+        CHECK(!is_download_handoff_failure("webkit-network-error-quark", 399), "handoff: network 399 (transport) is a real failure");
+        CHECK(!is_download_handoff_failure("webkit-network-error-quark", 102), "handoff: code 102 in the network domain is not a hand-off");
+        CHECK(!is_download_handoff_failure("g-io-error-quark", 102), "handoff: other domain");
+        CHECK(!is_download_handoff_failure("", 302), "handoff: empty domain");
+    }
+
+    // ==================== [save] whitelist entries for the handlers wired here ====================
+    {
+        namespace pm = horeyeus::page_messages;
+        for (const char* n : {"reading-open-offline:", "gesture:", "cfg_gestures:", "clear-data:", "clear-site-data:"}) {
+            const auto* m = pm::find(n);
+            CHECK(m && (m->ports & pm::kLinux), std::string("whitelist: Linux handles ") + n);
+        }
+        for (const char* n : {"gesture", "gesture:menu", "gesture:menu:", "clear-data", "clear-site-data"})
+            CHECK(!pm::find(n), std::string("whitelist: no entry that no page posts: ") + n);
     }
     return 0;
 }
