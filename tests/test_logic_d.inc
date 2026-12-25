@@ -455,5 +455,81 @@ static int run_logic_d_tests() {
             CHECK(!should_record_history(u, false), std::string("not recorded: ") + u);
         CHECK(!should_record_history("https://example.org/", true) && !should_record_history("file:///a", true), "isolated and Tor tabs record nothing");
     }
+
+    // ==================== A98: history search operators ====================
+    {
+        using namespace horeyeus;
+        // 2024-03-05 00:00 UTC = 1709596800
+        CHECK(history_day_start("2024-03-05") == 1709596800 && history_day_start("1970-01-02") == 86400, "history query: day start");
+        CHECK(history_day_start("2024-03-05", 3600) == 1709596800 - 3600 && history_day_start("2024-03-05", -7200) == 1709596800 + 7200,
+              "history query: day start with a UTC offset");
+        for (const char* bad : {"2024-02-30", "2023-02-29", "2024-13-01", "2024-00-10", "2024-01-00", "2024-1-5", "20240105", "1969-12-31", "abcd-ef-gh", ""})
+            CHECK(history_day_start(bad) == 0, std::string("history query: invalid date ") + bad);
+        CHECK(history_day_start("2024-02-29") > 0, "history query: leap day");
+        auto q = parse_history_query("rust site:Example.com before:2024-03-05 after:2024-01-01 book");
+        CHECK(q.text == "rust book" && q.site == "example.com" && q.before == 1709596800 && q.after == history_day_start("2024-01-01"), "history query: all operators");
+        q = parse_history_query("  just   some words ");
+        CHECK(q.text == "just some words" && q.site.empty() && q.before == 0 && q.after == 0, "history query: plain text");
+        q = parse_history_query("before:2024-02-30 site: after:soon site:www.a.org/path x");
+        CHECK(q.text == "before:2024-02-30 site: after:soon x" && q.site == "a.org" && q.before == 0 && q.after == 0, "history query: bad operators stay in the text");
+        q = parse_history_query("BEFORE:2024-03-05", 3600);
+        CHECK(q.before == 1709596800 - 3600 && q.text.empty(), "history query: operator names ignore case, offset applies");
+        q = parse_history_query("");
+        CHECK(q.text.empty() && q.site.empty(), "history query: empty");
+
+        const int64_t mar5 = 1709596800;
+        CHECK(history_query_matches(parse_history_query("rust"), "https://doc.rust-lang.org/book/", "The Book", 0), "history match: text in url, no time filters");
+        CHECK(history_query_matches(parse_history_query("PROGRAMMING"), "https://doc.rust-lang.org/book/", "The Rust Programming Language", 5), "history match: text in title, any case");
+        CHECK(history_query_matches(parse_history_query("rust book"), "https://a.org/x", "Book about Rust", 5), "history match: every word must occur");
+        CHECK(!history_query_matches(parse_history_query("rust cook"), "https://a.org/x", "Book about Rust", 5), "history match: a missing word fails");
+        CHECK(history_query_matches(parse_history_query("site:example.com"), "https://example.com/a", "", 1), "history match: site");
+        CHECK(history_query_matches(parse_history_query("site:example.com"), "https://www.example.com:8080/a?x=example.net", "", 1), "history match: subdomain and port");
+        CHECK(history_query_matches(parse_history_query("site:example.com"), "https://a.b.example.com/", "", 1), "history match: deep subdomain");
+        CHECK(!history_query_matches(parse_history_query("site:example.com"), "https://notexample.com/", "", 1), "history match: not a suffix of a word");
+        CHECK(!history_query_matches(parse_history_query("site:example.com"), "https://other.org/example.com", "example.com", 1), "history match: site is the host only");
+        CHECK(!history_query_matches(parse_history_query("site:example.com"), "https://example.com.evil.org/", "", 1), "history match: host must end with the site");
+        CHECK(history_query_matches(parse_history_query("before:2024-03-05"), "https://a.org", "", mar5 - 1) &&
+              !history_query_matches(parse_history_query("before:2024-03-05"), "https://a.org", "", mar5), "history match: before");
+        CHECK(history_query_matches(parse_history_query("after:2024-03-05"), "https://a.org", "", mar5) &&
+              !history_query_matches(parse_history_query("after:2024-03-05"), "https://a.org", "", mar5 - 1), "history match: after");
+        CHECK(!history_query_matches(parse_history_query("before:2030-01-01"), "https://a.org", "", 0) &&
+              !history_query_matches(parse_history_query("after:2000-01-01"), "https://a.org", "", 0), "history match: visited_at 0 fails the date filters");
+        CHECK(history_query_matches(parse_history_query(""), "https://a.org", "", 0), "history match: empty query matches everything");
+        CHECK(history_query_matches(parse_history_query("site:a.org after:2024-01-01 before:2025-01-01 guide"), "https://a.org/g", "User guide", mar5), "history match: combined");
+    }
+
+    // ==================== B93: inline completion ====================
+    {
+        using horeyeus::inline_completion;
+        const std::vector<std::pair<std::string, int>> v = {
+            {"https://www.github.com/a", 5}, {"https://github.com/b", 4}, {"https://gitlab.com/", 6}, {"http://git.local/x", 1},
+            {"https://news.ycombinator.com/item?id=1", 3}, {"horeyeus://settings/", 99}, {"https://example.org/", 2}, {"https://Example.net/", 2}};
+        CHECK(inline_completion("git", v) == std::optional<std::string>("github.com/"), "inline: most visited host (pages add up)");
+        CHECK(inline_completion("GIT", v) == std::optional<std::string>("github.com/"), "inline: case-insensitive");
+        CHECK(inline_completion("gitl", v) == std::optional<std::string>("gitlab.com/"), "inline: longer prefix");
+        CHECK(inline_completion("www.git", v) == std::optional<std::string>("www.github.com/"), "inline: typed www. is kept");
+        CHECK(inline_completion("github.com", v) == std::optional<std::string>("github.com/"), "inline: full host adds the slash");
+        CHECK(inline_completion("ex", v) == std::optional<std::string>("example.org/"), "inline: tie goes to the first listed");
+        CHECK(inline_completion("new", v) == std::optional<std::string>("news.ycombinator.com/"), "inline: other host");
+        CHECK(!inline_completion("g", v) && !inline_completion("", v), "inline: shorter than 2 characters");
+        CHECK(!inline_completion("git hub", v) && !inline_completion("git ", v), "inline: space");
+        CHECK(!inline_completion("https://git", v) && !inline_completion("http://", v), "inline: scheme");
+        CHECK(!inline_completion("github.com/", v) && !inline_completion("git/a", v), "inline: slash");
+        CHECK(!inline_completion("zz", v) && !inline_completion("hub", v), "inline: nothing starts with it");
+        CHECK(!inline_completion("hor", v) && !inline_completion("sett", v), "inline: internal pages are not completed");
+        CHECK(!inline_completion("www.", v), "inline: only www.");
+        CHECK(!inline_completion("gi", {}), "inline: no history");
+    }
+
+    // ==================== B63: switch-to-tab marks ====================
+    {
+        using horeyeus::mark_open_tabs;
+        const std::vector<std::string> open = {"https://www.example.org/docs/#intro", "http://a.org/", "horeyeus://settings/"};
+        const std::vector<std::string> sug = {"https://example.org/docs", "https://EXAMPLE.org/Docs/", "https://example.org/docs/x", "https://a.org",
+                                              "https://b.org/", "horeyeus://settings/", "https://example.org/docs#other"};
+        const std::vector<bool> want = {true, true, false, true, false, true, true};
+        CHECK(mark_open_tabs(sug, open) == want, "open tabs: normalised matches");
+        CHECK(mark_open_tabs({}, open).empty() && mark_open_tabs(sug, {}) == std::vector<bool>(sug.size(), false), "open tabs: empty inputs");
+    }
     return 0;
 }
