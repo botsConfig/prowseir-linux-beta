@@ -1543,6 +1543,7 @@ struct BrowserApp::Impl {
     int menu_hover = -1;
     bool menu_is_ext = false;               // the popup shows the Extensions list (one column, under the puzzle button)
     std::vector<std::string> ext_menu_ids;  // extension id per kIdExtToggleBase + n row
+    std::vector<std::string> fill_menu_ids;  // saved-login entry id per kIdMenuFillBase + n row (three-dots menu)
     int menu_cols() const { return menu_is_ext ? 1 : 2; }
 
     // ==================== EXTENSIONS POPUP ====================
@@ -1629,7 +1630,7 @@ struct BrowserApp::Impl {
             menu_rows.push_back(m);
         };
         // Same groups, order and sentence-case labels as the Linux menu. Left out because this port has no action for
-        // them: Duplicate tab, Passkeys, Passwords, Open PDF, Isolate every new tab, Privacy panel. The two columns
+        // them: Duplicate tab, Passkeys, Open PDF, Isolate every new tab, Privacy panel. The two columns
         // replace Linux's scrolling list so the popup fits a laptop screen. Shortcuts show the user's current keys.
         auto keys = [&](const char* action) -> std::wstring {
             const auto list = keymap.combos(action);
@@ -1671,6 +1672,20 @@ struct BrowserApp::Impl {
         add(L"Print or save as PDF", false, kIdMenuPrint, L"\xE749", keys("print"));
         add(L"Screenshot\x2026", false, kIdMenuScreenshot, L"\xE722", keys("screenshot_full"));
         add(L"Share page\x2026", false, kIdShare, L"\xE72D");
+        fill_menu_ids.clear();
+        if (config.password_manager_enabled) {
+            // Fill is user-initiated only; several saved logins for this site get one row each (as on Linux).
+            const auto choices = fill_choices(cur);
+            if (choices.size() < 2) {
+                add(L"Fill password on this page", false, kIdMenuFill, L"\xE192");
+            } else {
+                for (const auto& c : choices) {
+                    if (fill_menu_ids.size() > static_cast<size_t>(kIdMenuFillMax - kIdMenuFillBase)) break;
+                    add(L"Fill password: " + to_wide(c.second), false, kIdMenuFillBase + static_cast<int>(fill_menu_ids.size()), L"\xE192");
+                    fill_menu_ids.push_back(c.first);
+                }
+            }
+        }
 
         group(L"Library", 0);
         add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
@@ -1678,6 +1693,10 @@ struct BrowserApp::Impl {
         add(L"History", false, kIdMenuHistory, L"\xE81C");
         add(L"Set up Prowseir", false, kIdMenuSetup, L"\xE713");
         add(L"Import data", false, kIdMenuImport, L"\xE896");
+        if (config.password_manager_enabled) {
+            add(L"Passwords", false, kIdMenuPasswords, L"\xE72E");
+            if (vault && vault->unlocked()) add(L"Lock passwords", false, kIdMenuLockVault, L"\xE72E");
+        }
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
         add(L"Prowseir AI", false, kIdMenuAi, L"\xE8BD", keys("ai_panel"));
@@ -4802,6 +4821,15 @@ struct BrowserApp::Impl {
             w8->add_IsMutedChanged(Callback<ICoreWebView2IsMutedChangedEventHandler>(
                 [this, ta](ICoreWebView2*, IUnknown*) -> HRESULT { if (*ta) invalidate_tabbar(); return S_OK; }).Get(),&token);
         }
+        ComPtr<ICoreWebView2_11> w11;
+        if (!t->goudp_view && SUCCEEDED(t->webview.As(&w11)) && w11) {
+            // The page's own context menu gets "Fill password on this page" (https websites only; see add_fill_context_items).
+            w11->add_ContextMenuRequested(Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+                [this, t, ta](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                    if (*ta) add_fill_context_items(t, args);
+                    return S_OK;
+                }).Get(),&token);
+        }
         ComPtr<ICoreWebView2_15> w15;
         if (SUCCEEDED(t->webview.As(&w15)) && w15) {
             w15->add_FaviconChanged(Callback<ICoreWebView2FaviconChangedEventHandler>(
@@ -6321,6 +6349,13 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
             else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
             else if (id == kIdMenuImport) impl->open_page("horeyeus://import/");
+            else if (id == kIdMenuPasswords) impl->open_page("horeyeus://passwords/");
+            else if (id == kIdMenuLockVault) impl->handle_vault_message("vault_lock:");
+            else if (id == kIdMenuFill) impl->fill_password(impl->cur, "");
+            else if (id >= kIdMenuFillBase && id <= kIdMenuFillMax) {
+                const size_t n = static_cast<size_t>(id - kIdMenuFillBase);
+                if (n < impl->fill_menu_ids.size()) impl->fill_password(impl->cur, impl->fill_menu_ids[n]);
+            }
             else if (id == kIdMenuSetup) impl->open_page("horeyeus://onboarding/");
             else if (id == kIdMenuAi) impl->open_ai_panel();
             else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
