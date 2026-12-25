@@ -38,6 +38,9 @@
 #include "favicon_fetch.hpp"
 #include "reading_list.hpp"
 #include "ui_data.hpp"
+#include "gcm_portable.hpp"
+#include "vault.hpp"
+#include "password_gen.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -255,10 +258,31 @@ public:
         return true;
     }
 
-    // Never reached on macOS: verifies_user() skips the PIN/KEK and wraps_private_keys() is false, so the core
-    // neither creates a PIN verifier nor wraps private keys. CommonCrypto has no public AES-GCM.
-    bool aes256gcm_encrypt(const Bytes&, const Bytes&, const Bytes&, const Bytes&, Bytes&) override { return false; }
-    bool aes256gcm_decrypt(const Bytes&, const Bytes&, const Bytes&, const Bytes&, Bytes&) override { return false; }
+    // AES-256-GCM for the password vault. CommonCrypto has no public GCM, so gcm_portable.hpp builds it on one
+    // AES block (CCCrypt, ECB, no padding). Only a backend made with with_gcm == true does it: the passkey core
+    // never reaches GCM here (verifies_user() skips the PIN/KEK and wraps_private_keys() is false below), and the
+    // AI secret store keeps its keychain-only behaviour, so both stay on the default (false).
+    explicit MacCryptoBackend(bool with_gcm = false) : with_gcm_(with_gcm) {}
+
+    // True once the known-answer vectors of gcm::self_test passed on this machine (checked once, then cached).
+    // When false the vault reports itself unavailable, so a broken build can never write a badly encrypted vault.
+    static bool gcm_self_test_ok() {
+        static const bool ok = ::horeyeus::gcm::self_test(&MacCryptoBackend::make_block_fn);
+        return ok;
+    }
+
+    bool aes256gcm_encrypt(const Bytes& key, const Bytes& iv, const Bytes& aad, const Bytes& plaintext,
+                           Bytes& ciphertext_and_tag) override {
+        ciphertext_and_tag.clear();
+        if (!with_gcm_ || key.size() != 32 || iv.size() != 12 || !gcm_self_test_ok()) return false;
+        return ::horeyeus::gcm::seal(make_block_fn(key), iv, aad, plaintext, ciphertext_and_tag);
+    }
+    bool aes256gcm_decrypt(const Bytes& key, const Bytes& iv, const Bytes& aad, const Bytes& ciphertext_and_tag,
+                           Bytes& plaintext) override {
+        plaintext.clear();
+        if (!with_gcm_ || key.size() != 32 || iv.size() != 12 || ciphertext_and_tag.size() < 16 || !gcm_self_test_ok()) return false;
+        return ::horeyeus::gcm::open(make_block_fn(key), iv, aad, ciphertext_and_tag, plaintext);
+    }
 
     bool generate_p256(const std::string& cred_id_b64url, GeneratedKey& out) override {
         @autoreleasepool {
@@ -347,6 +371,21 @@ public:
     LAContext* auth_context() const { return auth_context_; }
 
 private:
+    bool with_gcm_ = false;
+
+    // One AES-256 block under `key`, through CommonCrypto (ECB, no padding). The key copy is wiped when the last
+    // copy of the returned function goes away. Returns true only for kCCSuccess with exactly 16 bytes written.
+    static ::horeyeus::gcm::BlockFn make_block_fn(const Bytes& key) {
+        std::shared_ptr<Bytes> k(new Bytes(key), [](Bytes* p) { secure_wipe(*p); delete p; });
+        return [k](const uint8_t in[16], uint8_t out[16]) -> bool {
+            if (k->size() != static_cast<size_t>(kCCKeySizeAES256)) return false;
+            size_t moved = 0;
+            const CCCryptorStatus st = CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionECBMode, k->data(), kCCKeySizeAES256,
+                                               NULL, in, 16, out, 16, &moved);
+            return st == kCCSuccess && moved == 16;
+        };
+    }
+
     LAContext* auth_context_ = nil;
 
     static NSData* tag_data(const std::string& tag) { return [NSData dataWithBytes:tag.data() length:tag.size()]; }
