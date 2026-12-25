@@ -3,6 +3,9 @@
 #include "../src/bookmarks.hpp"
 #include "../src/platform.hpp"
 #include "../src/privacy_manager.hpp"
+#include "../src/sessions_store.hpp"
+#include "../src/tools_pages.hpp"
+#include "../src/ui_data.hpp"
 
 static int run_pkg4_tests() {
     namespace pfs = std::filesystem;
@@ -447,6 +450,122 @@ static int run_pkg4_tests() {
             CHECK(!bm.can_restore(), "B94: undo slot is memory only");
         }
         pfs::remove_all(dir, ec);
+    }
+
+    // [data] wiring helpers (src/ui_data.hpp).
+    {
+        namespace ud = horeyeus::ui_data;
+        using horeyeus::UserConfig;
+        // A59: autosave gate and tab filter.
+        UserConfig cfg;
+        cfg.restore_tabs = false;
+        CHECK(!ud::autosave_wanted(cfg), "A59: no autosave while restore_tabs is off");
+        cfg.restore_tabs = true;
+        CHECK(ud::autosave_wanted(cfg), "A59: autosave while restore_tabs is on");
+        CHECK(ud::autosave_tab_storable("https://a.test/", false, false), "A59: https tab stored");
+        CHECK(ud::autosave_tab_storable("http://a.test/", false, false), "A59: http tab stored");
+        CHECK(!ud::autosave_tab_storable("https://a.test/", true, false), "A59: isolated tab never stored");
+        CHECK(!ud::autosave_tab_storable("https://a.test/", false, true), "A59: Tor tab never stored");
+        CHECK(!ud::autosave_tab_storable("horeyeus://passwords/", false, false), "A59: internal page never stored");
+        CHECK(!ud::autosave_tab_storable("file:///etc/passwd", false, false), "A59: file address not stored");
+        {
+            const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_autosave";
+            std::error_code ec;
+            pfs::remove_all(dir, ec);
+            std::vector<horeyeus::SessionTab> tabs{{"https://a.test/", "A", false}};
+            CHECK(horeyeus::autosave_session(dir.string(), tabs), "A59: autosave written");
+            CHECK(horeyeus::last_autosave(dir.string()).has_value(), "A59: autosave read back");
+            CHECK(horeyeus::clear_autosaves(dir.string()) && !horeyeus::last_autosave(dir.string()).has_value(), "A59: clean exit removes autosaves");
+            pfs::remove_all(dir, ec);
+        }
+        // A49: site matching, site prefs and closed tabs.
+        CHECK(ud::site_host_matches("example.com", "example.com"), "A49: same host");
+        CHECK(ud::site_host_matches("a.b.example.com", "example.com"), "A49: subdomain");
+        CHECK(!ud::site_host_matches("notexample.com", "example.com"), "A49: notexample.com is another site");
+        CHECK(!ud::site_host_matches("example.com.evil.test", "example.com"), "A49: suffix trick");
+        CHECK(!ud::site_host_matches("", "example.com") && !ud::site_host_matches("example.com", ""), "A49: empty host");
+        {
+            horeyeus::SitePrefs sp;
+            sp.set_zoom("example.com", 1.5);
+            sp.set_zoom("m.example.com", 1.2);
+            sp.set_zoom("other.org", 1.1);
+            const auto hs = ud::site_prefs_hosts_for(sp, "example.com");
+            CHECK(hs.size() == 2, "A49: site prefs of the host and its subdomain found");
+            for (const auto& h : hs) sp.clear(h);
+            CHECK(!sp.zoom("example.com") && !sp.zoom("m.example.com") && sp.zoom("other.org"), "A49: only that site's prefs dropped");
+            horeyeus::ClosedTabsStore cs;
+            cs.push({"https://other.org/1", "o1", false, 0, 10});
+            cs.push({"https://www.example.com/x", "x", false, 1, 11});
+            cs.push({"https://m.example.com/y", "y", true, 2, 12});
+            cs.push({"https://notexample.com/z", "z", false, 3, 13});
+            cs.push_window({{"https://example.com/w", "w", false, 0, 14}, {"https://keep.org/", "k", false, 1, 14}});
+            cs.push_window({{"https://example.com/only", "o", false, 0, 15}});
+            const horeyeus::ClosedTabsStore out = ud::closed_tabs_without_host(cs, "example.com");
+            CHECK(out.items().size() == 2, "A49: closed tabs of the site and its subdomains dropped");
+            CHECK(out.items()[0].url == "https://notexample.com/z" && out.items()[1].url == "https://other.org/1", "A49: order kept, newest first");
+            CHECK(out.windows().size() == 1 && out.windows()[0].size() == 1 && out.windows()[0][0].url == "https://keep.org/",
+                  "A49: window loses the tab, an empty window disappears");
+        }
+        // A61/A48: report json.
+        {
+            const std::string j = ud::privacy_report_json({{"ads.test", 3}, {"a\"b<.test", 1}}, 2, 7, 9);
+            const std::string html = horeyeus::privacy_report_html(j, nullptr);
+            CHECK(html.find("ads.test") != std::string::npos && html.find(">9<") != std::string::npos, "A61: report shows domains and the total");
+            CHECK(html.find("a\"b<.test") == std::string::npos, "A61: domain escaped in the report");
+            CHECK(horeyeus::privacy_report_html(ud::privacy_report_json({}, 0, 0), nullptr).find("Nothing has been blocked yet") != std::string::npos,
+                  "A61: empty report");
+            horeyeus::PrivacyManager pm;
+            pm.note_blocked("Tracker.TEST");
+            pm.note_blocked(".tracker.test");
+            pm.note_blocked("other.test");
+            const auto top = pm.top_blocked(10);
+            CHECK(top.size() == 2 && top[0].first == "tracker.test" && top[0].second == 2, "A48: counts per domain");
+        }
+        // A47: word counting helpers.
+        CHECK(ud::reading_words_clamped(0) == 0 && ud::reading_words_clamped(-5) == 0, "A47: no words -> 0");
+        CHECK(ud::reading_words_clamped(231) == 231 && ud::reading_words_clamped(1e12) == ud::kMaxCountedWords, "A47: capped");
+        CHECK(ud::reading_words_clamped(std::strtod("nan", nullptr)) == 0, "A47: NaN -> 0");
+        CHECK(ud::word_count_js().find("5000000") != std::string::npos && ud::word_count_js().find("innerText") != std::string::npos, "A47: script has the size cap");
+        {
+            const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_words";
+            std::error_code ec;
+            pfs::remove_all(dir, ec);
+            horeyeus::ReadingList rl;
+            rl.init(dir.string());
+            rl.add("https://a.test/", "A");
+            CHECK(rl.set_words("https://a.test/", 460) && horeyeus::reading_minutes_text(460) == "2 min read", "A47: words -> minutes text");
+            pfs::remove_all(dir, ec);
+        }
+        // B59: onboarding browser names.
+        {
+            std::vector<horeyeus::data_import::SourceProfile> ps(4);
+            ps[0].browser = "Firefox"; ps[0].has_bookmarks = true;
+            ps[1].browser = "Firefox"; ps[1].has_history = true;
+            ps[2].browser = "Google Chrome";
+            ps[3].browser = "Brave"; ps[3].has_history = true;
+            const auto names = ud::import_browser_names(ps);
+            CHECK(names.size() == 2 && names[0] == "Firefox" && names[1] == "Brave", "B59: browsers with data, once each");
+            CHECK(ud::import_browser_names({}).empty(), "B59: none found");
+        }
+        // B50: open all as tabs.
+        {
+            CHECK(ud::open_all_address_ok("https://a.test/") && ud::open_all_address_ok("http://a.test/") && ud::open_all_address_ok("file:///tmp/x.html"), "B50: web and file ok");
+            CHECK(!ud::open_all_address_ok("javascript:alert(1)") && !ud::open_all_address_ok("horeyeus://passwords/") && !ud::open_all_address_ok("data:text/html,x") && !ud::open_all_address_ok(""), "B50: other schemes refused");
+            std::vector<std::string> many;
+            for (int i = 0; i < 80; ++i) many.push_back("https://a.test/" + std::to_string(i % 70));
+            many.insert(many.begin() + 3, "javascript:1");
+            const auto f = ud::open_all_filter(many);
+            CHECK(f.size() == 50, "B50: capped at 50, repeats dropped");
+            ud::OpenAllBurst b;
+            size_t allowed = 0;
+            for (int i = 0; i < 60; ++i) if (b.allow(1000 + i)) ++allowed;
+            CHECK(allowed == 50, "B50: burst limited to 50");
+            CHECK(b.allow(1000 + 59 + ud::kOpenAllGapMs + 1), "B50: a new click starts a new burst");
+            CHECK(ud::is_bookmarks_page_uri("horeyeus://bookmarks/") && ud::is_bookmarks_page_uri("horeyeus://bookmarks") && !ud::is_bookmarks_page_uri("horeyeus://bookmarksx/") && !ud::is_bookmarks_page_uri("https://horeyeus://bookmarks/"), "B50: opener check");
+        }
+        // A90: menu helpers.
+        CHECK(ud::extension_site_menu_applies("https://a.test/") && !ud::extension_site_menu_applies("horeyeus://home/") && !ud::extension_site_menu_applies("about:blank"), "A90: only web pages");
+        CHECK(ud::extension_site_label("Dark", true).find("\xE2\x9C\x93") != std::string::npos && ud::extension_site_label("Dark", false).find("off here") != std::string::npos, "A90: labels");
     }
 
     return 0;

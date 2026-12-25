@@ -17,6 +17,7 @@
 #include "ui_sugg.hpp"
 #include "site_prefs.hpp"
 #include "tools_pages.hpp"
+#include "ui_data.hpp"  // [data] pure helpers of the data-page wiring
 #include "browser_ui.hpp"
 
 #include "builtin_pages.hpp"
@@ -3079,7 +3080,24 @@ void BrowserApp::save_current_to_reading_list() {
     for (const std::string& gone : reading_.take_evicted_offline_paths())
         delete_offline_copy((fs::path(bookmarks_.storage_dir()) / "reading_offline").string(), gone);
     switch (added_result) {
-        case ReadingList::AddResult::Added: show_status_toast("Saved to reading list"); break;
+        case ReadingList::AddResult::Added: {
+            show_status_toast("Saved to reading list");
+            // [data] A47: count the words of the page being saved (a small script in that tab, pages over 5 MB of text are
+            // not counted) so the reading page can say "N min read". Nothing is sent anywhere.
+            if (current_tab_->web_view && !current_tab_->udp && !current_tab_->reader_mode) {
+                const std::string saved_url = current_tab_->uri;
+                const gchar* view_uri0 = webkit_web_view_get_uri(current_tab_->web_view);
+                const std::string view_uri = view_uri0 ? view_uri0 : "";
+                eval_js_text(current_tab_->web_view, ui_data::word_count_js(), [this, saved_url, view_uri](WebKitWebView* v, bool has, std::string text) {
+                    if (!has) return;
+                    const gchar* now_uri = webkit_web_view_get_uri(v);
+                    if (!now_uri || view_uri != now_uri) return;  // the tab moved on: that count is for another page
+                    const int words = ui_data::reading_words_clamped(std::strtod(text.c_str(), nullptr));
+                    if (words > 0) reading_.set_words(saved_url, words);
+                });
+            }
+            break;
+        }
         case ReadingList::AddResult::Already: show_status_toast("Already in reading list"); break;
         case ReadingList::AddResult::Full: show_status_toast("Reading list is full (500). Remove some items first."); break;
         case ReadingList::AddResult::Rejected: show_status_toast("Only web pages (http or https) can go on the reading list."); break;
@@ -3481,6 +3499,9 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Site modes (isolated, Tor, standard)\xE2\x80\xA6"), false, [this]() { open_settings("privacy"); });
     add(menu_entry("Site settings (zoom, permissions, user agent)", "", "sliders"), false, [this]() { open_tab("horeyeus://site-settings/", true); });
     add(menu_entry("Cookie manager"), false, [this]() { open_tab("horeyeus://cookies/", true); });
+    add(menu_entry("Privacy report"), false, [this]() { open_tab("horeyeus://privacy-report/", true); });  // [data] A61
+    add(menu_entry("Forget this site" + std::string(cur_host.empty() ? " (open a site first)" : (": " + cur_host)), "", "trash"), false,
+        [this]() { if (current_tab_) forget_site_for_tab(current_tab_); });  // [data] A49
     add(menu_entry("Delete browsing data\xE2\x80\xA6", key("clear_data"), "trash"), false, [this]() { run_action("clear_data"); });
 
     cat("Appearance");
@@ -3679,6 +3700,42 @@ void BrowserApp::delete_site_data_for_tab(BrowserTab* tab) {
     }, new Del{this, tab, mgr, domain, host});
 }
 
+// [data] A49: "Forget this site" = history of the host and its subdomains, cookies and other site data (the existing
+// delete_site_data_for_tab), the site's saved settings and its entries in "recently closed". Bookmarks stay. Asks first.
+void BrowserApp::forget_site_for_tab(BrowserTab* tab) {
+    if (!tab_alive(tab)) return;
+    const std::string site = SitePrefs::host_of(tab->uri);  // lower-case, no "www."; "" for internal pages
+    if (site.empty()) { show_status_toast("Open a website first: this tab has no site to forget."); return; }
+    static bool asking = false;
+    if (asking) return;
+    asking = true;
+    GtkWidget* dlg = gtk_dialog_new();
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "Forget this site");
+    gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window_));
+    gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
+    gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
+    GtkWidget* box = gtk_dialog_get_content_area(reinterpret_cast<GtkDialog*>(dlg));
+    GtkWidget* lbl = gtk_label_new(("Forget " + site + "?\nIts history, cookies and stored data, its site settings and its recently closed tabs are deleted. Bookmarks stay.").c_str());
+    gtk_label_set_line_wrap(reinterpret_cast<GtkLabel*>(lbl), 1);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), lbl, 0, 0, 12);
+    gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), "Cancel", 1);
+    gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), "Forget this site", 2);
+    gtk_dialog_set_default_response(reinterpret_cast<GtkDialog*>(dlg), 1);
+    gtk_widget_show_all(box);
+    const gint answer = gtk_dialog_run(reinterpret_cast<GtkDialog*>(dlg));
+    gtk_widget_destroy(dlg);
+    asking = false;
+    if (answer != 2 || !tab_alive(tab)) return;
+    const size_t history_removed = privacy_.remove_history_for_host(site);
+    for (const auto& h : ui_data::site_prefs_hosts_for(g_site_prefs, site)) g_site_prefs.clear(h);
+    site_prefs_save();
+    g_closed_tabs = ui_data::closed_tabs_without_host(g_closed_tabs, site);
+    closed_tabs_save();
+    for (const auto& t : tabs_) if (t->web_view && t->uri.rfind("horeyeus://history", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://history/");
+    show_status_toast("Forgot " + site + ": " + std::to_string(history_removed) + (history_removed == 1 ? " history entry" : " history entries") + " removed.", 5000);
+    delete_site_data_for_tab(tab);  // cookies, storage and cache; reloads the tab when done
+}
+
 void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
     if (!tab_alive(tab)) return;
     GtkWidget* menu = gtk_menu_new();
@@ -3765,6 +3822,28 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
                 app->site_rules_.remove(domain);
                 app->site_rules_.save(UserConfig::data_root_dir());
             });
+        }
+        // [data] A90: turn an enabled extension off (or on again) for this site and its subdomains. Web pages only.
+        if (!tab->udp && ui_data::extension_site_menu_applies(tab->uri)) {
+            std::vector<std::pair<std::string, std::string>> enabled_exts;  // id, name
+            for (const auto& e : extensions_.all()) if (e.enabled) enabled_exts.emplace_back(e.id, e.name);
+            if (!enabled_exts.empty()) {
+                GtkWidget* xm = submenu("Extensions on this site");
+                for (const auto& [ext_id, ext_name] : enabled_exts) {
+                    item(xm, ui_data::extension_site_label(ext_name, extensions_.is_extension_allowed(ext_id, tab->uri)),
+                         [ext_id = ext_id](BrowserApp* app, BrowserTab* t) {
+                        const bool run_here = app->extensions_.is_extension_allowed(ext_id, t->uri);
+                        if (!app->extensions_.set_extension_excluded(ext_id, t->uri, run_here)) {
+                            app->show_status_toast("The extension setting could not be saved.", 4000);
+                            return;
+                        }
+                        app->rebuild_user_scripts();
+                        if (const HoreyeusExtension* up = app->extensions_.find(ext_id)) app->apply_extension_live_to_all_tabs(*up);
+                        app->show_status_toast(run_here ? "Extension turned off on this site." : "Extension turned on for this site.", 4000);
+                        if (t->web_view) { app->go_step_view_ = t->web_view; webkit_web_view_reload(t->web_view); }  // an applied script is gone only after a reload
+                    });
+                }
+            }
         }
     }
     sep(menu);
@@ -5011,6 +5090,23 @@ void BrowserApp::build_window() {
         auto* p = static_cast<std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>*>(d);
         if (!p->second || !p->second->load()) { delete p; return 0; }
         p->first->life_recovery_write(false);
+        return 1;
+    }, new std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>(this, app_alive_flag()));
+    // [data] A59: crash-safe autosave once a minute (http/https tabs of normal tabs only), while ui_data::autosave_wanted(cfg).
+    // Recovery on the next start (B92, coder `life`) reads it back with last_autosave(sessions_dir()).
+    g_timeout_add(60000, +[](gpointer d) -> gboolean {
+        auto* p = static_cast<std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>*>(d);
+        if (!p->second || !p->second->load()) { delete p; return 0; }  // the browser is gone: stop the timer
+        BrowserApp* app = p->first;
+        if (!ui_data::autosave_wanted(app->config_)) return 1;
+        std::vector<SessionTab> tabs;
+        for (const auto& t : app->tabs_) {
+            if (!t->web_view || t->udp) continue;
+            if (!ui_data::autosave_tab_storable(t->uri, t->isolated, t->tor_enabled || app->config_.tor_whole_browser)) continue;
+            if (!session_url_ok(t->uri)) continue;
+            tabs.push_back({t->uri, t->title.size() > 300 ? t->title.substr(0, 300) : t->title, t->pinned});
+        }
+        autosave_session(sessions_dir(), tabs);
         return 1;
     }, new std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>(this, app_alive_flag()));
     // Memory saver (Settings -> Browsing): once a minute, background web tabs idle for the chosen time are unloaded.
@@ -7764,12 +7860,42 @@ void BrowserApp::show_status_toast(const std::string& msg, int duration_ms) {
     if(!toast_bar_)return;
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(toast_lbl_), msg.c_str());
     gtk_widget_show_all(toast_bar_);
+    if (auto* act_btn = static_cast<GtkWidget*>(g_object_get_data(reinterpret_cast<gpointer>(toast_bar_), "data-act-btn")))
+        gtk_widget_hide(act_btn);  // [data] B94: a plain toast has no action
     if (toast_source_id_) g_source_remove(toast_source_id_);
     toast_source_id_ = g_timeout_add(static_cast<guint>(std::max(1, duration_ms)), +[](gpointer d) -> gboolean {
         auto* app = static_cast<BrowserApp*>(d); app->toast_source_id_ = 0;
         if (app->toast_bar_) gtk_widget_hide(app->toast_bar_);
         return 0;
     }, this);
+}
+
+// [data] B94: toast with an action button. The button is created once inside the existing toast bar (default button
+// look, not shown by show_all) and holds a heap copy of the callback; clicking it hides the toast and runs the callback.
+void BrowserApp::show_status_toast_action(const std::string& msg, const std::string& action_label, std::function<void()> action, int duration_ms) {
+    if (!toast_bar_ || !action) { show_status_toast(msg, duration_ms); return; }
+    GtkWidget* btn = static_cast<GtkWidget*>(g_object_get_data(reinterpret_cast<gpointer>(toast_bar_), "data-act-btn"));
+    if (!btn) {
+        btn = gtk_button_new_with_label(action_label.c_str());
+        gtk_widget_set_no_show_all(btn, 1);
+        gtk_box_pack_end(reinterpret_cast<GtkBox*>(toast_bar_), btn, 0, 0, 0);
+        g_object_set_data(reinterpret_cast<gpointer>(toast_bar_), "data-act-btn", btn);
+        horeyeus_signal_connect(btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton* b, gpointer d) {
+            auto* app = static_cast<BrowserApp*>(d);
+            auto* fn = static_cast<std::function<void()>*>(g_object_get_data(reinterpret_cast<gpointer>(b), "data-act-fn"));
+            std::function<void()> run;
+            if (fn) run = *fn;
+            g_object_set_data(reinterpret_cast<gpointer>(b), "data-act-fn", nullptr);
+            gtk_widget_hide(reinterpret_cast<GtkWidget*>(b));
+            if (app->toast_bar_) gtk_widget_hide(app->toast_bar_);
+            if (run && app_alive_flag() && app_alive_flag()->load()) run();
+        }), this);
+    }
+    gtk_button_set_label(reinterpret_cast<GtkButton*>(btn), action_label.c_str());
+    g_object_set_data_full(reinterpret_cast<gpointer>(btn), "data-act-fn", new std::function<void()>(std::move(action)),
+                           +[](gpointer p) { delete static_cast<std::function<void()>*>(p); });
+    show_status_toast(msg, duration_ms);
+    gtk_widget_show(btn);
 }
 
 void BrowserApp::execute_command(const std::string& raw_cmd) {
@@ -7978,7 +8104,7 @@ void BrowserApp::toggle_bookmark_current_page() {
         bookmarks_.remove_page(gone);
         forget_bookmark_icon(gone);
         bookmarks_changed();
-        show_status_toast("REMOVED BOOKMARK: " + gone);
+        show_status_toast_action("REMOVED BOOKMARK: " + gone, "Undo", [this]() { undo_bookmark_removal(); });  // [data] B94
     } else {
         bookmarks_.add_or_update_page(uri, current_tab_->title);
         save_bookmark_icon(current_tab_);  // the tab already has the site's icon
@@ -7986,6 +8112,17 @@ void BrowserApp::toggle_bookmark_current_page() {
         fetch_missing_bookmark_icons();    // when it has none yet (page still loading, or a link opened from elsewhere)
         show_status_toast("BOOKMARKED: " + uri);
     }
+}
+
+// [data] B94: the "Undo" action of the bookmark-removed toast.
+void BrowserApp::undo_bookmark_removal() {
+    if (!bookmarks_.restore_last_removed()) {
+        show_status_toast("NOTHING TO RESTORE", 4000);
+        return;
+    }
+    bookmarks_changed();
+    for (const auto& t : tabs_) if (t->web_view && t->uri.rfind("horeyeus://bookmarks", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://bookmarks/");
+    show_status_toast("BOOKMARK RESTORED", 4000);
 }
 
 void BrowserApp::update_bookmark_button() {
@@ -8420,7 +8557,7 @@ void BrowserApp::show_bookmark_menu(GtkWidget* anchor, const std::string& url) {
                     app->bookmarks_changed();
                     if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://bookmarks", 0) == 0)
                         app->load_uri_in_tab(app->current_tab_, "horeyeus://bookmarks/");
-                    app->show_status_toast("REMOVED BOOKMARK: " + l->url);
+                    app->show_status_toast_action("REMOVED BOOKMARK: " + l->url, "Undo", [app]() { app->undo_bookmark_removal(); });  // [data] B94
                 }
                 return 0;
             }, new Later{a->app, a->url, a->what, app_alive_flag()});
@@ -9232,6 +9369,8 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     app->tab_drag_.tab = nullptr;
     app->tab_slide_clear(nullptr);
     if(app->shutdown_timer_id_) {g_source_remove(app->shutdown_timer_id_);app->shutdown_timer_id_=0;}
+    // [data] A59: a clean exit leaves no autosave behind unless the autosave is wanted (restore_tabs on; B92 may widen it).
+    if (!ui_data::autosave_wanted(app->config_)) clear_autosaves(sessions_dir());
     if (app->config_.clear_cookies_on_exit)
         clear_cookies_at_exit(app->wdm_ ? webkit_website_data_manager_get_cookie_manager(app->wdm_) : nullptr, app->config_,
                               app->privacy_.data_dir(), app->privacy_.saved_dir());
@@ -9508,6 +9647,21 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
 // ==================== POP-UP WINDOWS ====================
 GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationAction* action, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
+    {
+        // [data] B50: "Open all in tabs" on the bookmarks page calls window.open once per bookmark. Those become background tabs
+        // of this window (no pop-up windows, not subject to the pop-up setting); web and file addresses only, 50 per click.
+        const gchar* opener = webkit_web_view_get_uri(view);
+        if (opener && ui_data::is_bookmarks_page_uri(opener)) {
+            std::string want;
+            if (action) {
+                WebKitURIRequest* r = webkit_navigation_action_get_request(action);
+                if (r && webkit_uri_request_get_uri(r)) want = webkit_uri_request_get_uri(r);
+            }
+            static ui_data::OpenAllBurst burst;
+            if (ui_data::open_all_address_ok(want) && burst.allow(g_get_monotonic_time() / 1000)) app->open_tab(want, false);
+            return nullptr;  // no new window either way
+        }
+    }
     bool popups_ok = app->config_.allow_popups;
     {
         // A site with its own pop-up choice (Site settings) wins over the global switch; isolated and Tor tabs never have one.
@@ -11807,7 +11961,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://bookmarks", 0) == 0) {
             app->load_uri_in_tab(app->current_tab_, "horeyeus://bookmarks/");
         }
-        app->show_status_toast("DELETED BOOKMARK: " + url);
+        app->show_status_toast_action("DELETED BOOKMARK: " + url, "Undo", [app]() { app->undo_bookmark_removal(); });  // [data] B94
     } else if (trusted && msg.rfind("reading_", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
         // Reading-list buttons: only the internal page, through the privileged bridge, may change the list.
         const size_t colon = msg.find(':');
@@ -11844,6 +11998,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         const std::vector<std::string> hosts = port::parse_resource_hosts(msg);
         if (!hosts.empty()) {
             app->privacy_.observe_third_party_hosts(hosts);
+            // [data] A48: per-tracker counts for the privacy report (memory only). Counted only while something that blocks is on
+            // (a loaded filter list or strict tracker blocking), and never for isolated or Tor tabs.
+            if (sender && !sender->isolated && !sender->tor_enabled && !app->config_.tor_whole_browser &&
+                (g_filter || app->config_.strict_tracker_block_on_start))
+                for (const auto& h : hosts) if (PrivacyManager::is_tracker_domain(h)) app->privacy_.note_blocked(h);
             app->update_privacy_badge();
         }
     }
@@ -12283,6 +12442,41 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         }, new Ctx{request, app, cm, app_alive_flag()});
         return;
     }
+    if (host == "privacy-report") {
+        // [data] A48/A61: tracker counts (memory only, this session) and the cookie totals of the shared profile.
+        const std::vector<std::pair<std::string, int>> all_blocked = app->privacy_.top_blocked(100000);
+        size_t blocked_total = 0;
+        for (const auto& b : all_blocked) blocked_total += static_cast<size_t>(b.second);
+        std::vector<std::pair<std::string, int>> top(all_blocked.begin(), all_blocked.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(all_blocked.size(), 10)));
+        WebKitCookieManager* cm = app->wdm_ ? webkit_website_data_manager_get_cookie_manager(app->wdm_) : nullptr;
+        if (!cm) { send_html(privacy_report_html(ui_data::privacy_report_json(top, 0, 0, blocked_total), &app->config_)); return; }
+        struct Ctx { WebKitURISchemeRequest* req; BrowserApp* app; WebKitCookieManager* cm; std::vector<std::pair<std::string, int>> top; size_t blocked_total; std::shared_ptr<std::atomic<bool>> alive; };
+        g_object_ref(request);
+        webkit_cookie_manager_get_all_cookies(cm, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
+            GError* err = nullptr;
+            GList* list = webkit_cookie_manager_get_all_cookies_finish(c->cm, res, &err);
+            if (err) g_error_free(err);
+            std::vector<CookieRow> rows;  // only the domain is read: no names, no values
+            for (GList* l = list; l; l = l->next) {
+                auto* ck = static_cast<SoupCookie*>(l->data);
+                CookieRow r;
+                r.domain = soup_cookie_get_domain(ck) ? soup_cookie_get_domain(ck) : "";
+                if (rows.size() < 20000) rows.push_back(std::move(r));
+                soup_cookie_free(ck);
+            }
+            g_list_free(list);
+            if (c->alive && c->alive->load()) {
+                const int sites = static_cast<int>(group_cookies_by_site(rows).size());
+                finish_scheme_with_string(c->req,
+                    finish_builtin_page(privacy_report_html(ui_data::privacy_report_json(c->top, sites, static_cast<int>(rows.size()), c->blocked_total), &c->app->config_),
+                                        c->app->config_, false) + page_actions::route_script(c->app->config_.bridge_token),
+                    "text/html; charset=utf-8");
+            }
+            g_object_unref(c->req);
+        }, new Ctx{request, app, cm, std::move(top), blocked_total, app_alive_flag()});
+        return;
+    }
     if (host == "sessions") {
         send_html(sessions_html(list_sessions(sessions_dir()), &app->config_));
         return;
@@ -12444,9 +12638,8 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "bookmarks") {
         const std::set<std::string> icon_hosts = app->bookmark_icon_hosts();
-        std::vector<BookmarkPageRow> rows;
-        for (const auto& pg : app->bookmarks_.page_bookmarks()) rows.push_back({pg.url, pg.title, pg.folder, pg.added_at});
-        send_html(build_bookmarks_page_html(rows, app->config_, &icon_hosts));
+        // [data] A58/B99: the BookmarkManager overload fills folders and the duplicate groups (find_duplicate_bookmarks).
+        send_html(build_bookmarks_page_html(app->bookmarks_, app->config_, &icon_hosts));
         return;
     }
     if (host == "reading") {
@@ -12490,7 +12683,15 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         std::string err;
         const bool unlocked = app->vault_ && app->vault_->unlocked();
         if (unlocked && !app->vault_->load(entries)) err = "Could not read the vault file.";
-        send_html(build_passwords_page_html(app->vault_ && app->vault_->exists(), unlocked, entries, app->config_, err, nullptr, app->config_.autofill_profile));
+        // [data] A34/A38: reused/weak flags by entry id only (computed locally, nothing leaves the process).
+        PasswordHealth health;
+        if (unlocked && err.empty()) {
+            const VaultHealth vh = vault_health(entries);
+            health.reused = vh.reused_ids;
+            health.weak = vh.weak_ids;
+        }
+        send_html(build_passwords_page_html(app->vault_ && app->vault_->exists(), unlocked, entries, app->config_, err,
+                                            (unlocked && err.empty()) ? &health : nullptr, app->config_.autofill_profile));
         Vault::wipe(entries);
         return;
     }
@@ -12507,11 +12708,16 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "onboarding") {
         // The first-run tour, always available (Settings and the start page link here).
-        send_html(build_onboarding_page_html(app->config_));
+        // [data] B59: offer the "Bring your bookmarks" step when another browser's profile was found.
+        const std::vector<std::string> import_browsers = ui_data::import_browser_names(data_import::detect_profiles());
+        send_html(build_onboarding_page_html(app->config_, import_browsers.empty() ? nullptr : &import_browsers));
         return;
     }
     if (host == "reskins") {
-        send_html(build_reskins_page_html(app->config_, !app->config_.beta.prompted));
+        // [data] B59: the first-run page offers the import step too.
+        const bool first_run_page = !app->config_.beta.prompted;
+        const std::vector<std::string> import_browsers = first_run_page ? ui_data::import_browser_names(data_import::detect_profiles()) : std::vector<std::string>();
+        send_html(build_reskins_page_html(app->config_, first_run_page, import_browsers.empty() ? nullptr : &import_browsers));
         return;
     }
     if (host == "settings" || host == "extensions") {
