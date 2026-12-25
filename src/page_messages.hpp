@@ -59,10 +59,6 @@ inline const std::vector<Message>& all() {
         {"import_run:", kAll}, {"import_csv:", kLinux},
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
-        {"reopen-closed", kLinux}, {"reopen-closed:", kLinux},
-        {"site-pref-set:", kLinux}, {"site-pref-clear:", kLinux},
-        {"clear-data", kPending}, {"clear-data:", kLinux}, {"clear-site-data", kPending}, {"clear-site-data:", kPending},
-        {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},
         {"bookmark-edit:", kPending}, {"bookmark-move:", kPending},
         {"session-save", kPending}, {"session-save:", kPending}, {"session-open:", kPending}, {"session-delete:", kPending},
         {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
@@ -76,6 +72,8 @@ inline const std::vector<Message>& all() {
         {"hide-element", kPending}, {"hide-element:", kPending}, {"gesture", kPending}, {"gesture:", kPending},
         {"vault-export", kPending}, {"vault-export:", kPending}, {"import-bookmarks-html", kPending}, {"import-bookmarks-html:", kPending},
         {"set-default-browser", kPending}, {"set-default-browser:", kPending},
+        {"cfg_startup_url:", kPending}, {"cfg_spell_langs:", kPending}, {"cfg_filter_list:", kPending},
+        {"cfg_ask_download:", kPending}, {"cfg_adblock:", kPending}, {"cfg_spell:", kPending},
     };
     return list;
 }
