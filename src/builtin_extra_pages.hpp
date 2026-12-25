@@ -46,6 +46,50 @@ inline std::string extra_html_escape(const std::string& s) {
     return out;
 }
 
+// ==================== SHORTCUT LABELS ====================
+// "Ctrl+Shift+T" as this platform writes it: unchanged on Linux and Windows, the Mac symbols on macOS (Ctrl is the Command key there,
+// so "Ctrl+Shift+T" reads "⇧⌘T"). `apple` is a parameter so the tests can check both spellings on any machine.
+#if defined(__APPLE__)
+inline constexpr bool kShortcutsUseMacKeys = true;
+#else
+inline constexpr bool kShortcutsUseMacKeys = false;
+#endif
+inline std::vector<std::string> shortcut_keys(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    std::vector<std::string> parts, out;
+    std::string cur;
+    for (char c : combo) { if (c == '+' && !cur.empty()) { parts.push_back(cur); cur.clear(); } else cur.push_back(c); }
+    if (!cur.empty()) parts.push_back(cur);
+    if (!apple) return parts;
+    bool ctrl = false, alt = false, shift = false;
+    std::vector<std::string> rest;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const std::string& p = parts[i];
+        if (i + 1 < parts.size() && p == "Ctrl") ctrl = true;
+        else if (i + 1 < parts.size() && p == "Alt") alt = true;
+        else if (i + 1 < parts.size() && p == "Shift") shift = true;
+        else rest.push_back(p);
+    }
+    if (alt) out.push_back("\xE2\x8C\xA5");    // option
+    if (shift) out.push_back("\xE2\x87\xA7");  // shift
+    if (ctrl) out.push_back("\xE2\x8C\x98");   // command
+    out.insert(out.end(), rest.begin(), rest.end());
+    return out;
+}
+// Plain text for a sentence: "Ctrl+J" or "\xE2\x8C\x98J".
+inline std::string shortcut_text(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    const auto keys = shortcut_keys(combo, apple);
+    std::string o;
+    for (size_t i = 0; i < keys.size(); ++i) o += (i && !apple ? "+" : "") + keys[i];
+    return o;
+}
+// The same as <kbd> markup: "<kbd>Ctrl</kbd>+<kbd>T</kbd>" or "<kbd>\xE2\x8C\x98</kbd><kbd>T</kbd>".
+inline std::string shortcut_kbd(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
+    std::string o;
+    const auto keys = shortcut_keys(combo, apple);
+    for (size_t i = 0; i < keys.size(); ++i) o += (i && !apple ? "+" : "") + ("<kbd>" + extra_html_escape(keys[i]) + "</kbd>");
+    return o;
+}
+
 inline std::string extra_json_string(const std::string& s);  // defined below, with the other page script helpers
 
 // Brand mark drawn on built-in pages (start page header, Settings side header, Settings logo tiles). `logo` is one of
@@ -552,7 +596,7 @@ document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.targe
     }
     out << "</div>"
         << "<div class=\"empty\" id=\"dl-empty\"" << (downloads.empty() ? "" : " hidden") << ">" << art::img("empty/downloads", pal.is_light, 220, 132)
-        << "<p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download appear here (Ctrl+J).</p></div>"
+        << "<p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download appear here (" << shortcut_text("Ctrl+J") << ").</p></div>"
         << "<div class=\"empty\" id=\"dl-nomatch\" hidden>" << art::img("empty/search", pal.is_light, 220, 132)
         << "<p class=\"empty-title\" id=\"dl-nomatch-t\"></p><p class=\"muted\"><a href=\"#\" onclick=\"dlClearSearch();return false\">Clear search</a></p></div>"
         << "</section><footer><span>Prowseir &middot; Downloads</span><span>by roman a. s. arco</span></footer>"
@@ -832,7 +876,7 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
 }
 
 // ==================== READING LIST PAGE ====================
-// horeyeus://reading — pages saved with Ctrl+Shift+D. Unread first; the buttons talk to the browser through the
+// horeyeus://reading — pages saved with Ctrl+Shift+D (shown as the Mac keys on macOS). Unread first; the buttons talk to the browser through the
 // privileged bridge (reading_toggle / reading_remove / reading_open). Looks like the bookmarks page in every theme.
 inline std::string build_reading_page_html(const ReadingList& list, const UserConfig& cfg,
                                            long long now = static_cast<long long>(std::time(nullptr))) {
@@ -872,7 +916,7 @@ function filterReading(){const q=document.getElementById('reading-search').value
 )READING"
         << "</script></head><body><main class=\"page\"><header class=\"page-head\"><div class=\"brand\">" << art::img("mascot/reading", pal.is_light, 112, 91)
         << "<div><h1>Reading list</h1>"
-        << "<p>Pages you saved to read later. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> on any page to add it.</p></div></div>"
+        << "<p>Pages you saved to read later. Press " << shortcut_kbd("Ctrl+Shift+D") << " on any page to add it.</p></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://bookmarks/\">Bookmarks</a></div></header>";
     if (!order.empty()) {
@@ -911,8 +955,8 @@ function filterReading(){const q=document.getElementById('reading-search').value
     }
     out << "</section>";
     if (order.empty())
-        out << "<div class=\"empty\">" << art::img("empty/reading", pal.is_light, 220, 132) << "<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p>"
-            << "<p class=\"muted\" id=\"reading-empty-hint\">Use the reading list button or the command palette (Ctrl+K) to add the current page.</p></div>";
+        out << "<div class=\"empty\">" << art::img("empty/reading", pal.is_light, 220, 132) << "<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press " << shortcut_text("Ctrl+Shift+D") << " on any page to read it later.</p>"
+            << "<p class=\"muted\" id=\"reading-empty-hint\">Use the reading list button or the command palette (" << shortcut_text("Ctrl+K") << ") to add the current page.</p></div>";
     else
         out << "<div class=\"empty\" id=\"reading-nomatch\" hidden>" << art::img("empty/search", pal.is_light, 220, 132) << "<p class=\"empty-title\">No matches</p><p class=\"muted\">No saved page matches your search. Try a different title or address.</p></div>";
     out << "<footer>" << "<span>Prowseir &middot; Reading list</span><span>by roman a. s. arco</span></footer></main>" << slash_focus_script("reading-search") << "</body></html>";

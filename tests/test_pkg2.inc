@@ -675,16 +675,24 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html, "const STEPS=$$('.step'),LAST=STEPS.length") && pkg2_has(html, "resetStep(stepName())"), "B59: the script counts the steps on the page");
         // B73: Skip setup (leaves every default as it is) and Back on every step
         for (const std::string* page : {&plain, &html}) {
-            size_t steps = 0, skip = 0, back = 0, at = 0;
+            size_t steps = 0, skip = 0, back = 0, skip_step = 0, at = 0;
+            bool welcome_ok = false, done_ok = false;
             while ((at = page->find("<section class=\"step", at)) != std::string::npos) {
                 const size_t end = page->find("</section>", at);
                 const std::string sec = page->substr(at, end - at);
                 ++steps;
                 if (sec.find("data-skip-setup") != std::string::npos) ++skip;
                 if (sec.find("data-back") != std::string::npos) ++back;
+                if (sec.find("<button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip this step</button>") != std::string::npos) ++skip_step;
+                if (sec.find("data-step=\"welcome\"") != std::string::npos)
+                    welcome_ok = sec.find("data-skip-setup") != std::string::npos && sec.find("data-skip>") == std::string::npos && sec.find(">Get started<") != std::string::npos;
+                if (sec.find("data-step=\"done\"") != std::string::npos)
+                    done_ok = sec.find("data-skip") == std::string::npos && sec.find("data-back") != std::string::npos && sec.find("data-finish") != std::string::npos;
                 at = end;
             }
-            CHECK(steps == 8 && skip == steps && back == steps - 1, "B73: every step has Skip setup, every step after the first has Back");
+            CHECK(steps == 8 && skip == steps - 1 && back == steps - 1 && skip_step == steps - 2,
+                  "B73: every step but the last has Skip setup, the middle steps have Skip this step, every step after the first has Back");
+            CHECK(welcome_ok && done_ok, "B73: the welcome step has only Skip setup and Get started, the last step only Back and Start browsing");
         }
         CHECK(pkg2_has(plain, "data-skip-setup")  && pkg2_has(plain, "else if(b.hasAttribute('data-skip-setup'))post('reskins_done')"), "B73: Skip setup only ends setup");
         CHECK(pkg2_has(horeyeus::build_reskins_page_html(cfg, true, &found), "data-step=\"import\""), "B59: the first-run reskins page passes the list on");

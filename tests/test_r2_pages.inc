@@ -133,13 +133,27 @@ static int run_r2_pages_tests() {
                   km.action_for("ctrl+shift+y") == "downloads" && km.action_for("ctrl+t") == "new_tab",
               "r2 B5: firefox binds its combos and keeps the default map for the rest");
         CHECK(km.action_for("ctrl+alt+t").empty(), "r2 B5: a preset replaces earlier custom shortcuts");
-        CHECK(km.action_for("ctrl+shift+a") == "palette" && km.combos("pin_tab").empty(), "r2 B5: a taken-over combo leaves its old action, Quick find keeps Ctrl+Shift+A");
+        CHECK(km.action_for("ctrl+shift+a") == "palette" && km.action_for("ctrl+shift+p") != "pin_tab", "r2 B5: a taken-over combo leaves its old action, Quick find keeps Ctrl+Shift+A");
         CHECK(kb::apply_preset(km, "default") && km.overrides.empty() && km.action_for("ctrl+k") == "palette", "r2 B5: default is the same as reset all");
         // every combo the preset binds is safe and belongs to an existing action
         kb::apply_preset(km, "firefox");
         for (const auto& [id, list] : km.overrides) {
             CHECK(kb::find_action(id) != nullptr, "r2 B5: preset action exists: " + id);
             for (const auto& c : list) CHECK(kb::is_safe(c) && kb::canonical(c) == c, "r2 B5: preset combo is safe and canonical: " + c);
+        }
+        // L4: no action that had a shortcut loses all of them, and no combo is bound to two actions
+        {
+            kb::Keymap fk;
+            CHECK(kb::apply_preset(fk, "firefox"), "r2 L4: the firefox preset applies");
+            CHECK(fk.action_for("alt+p") == "pin_tab" && fk.combos("pin_tab") == std::vector<std::string>{"alt+p"}, "r2 L4: pin tab moves to Alt+P");
+            std::map<std::string, std::string> owner;
+            for (const auto& a : kb::actions()) {
+                if (!a.defaults.empty()) CHECK(!fk.combos(a.id).empty(), std::string("r2 L4: ") + a.id + " still has a shortcut in the firefox preset");
+                for (const auto& c : fk.combos(a.id)) {
+                    CHECK(owner.find(c) == owner.end(), "r2 L4: combo bound to one action only: " + c);
+                    owner[c] = a.id;
+                }
+            }
         }
         // through apply_setting: changes and persists
         horeyeus::UserConfig c;
@@ -169,6 +183,28 @@ static int run_r2_pages_tests() {
         CHECK(horeyeus::shortcut_text("Ctrl+Shift+T", true) == "\xE2\x87\xA7\xE2\x8C\x98T" && horeyeus::shortcut_text("Ctrl+Alt+I", true) == "\xE2\x8C\xA5\xE2\x8C\x98I" &&
                   horeyeus::shortcut_kbd("Ctrl+K", true) == "<kbd>\xE2\x8C\x98</kbd><kbd>K</kbd>" && horeyeus::shortcut_text("F12", true) == "F12",
               "r2 B7: macOS shows the Command, Option and Shift symbols");
+    }
+
+    // ---- L2: start page tips and empty-state hints follow the platform spelling; L3: walkthrough buttons ----
+    {
+        const auto linux_tips = horeyeus::home_tips(false);
+        const auto mac_tips = horeyeus::home_tips(true);
+        CHECK(linux_tips.size() == mac_tips.size() && linux_tips.size() >= 5, "r2 L2: both spellings have every tip");
+        std::string lj, mj;
+        for (const auto& t : linux_tips) lj += t + "\n";
+        for (const auto& t : mac_tips) mj += t + "\n";
+        CHECK(r2_has(lj, "<kbd>Ctrl+Shift+T</kbd> reopens") && r2_has(lj, "<kbd>Ctrl+K</kbd>") && !r2_has(lj, "\xE2\x8C\x98"), "r2 L2: Linux and Windows tips keep Ctrl");
+        CHECK(r2_has(mj, "<kbd>\xE2\x87\xA7\xE2\x8C\x98T</kbd> reopens") && r2_has(mj, "<kbd>\xE2\x8C\x98K</kbd>") && r2_has(mj, "<kbd>\xE2\x87\xA7\xE2\x8C\x98Delete</kbd>") &&
+                  !r2_has(mj, "Ctrl"),
+              "r2 L2: macOS tips show the Command and Shift symbols");
+        horeyeus::UserConfig tc;
+        tc.show_tips = true;
+        CHECK(r2_has(horeyeus::home_tip_html(tc, 1, true), "\xE2\x87\xA7\xE2\x8C\x98T") && r2_has(horeyeus::home_tip_html(tc, 1, false), "Ctrl+Shift+T"),
+              "r2 L2: home_tip_html takes the spelling");
+        // L3: Skip this step only on the middle steps
+        const std::string ob = horeyeus::build_onboarding_page_html(tc, nullptr);
+        CHECK(r2_has(ob, ">Skip this step</button>") && !r2_has(ob, "data-skip>Skip</button>") && !r2_has(ob, "\">Skip</button>"),
+              "r2 L3: the per-step button reads Skip this step");
     }
 
     // ---- the setup walkthrough reads ?step= through a fallback for ports that load pages from a string ----

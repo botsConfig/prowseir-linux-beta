@@ -331,7 +331,7 @@ inline const std::vector<std::string>& preset_names() {
 // Replaces the user's shortcuts with a preset. "default" is the same as Keymap::reset_all(). "firefox" starts from the defaults and
 // moves the combos Firefox users know onto the matching actions: Ctrl+Shift+P (private window; here a new isolated tab), Ctrl+K
 // (focus the address/search bar), Ctrl+Shift+Y (downloads), Ctrl+Shift+Q (quit). A combo taken over this way leaves its old action
-// (Ctrl+Shift+P was "Pin tab", Ctrl+K was Quick find, which keeps Ctrl+Shift+A). Only actions that exist are bound; Prowseir has
+// (Ctrl+Shift+P was "Pin tab", which moves to Alt+P; Ctrl+K was Quick find, which keeps Ctrl+Shift+A). Only actions that exist are bound; Prowseir has
 // no bookmarks sidebar action, so Firefox's Ctrl+B is not bound. An unknown name returns false and changes nothing.
 inline bool apply_preset(Keymap& keys, const std::string& name) {
     if (name == "default") { keys.reset_all(); return true; }
@@ -339,6 +339,7 @@ inline bool apply_preset(Keymap& keys, const std::string& name) {
     struct Bind { const char* action; const char* combo; };
     static const Bind kFirefox[] = {
         {"new_iso_tab", "ctrl+shift+p"}, {"focus_url", "ctrl+k"}, {"downloads", "ctrl+shift+y"}, {"quit_app", "ctrl+shift+q"},
+        {"pin_tab", "alt+p"},  // Ctrl+Shift+P goes to the isolated tab above; pin tab must not be left with no shortcut
     };
     Keymap next;
     for (const Bind& b : kFirefox)

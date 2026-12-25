@@ -368,53 +368,9 @@ inline std::string reskin_last_favourite(const UserConfig& cfg) {
     return v.substr(0, v.find('|'));
 }
 
-// ==================== SHORTCUT LABELS ====================
-// "Ctrl+Shift+T" as this platform writes it: unchanged on Linux and Windows, the Mac symbols on macOS (Ctrl is the Command key there,
-// so "Ctrl+Shift+T" reads "⇧⌘T"). `apple` is a parameter so the tests can check both spellings on any machine.
-#if defined(__APPLE__)
-inline constexpr bool kShortcutsUseMacKeys = true;
-#else
-inline constexpr bool kShortcutsUseMacKeys = false;
-#endif
-inline std::vector<std::string> shortcut_keys(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
-    std::vector<std::string> parts, out;
-    std::string cur;
-    for (char c : combo) { if (c == '+' && !cur.empty()) { parts.push_back(cur); cur.clear(); } else cur.push_back(c); }
-    if (!cur.empty()) parts.push_back(cur);
-    if (!apple) return parts;
-    bool ctrl = false, alt = false, shift = false;
-    std::vector<std::string> rest;
-    for (size_t i = 0; i < parts.size(); ++i) {
-        const std::string& p = parts[i];
-        if (i + 1 < parts.size() && p == "Ctrl") ctrl = true;
-        else if (i + 1 < parts.size() && p == "Alt") alt = true;
-        else if (i + 1 < parts.size() && p == "Shift") shift = true;
-        else rest.push_back(p);
-    }
-    if (alt) out.push_back("\xE2\x8C\xA5");    // option
-    if (shift) out.push_back("\xE2\x87\xA7");  // shift
-    if (ctrl) out.push_back("\xE2\x8C\x98");   // command
-    out.insert(out.end(), rest.begin(), rest.end());
-    return out;
-}
-// Plain text for a sentence: "Ctrl+J" or "\xE2\x8C\x98J".
-inline std::string shortcut_text(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
-    const auto keys = shortcut_keys(combo, apple);
-    std::string o;
-    for (size_t i = 0; i < keys.size(); ++i) o += (i && !apple ? "+" : "") + keys[i];
-    return o;
-}
-// The same as <kbd> markup: "<kbd>Ctrl</kbd>+<kbd>T</kbd>" or "<kbd>\xE2\x8C\x98</kbd><kbd>T</kbd>".
-inline std::string shortcut_kbd(const std::string& combo, bool apple = kShortcutsUseMacKeys) {
-    std::string o;
-    const auto keys = shortcut_keys(combo, apple);
-    for (size_t i = 0; i < keys.size(); ++i) o += (i && !apple ? "+" : "") + ("<kbd>" + html_escape(keys[i]) + "</kbd>");
-    return o;
-}
-
 // ==================== ONBOARDING PAGE ====================
 // Setup walkthrough, eight skippable steps: welcome, import, look, search engine, shortcuts, new tab page, privacy, done.
-// ?step=<name> opens a step (the import page links back to ?step=look). Back / Skip / Skip setup are on every step.
+// ?step=<name> opens a step (the import page links back to ?step=look). Back / Skip this step / Skip setup are on the middle steps.
 // Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps); only changed choices are sent.
 // Same bridge calls and first-run flag (beta.prompted, set by reskins_install / reskins_done) as the old chooser.
 // import_browsers: names of other browsers whose bookmarks or history can be imported ("Google Chrome", "Firefox", ...), found by the
@@ -482,13 +438,14 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
     for (size_t i = 0; i < step_names.size(); ++i) o << "<li></li>";
     o << "</ol><p class=\"hint\" id=\"step-count\" role=\"status\" aria-live=\"polite\" style=\"text-align:center\">Step 1 of " << step_names.size() << "</p>"
       << "<div style=\"height:16px\"></div>";
-    // Buttons under every step. Back is left out on the first step; Skip leaves this step as it was; Skip setup leaves setup altogether.
-    auto actions = [&](bool back, const char* next_attr, const char* next_label, bool with_skip) {
+    // Buttons under every step. Back is left out on the first step; "Skip this step" leaves a middle step as it was; Skip setup leaves setup
+    // altogether. The welcome step has only Skip setup (there is nothing to skip) and the last step only Back and the finish button.
+    auto actions = [&](bool back, const char* next_attr, const char* next_label, bool with_skip_step, bool with_skip_setup = true) {
         std::string a = "<div class=\"onb-actions\">";
         if (back) a += "<button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>";
         a += "<div class=\"right\">";
-        if (with_skip) a += "<button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>";
-        else a += "<button type=\"button\" class=\"btn btn-ghost\" data-skip-setup title=\"Leave without applying your choices\">Skip</button>";
+        if (with_skip_setup) a += "<button type=\"button\" class=\"btn btn-ghost\" data-skip-setup title=\"Leave without applying your choices\">Skip setup</button>";
+        if (with_skip_step) a += "<button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip this step</button>";
         a += std::string("<button type=\"button\" class=\"btn btn-primary\" ") + next_attr + ">" + next_label + "</button></div></div></section>";
         return a;
     };
@@ -498,7 +455,7 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
       << "<h1 id=\"h-welcome\" tabindex=\"-1\" style=\"text-align:center\">Welcome to Prowseir</h1>"
       << "<p class=\"lead\" style=\"text-align:center\">A fast browser that keeps you in control. This walkthrough brings over your data from another browser, picks a look, "
          "sets your shortcuts and what new tabs show. Skip anything you like; everything can be changed later in Settings.</p>"
-      << actions(false, "data-next", "Get started", true);
+      << actions(false, "data-next", "Get started", false);
 
     // Step: import (always shown). The import itself runs on the import page (it needs the privileged bridge); that page links back to ?step=look.
     {
@@ -610,7 +567,7 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
       << "<ul class=\"facts\" id=\"summary\" aria-label=\"Your choices\"></ul>"
       << "<p class=\"hint\"><button type=\"button\" class=\"btn\" data-default-browser>Make Prowseir my default browser</button> "
       << "<span class=\"muted\" id=\"defbrowser-msg\" role=\"status\" aria-live=\"polite\"></span></p>"
-      << actions(true, "data-finish", "Start browsing", false)
+      << actions(true, "data-finish", "Start browsing", false, false)
       << "</div><div class=\"onb-foot\">Prowseir // by roman a. s. arco</div></main><script>"
       << "const PAL_LIGHT=" << pal_json(light_cfg.palette()) << ",PAL_DARK=" << pal_json(dark_cfg.palette()) << ";"
       << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -1259,14 +1216,14 @@ const act=t.dataset.extAction||'';if(!/^[a-z0-9_-]{1,24}$/.test(act))return;post
 // ==================== START PAGE TIPS ====================
 // One short tip under the search box, a different one on each load, with a "Hide tips" link. Plain text and <kbd> only (trusted, built here).
 // The link posts the existing cfg_home_show message ("tips:0"); Settings -> Start page has the switch that brings the tips back (show_tips).
-inline const std::vector<std::string>& home_tips() {
-    static const std::vector<std::string> tips = {
-        "Tip: <kbd>Ctrl+K</kbd> opens Quick find for tabs, actions and bookmarks",
-        "Tip: <kbd>Ctrl+Shift+T</kbd> reopens the tab you closed last",
-        "Tip: <kbd>Ctrl+L</kbd> jumps to the address bar",
+inline std::vector<std::string> home_tips(bool apple = kShortcutsUseMacKeys) {
+    auto key = [&](const char* combo) { return "<kbd>" + html_escape(shortcut_text(combo, apple)) + "</kbd>"; };
+    return {
+        "Tip: " + key("Ctrl+K") + " opens Quick find for tabs, actions and bookmarks",
+        "Tip: " + key("Ctrl+Shift+T") + " reopens the tab you closed last",
+        "Tip: " + key("Ctrl+L") + " jumps to the address bar",
         "Tip: type a search keyword and your words in the address bar, for example <kbd>w cats</kbd>, to search one site",
-        "Tip: <kbd>Ctrl+Shift+Delete</kbd> clears your browsing data"};
-    return tips;
+        "Tip: " + key("Ctrl+Shift+Delete") + " clears your browsing data"};
 }
 
 // The next tip to show: every load takes the following one, starting at a different tip on each run of the browser.
@@ -1276,9 +1233,9 @@ inline size_t home_next_tip_index() {
 }
 
 // "" when the tips are off. Same look as the keyboard hint above it (class hint, kbd, a plain link).
-inline std::string home_tip_html(const UserConfig& cfg, size_t index) {
+inline std::string home_tip_html(const UserConfig& cfg, size_t index, bool apple = kShortcutsUseMacKeys) {
     if (!cfg.show_tips) return std::string();
-    const auto& tips = home_tips();
+    const auto tips = home_tips(apple);
     return "<p class=\"hint home-tip\" id=\"home-tip\">" + tips[index % tips.size()] +
            " &nbsp;&middot;&nbsp; <a href=\"#\" role=\"button\" onclick=\"return hideTips()\">Hide tips</a></p>";
 }
@@ -1690,7 +1647,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     }
     out << "</section><div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? art::img("empty/search", pal.is_light, 220, 132) + "<p class=\"empty-title\">No matches</p><p class=\"muted\">Try a different title or address.</p>"
-                  : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press Ctrl+D or click the star to save a page.</p>")
+                  : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press " + shortcut_text("Ctrl+D") + " or click the star to save a page.</p>")
         << "</div><footer>" << build_creator_arch_svg(pal.fg)
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></main></body></html>";
     return out.str();
