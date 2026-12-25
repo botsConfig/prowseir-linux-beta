@@ -472,6 +472,19 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(old_html, "post('bm_del_page:'"), "A29: Remove still posts bm_del_page");
     }
 
+    // ---- B47: empty top sites ----
+    {
+        horeyeus::BookmarkManager emptybm;
+        emptybm.init((dir / "b47.txt").string());
+        const std::string html = horeyeus::build_home_page_html(emptybm, cfg);
+        CHECK(pkg2_has(html, "Sites you visit often will show up here."), "B47: an empty top-sites list explains itself");
+        emptybm.add_or_update_page("https://example.org/", "Example");
+        CHECK(!pkg2_has(horeyeus::build_home_page_html(emptybm, cfg), "Sites you visit often will show up here."), "B47: the note is gone once there is a site");
+        horeyeus::UserConfig off = cfg;
+        off.home_show_sites = false;
+        CHECK(!pkg2_has(horeyeus::build_home_page_html(emptybm, off), "Sites you visit often"), "B47: no note when top sites are hidden");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
