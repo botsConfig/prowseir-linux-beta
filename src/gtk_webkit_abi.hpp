@@ -464,6 +464,8 @@ struct JSCValue;
 struct JSCContext;
 gboolean jsc_value_is_string(JSCValue* value);
 gboolean jsc_value_is_boolean(JSCValue* value);
+gboolean jsc_value_is_null(JSCValue* value);
+gboolean jsc_value_is_undefined(JSCValue* value);
 gboolean jsc_value_to_boolean(JSCValue* value);
 gchar* jsc_value_to_string(JSCValue* value);
 JSCContext* jsc_value_get_context(JSCValue* value);

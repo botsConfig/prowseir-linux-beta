@@ -67,9 +67,9 @@ inline const std::vector<Message>& all() {
         {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
         {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
         {"cookie-delete:", kLinux},
-        {"password-generate", kPending}, {"password-generate:", kPending},
+        {"password-generate:", kLinux},
         {"history-remove:", kLinux},
-        {"autofill-save:", kPending}, {"autofill-delete:", kPending}, {"autofill-delete", kPending},
+        {"autofill-save:", kLinux}, {"autofill-delete", kLinux},
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
         {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
         {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kPending}, {"download-retry:", kLinux},
@@ -79,7 +79,7 @@ inline const std::vector<Message>& all() {
         {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
         {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
         {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},
-        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kPending}, {"cfg_autofill:", kPending},
+        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kPending}, {"cfg_autofill:", kLinux},
         {"cfg_clear_cookies_exit:", kLinux}, {"cfg_cookie_keep:", kLinux},
     };
     return list;

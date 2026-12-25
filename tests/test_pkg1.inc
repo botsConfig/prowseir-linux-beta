@@ -11,6 +11,7 @@
 #include "../src/tools_pages.hpp"
 #include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
+#include "../src/password_gen.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
     const auto* a = horeyeus::keybinds::find_action(action);
@@ -182,11 +183,11 @@ static int run_pkg1_tests() {
 
     // Wiring (third coder) item 1: the new settings messages
     {
-        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:"}) {
+        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:", "cfg_autofill:", "password-generate:", "autofill-save:", "autofill-delete"}) {
             const auto* m = horeyeus::page_messages::find(name);
             CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
         }
-        for (const char* name : {"cfg_gestures:", "cfg_autofill:"})
+        for (const char* name : {"cfg_gestures:"})
             CHECK(horeyeus::page_messages::find(name) != nullptr, std::string(name) + " is on the whitelist");
         CHECK(horeyeus::UserConfig::clamp_min_font_size(0) == 0 && horeyeus::UserConfig::clamp_min_font_size(5) == 9 &&
                   horeyeus::UserConfig::clamp_min_font_size(99) == 24, "the smallest text size is 0 or 9..24");
@@ -219,6 +220,15 @@ static int run_pkg1_tests() {
         c.cookie_keep_sites = horeyeus::UserConfig::sanitize_cookie_keep_sites("Example.com, www.keep.org;bad");
         CHECK(c.keeps_cookies_for("example.com") && c.keeps_cookies_for("login.example.com") && c.keeps_cookies_for("keep.org"), "kept sites and their subdomains keep cookies");
         CHECK(!c.keeps_cookies_for("notexample.com") && !c.keeps_cookies_for("other.net") && !c.keeps_cookies_for(""), "other sites lose cookies");
+    }
+
+    // Wiring item 5: passwords and autofill
+    {
+        const std::string pw = horeyeus::generate_password(20, true);
+        CHECK(pw.size() == 20, "the page password button gets 20 characters");
+        CHECK(horeyeus::generate_password(5, false).size() == 8 && horeyeus::generate_password(500, true).size() == 128, "generated length is clamped");
+        CHECK(horeyeus::UserConfig::valid_autofill_profile("{\"name\":\"A\"}") && !horeyeus::UserConfig::valid_autofill_profile("[1]"), "an address profile is a one-line object");
+        CHECK(horeyeus::new_password_offer_js().find("__horeyeusPasswordReceiver") != std::string::npos, "the offer script defines the one-shot receiver");
     }
     return 0;
 }

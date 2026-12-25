@@ -7,6 +7,7 @@
 #include "web_suggest.hpp"
 #include "navigation.hpp"
 #include "content_scripts.hpp"
+#include "password_gen.hpp"
 #include "sessions_store.hpp"
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
@@ -770,6 +771,29 @@ void eval_js_bool(WebKitWebView* view, const std::string& js, std::function<void
         }, c);
 }
 
+// Runs a script in the page and hands back what it evaluated to as text: `has_value` is false for null, undefined or an error.
+void eval_js_text(WebKitWebView* view, const std::string& js, std::function<void(WebKitWebView*, bool has_value, std::string)> done) {
+    struct Ctx { std::shared_ptr<std::atomic<bool>> alive; std::function<void(WebKitWebView*, bool, std::string)> done; };
+    auto* c = new Ctx{app_alive_flag(), std::move(done)};
+    webkit_web_view_evaluate_javascript(
+        view, js.c_str(), -1, nullptr, nullptr, nullptr,
+        +[](GObject* src, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> ctx(static_cast<Ctx*>(d));
+            auto* v = reinterpret_cast<WebKitWebView*>(src);
+            GError* err = nullptr;
+            JSCValue* val = webkit_web_view_evaluate_javascript_finish(v, res, &err);
+            if (err) g_error_free(err);
+            bool has = false;
+            std::string text;
+            if (val && !jsc_value_is_null(val) && !jsc_value_is_undefined(val)) {
+                if (gchar* s = jsc_value_to_string(val)) { text = s; g_free(s); has = true; }
+            }
+            if (val) g_object_unref(val);
+            if (!ctx->alive || !ctx->alive->load()) return;
+            if (ctx->done) ctx->done(v, has, std::move(text));
+        }, c);
+}
+
 // Memory-only state that belongs to one view: scroll offsets seen per page address, and whether the navigation now
 // under way is a back/forward step. Freed with the view; never written to disk.
 struct TabExtra {
@@ -778,6 +802,7 @@ struct TabExtra {
     // Memory saver: when the tab was last the one shown (steady-clock seconds, 0 = not yet seen), and whether its page is
     // unloaded. An unloaded view shows about:blank; `state` keeps its back/forward list for the wake-up.
     int64_t last_active = 0;
+    int64_t last_pw_ms = 0;       // password-generate: from the page, rate limit
     bool sleeping = false;
     WebKitWebViewSessionState* state = nullptr;
     TabExtra() = default;
@@ -2192,6 +2217,15 @@ void BrowserApp::rebuild_user_scripts() {
         webkit_user_content_manager_add_script(manager, sscript);
         webkit_user_script_unref(sscript);
     }
+    // "Use a strong password" button on sign-up forms: only with the password manager on; the page asks, the browser answers.
+    if (config_.password_manager_enabled) {
+        const std::string offer_js = web_pages_only_js(new_password_offer_js());
+        WebKitUserScript* pscript = webkit_user_script_new(
+            offer_js.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+        webkit_user_content_manager_add_script(manager, pscript);
+        webkit_user_script_unref(pscript);
+    }
     if (config_.vim_mode_enabled) {
         const std::string vim_js = web_pages_only_js(vim_scroll_js());
         WebKitUserScript* vscript = webkit_user_script_new(
@@ -2856,6 +2890,9 @@ void BrowserApp::rebuild_three_dots_menu() {
         }
         Vault::wipe(fills);
     }
+
+    if (config_.autofill_enabled && !config_.autofill_profile.empty() && current_tab_ && is_web_uri(current_tab_->uri))
+        add(menu_entry("Fill address form", "", "file-text"), false, [this]() { run_action("fill_address"); });
 
     cat("Library");
     add(menu_entry("Bookmarks", "", "bookmark"), false, [this]() { open_tab("horeyeus://bookmarks/", true); });
@@ -5976,6 +6013,7 @@ void BrowserApp::toggle_password_manager() {
     config_.password_manager_enabled = !config_.password_manager_enabled;
     config_.save();
     if (vault_) vault_->set_enabled(config_.password_manager_enabled);  // off also locks
+    rebuild_user_scripts();  // the sign-up password button comes and goes with the manager (applies to pages loaded from now on)
     if (passwords_btn_) {
         if (config_.password_manager_enabled) gtk_widget_show(passwords_btn_);
         else gtk_widget_hide(passwords_btn_);
@@ -7348,6 +7386,13 @@ void BrowserApp::run_action(const std::string& id) {
         }
         show_status_toast("REOPENED WINDOW: " + std::to_string(sorted.size()) + " tab(s)");
     }
+    else if (id == "fill_address") {
+        // Only on request, only on a web page, only with address autofill on and a saved address.
+        if (!wv || !config_.autofill_enabled || config_.autofill_profile.empty() || !is_web_uri(current_tab_->uri)) return;
+        eval_js_text(wv, autofill_fill_js(config_.autofill_profile), [this](WebKitWebView*, bool has, std::string n) {
+            show_status_toast(has && n != "0" ? "Filled " + n + (n == "1" ? " field" : " fields") + " from your address" : std::string("No address fields found on this page."), 4000);
+        });
+    }
     else if (id == "page_info") {
         if (!current_tab_ || !current_tab_->web_view) return;
         BrowserTab* tab = current_tab_;
@@ -8719,6 +8764,21 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         ex.scroll[source_uri] = static_cast<int>(y);
         return;
     }
+    else if (msg.rfind("password-generate:", 0) == 0) {
+        // The "Use a strong password" button of a sign-up form on an ordinary web page: untrusted. Only the tab shown, only
+        // with the password manager on, at most one answer per 300 ms; the payload is ignored (20 characters, with symbols).
+        if (msg.size() > 200 || sender != app->current_tab_ || sender->udp || !app->config_.password_manager_enabled || !is_web_uri(source_uri)) return;
+        TabExtra& ex = tab_extra(sender->web_view);
+        const int64_t now_ms = g_get_monotonic_time() / 1000;
+        if (now_ms - ex.last_pw_ms < 300) return;
+        ex.last_pw_ms = now_ms;
+        std::string pw = generate_password(20, true);
+        if (pw.size() != 20) return;  // the random source failed: never offer a weak password
+        const std::string js = "window.__horeyeusPasswordReceiver&&window.__horeyeusPasswordReceiver(" + content_scripts_detail::js_literal(pw) + ")";
+        webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        std::fill(pw.begin(), pw.end(), '\0');
+        return;
+    }
     else if (msg.rfind("ext_install:",0)==0) {
         if(msg.size()>1024*1024 || !parse_web_address(source_uri).valid || source_uri.rfind("https://",0)!=0)return;
     } else if (msg.rfind("theme_install:",0)==0) {
@@ -9259,6 +9319,55 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
+    } else if (trusted && msg.rfind("password-generate:", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
+        // The passwords page: {"length":N,"symbols":bool}; the answer goes to window.__pwGenerated of the asking tab.
+        const std::string payload = msg.substr(18);
+        if (payload.size() > 200) return;
+        const int len = std::clamp(extract_json_int_field(payload, "length", 20), 8, 64);
+        const bool symbols = payload.find("\"symbols\":false") == std::string::npos;
+        TabExtra& ex = tab_extra(sender->web_view);
+        const int64_t now_ms = g_get_monotonic_time() / 1000;
+        if (now_ms - ex.last_pw_ms < 150) return;
+        ex.last_pw_ms = now_ms;
+        std::string pw = generate_password(static_cast<size_t>(len), symbols);
+        if (pw.size() != static_cast<size_t>(len)) { app->show_status_toast("Could not make a password: no secure random source."); return; }
+        const std::string js = "window.__pwGenerated&&window.__pwGenerated(" + content_scripts_detail::js_literal(pw) + ")";
+        webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        std::fill(pw.begin(), pw.end(), '\0');
+    } else if (msg.rfind("cfg_autofill:", 0) == 0) {
+        const std::string v = msg.substr(13);
+        if (v != "1" && v != "0") return;
+        app->config_.autofill_enabled = (v == "1");
+        app->config_.save();
+        app->show_status_toast(std::string("ADDRESS AUTOFILL -> ") + (app->config_.autofill_enabled ? "ON (fill from the menu: Fill address form)" : "OFF"));
+    } else if (trusted && msg.rfind("autofill-save:", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
+        // One address profile in config.ini. Only the known keys, strings, control characters dropped, 200 characters each.
+        if (!app->config_.autofill_enabled) { app->show_status_toast("Turn on address autofill in Settings first.", 5000); return; }
+        std::map<std::string, std::string> f;
+        if (msg.size() > 4200 || !json_string_members(msg.substr(14), f)) return;
+        std::string json = "{";
+        size_t kept = 0;
+        for (const char* key : {"name", "email", "phone", "street", "city", "postcode", "country"}) {
+            auto it = f.find(key);
+            if (it == f.end()) continue;
+            std::string clean;
+            for (unsigned char ch : it->second) if (ch >= 0x20 && ch != 0x7F) clean.push_back(static_cast<char>(ch));
+            clean = trim_ws(clean);
+            if (clean.size() > 200) { clean.resize(200); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
+            if (clean.empty()) continue;
+            json += std::string(kept ? "," : "") + "\"" + key + "\":" + content_scripts_detail::js_literal(clean);
+            ++kept;
+        }
+        json += "}";
+        if (!kept) json.clear();
+        if (!UserConfig::valid_autofill_profile(json)) return;
+        app->config_.autofill_profile = json;
+        app->config_.save();
+        app->show_status_toast(kept ? "ADDRESS SAVED" : "ADDRESS CLEARED");
+    } else if (trusted && (msg == "autofill-delete" || msg == "autofill-delete:") && source_uri.rfind("horeyeus://passwords", 0) == 0) {
+        app->config_.autofill_profile.clear();
+        app->config_.save();
+        app->show_status_toast("ADDRESS DELETED");
     } else if (msg.rfind("cfg_smooth_scroll:", 0) == 0) {
         const std::string v = msg.substr(18);
         if (v != "1" && v != "0") return;
@@ -10357,7 +10466,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         std::string err;
         const bool unlocked = app->vault_ && app->vault_->unlocked();
         if (unlocked && !app->vault_->load(entries)) err = "Could not read the vault file.";
-        send_html(build_passwords_page_html(app->vault_ && app->vault_->exists(), unlocked, entries, app->config_, err));
+        send_html(build_passwords_page_html(app->vault_ && app->vault_->exists(), unlocked, entries, app->config_, err, nullptr, app->config_.autofill_profile));
         Vault::wipe(entries);
         return;
     }
