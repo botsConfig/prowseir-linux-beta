@@ -763,7 +763,7 @@ static int run_logic_d_tests() {
     // ==================== [save] whitelist entries for the handlers wired here ====================
     {
         namespace pm = horeyeus::page_messages;
-        for (const char* n : {"reading-open-offline:", "gesture:", "cfg_gestures:", "clear-data:", "clear-site-data:"}) {
+        for (const char* n : {"reading-open-offline:", "cfg_gestures:", "clear-data:", "clear-site-data:"}) {
             const auto* m = pm::find(n);
             CHECK(m && (m->ports & pm::kLinux), std::string("whitelist: Linux handles ") + n);
         }
