@@ -182,11 +182,11 @@ static int run_pkg1_tests() {
 
     // Wiring (third coder) item 1: the new settings messages
     {
-        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:"}) {
+        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:"}) {
             const auto* m = horeyeus::page_messages::find(name);
             CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
         }
-        for (const char* name : {"cfg_gestures:", "cfg_autofill:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:"})
+        for (const char* name : {"cfg_gestures:", "cfg_autofill:"})
             CHECK(horeyeus::page_messages::find(name) != nullptr, std::string(name) + " is on the whitelist");
         CHECK(horeyeus::UserConfig::clamp_min_font_size(0) == 0 && horeyeus::UserConfig::clamp_min_font_size(5) == 9 &&
                   horeyeus::UserConfig::clamp_min_font_size(99) == 24, "the smallest text size is 0 or 9..24");
@@ -211,6 +211,14 @@ static int run_pkg1_tests() {
         CHECK(due.size() == 2 && due[0] == 1 && due[1] == 5, "only the idle tabs that is not pinned, audible or current is unloaded");
         CHECK(pt::tabs_to_unload(v, 1000 + 16 * 60, 0).empty() && pt::tabs_to_unload(v, 1000 + 60, 15).empty(), "off or too early unloads nothing");
         CHECK(horeyeus::UserConfig::valid_unload_idle_minutes(30) && !horeyeus::UserConfig::valid_unload_idle_minutes(7), "unload minutes are 0, 15, 30 or 60");
+    }
+
+    // Wiring item 3: cookies kept when the browser closes
+    {
+        horeyeus::UserConfig c;
+        c.cookie_keep_sites = horeyeus::UserConfig::sanitize_cookie_keep_sites("Example.com, www.keep.org;bad");
+        CHECK(c.keeps_cookies_for("example.com") && c.keeps_cookies_for("login.example.com") && c.keeps_cookies_for("keep.org"), "kept sites and their subdomains keep cookies");
+        CHECK(!c.keeps_cookies_for("notexample.com") && !c.keeps_cookies_for("other.net") && !c.keeps_cookies_for(""), "other sites lose cookies");
     }
     return 0;
 }

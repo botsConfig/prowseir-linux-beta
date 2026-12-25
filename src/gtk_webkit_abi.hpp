@@ -668,6 +668,9 @@ void webkit_cookie_manager_delete_cookie(WebKitCookieManager* cookie_manager,
                                          GAsyncReadyCallback callback,
                                          gpointer user_data);
 void webkit_cookie_manager_delete_all_cookies(WebKitCookieManager* cookie_manager);
+gboolean webkit_cookie_manager_delete_cookie_finish(WebKitCookieManager* cookie_manager, GAsyncResult* result, GError** error);
+struct GMainContext;
+gboolean g_main_context_iteration(GMainContext* context, gboolean may_block);
 
 WebKitUserContentManager* webkit_user_content_manager_new(void);
 struct WebKitWebInspector;

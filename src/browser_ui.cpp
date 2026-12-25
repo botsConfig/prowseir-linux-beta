@@ -926,6 +926,55 @@ bool cookie_domain_under(const std::string& key, const std::string& site) {
                            key[key.size() - site.size() - 1] == '.');
 }
 
+// Settings -> Privacy "Clear cookies when Prowseir closes": deletes every cookie of the shared profile except those of the
+// kept sites (UserConfig::keeps_cookies_for), waiting at most 2 seconds for the cookie manager. A saved-session copy of the
+// cookie file (Save site data) is replaced by the cleaned live file, or removed when the wait ran out.
+void clear_cookies_at_exit(WebKitCookieManager* cm, const UserConfig& cfg, const std::string& live_dir, const std::string& saved_dir) {
+    if (!cm) return;
+    struct State { UserConfig keep; WebKitCookieManager* cm = nullptr; int pending = 0; bool listed = false; };
+    auto st = std::make_shared<State>();
+    st->keep.cookie_keep_sites = cfg.cookie_keep_sites;
+    st->cm = cm;
+    webkit_cookie_manager_get_all_cookies(cm, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
+        std::unique_ptr<std::shared_ptr<State>> h(static_cast<std::shared_ptr<State>*>(d));
+        State& s = **h;
+        GError* err = nullptr;
+        GList* list = webkit_cookie_manager_get_all_cookies_finish(s.cm, res, &err);
+        if (err) g_error_free(err);
+        for (GList* l = list; l; l = l->next) {
+            auto* ck = static_cast<SoupCookie*>(l->data);
+            if (!s.keep.keeps_cookies_for(cookie_site_key(soup_cookie_get_domain(ck)))) {
+                ++s.pending;
+                webkit_cookie_manager_delete_cookie(s.cm, ck, nullptr, +[](GObject*, GAsyncResult* r, gpointer d2) {
+                    std::unique_ptr<std::shared_ptr<State>> h2(static_cast<std::shared_ptr<State>*>(d2));
+                    GError* e2 = nullptr;
+                    webkit_cookie_manager_delete_cookie_finish((*h2)->cm, r, &e2);
+                    if (e2) g_error_free(e2);
+                    --(*h2)->pending;
+                }, new std::shared_ptr<State>(*h));
+            }
+            soup_cookie_free(ck);
+        }
+        g_list_free(list);
+        s.listed = true;
+    }, new std::shared_ptr<State>(st));
+    const gint64 deadline = g_get_monotonic_time() + 2000000;
+    while (g_get_monotonic_time() < deadline && !(st->listed && st->pending == 0)) {
+        if (!g_main_context_iteration(nullptr, 0)) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const bool complete = st->listed && st->pending == 0;
+    std::error_code ec;
+    const fs::path saved = fs::path(saved_dir) / "webkit_data";
+    if (!saved_dir.empty() && fs::is_directory(saved, ec)) {
+        for (const char* suffix : {"", "-wal", "-shm"}) {
+            const std::string name = std::string("cookies.sqlite") + suffix;
+            fs::remove(saved / name, ec);
+            if (complete && !st->keep.cookie_keep_sites.empty() && !live_dir.empty() && fs::is_regular_file(fs::path(live_dir) / name, ec))
+                fs::copy_file(fs::path(live_dir) / name, saved / name, fs::copy_options::overwrite_existing, ec);
+        }
+    }
+}
+
 // Spell checking follows Settings -> Writing on the shared and on every private context.
 void apply_spell_to_context(WebKitWebContext* ctx, const UserConfig& cfg) {
     if (!ctx) return;
@@ -7601,6 +7650,9 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     app->tab_drag_.tab = nullptr;
     app->tab_slide_clear(nullptr);
     if(app->shutdown_timer_id_) {g_source_remove(app->shutdown_timer_id_);app->shutdown_timer_id_=0;}
+    if (app->config_.clear_cookies_on_exit)
+        clear_cookies_at_exit(app->wdm_ ? webkit_website_data_manager_get_cookie_manager(app->wdm_) : nullptr, app->config_,
+                              app->privacy_.data_dir(), app->privacy_.saved_dir());
     app->tor_.stop_managed_tor();
     app->privacy_.shutdown_and_delete_cache();
     gtk_main_quit();
@@ -9234,6 +9286,19 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->config_.unload_idle_tabs_minutes = static_cast<int>(n);
         app->config_.save();
         app->show_status_toast(n ? "MEMORY SAVER -> UNLOAD TABS AFTER " + std::to_string(n) + " MIN" : std::string("MEMORY SAVER -> OFF"));
+    } else if (msg.rfind("cfg_clear_cookies_exit:", 0) == 0) {
+        const std::string v = msg.substr(23);
+        if (v != "1" && v != "0") return;
+        app->config_.clear_cookies_on_exit = (v == "1");
+        app->config_.save();
+        app->show_status_toast(std::string("CLEAR COOKIES WHEN CLOSING -> ") + (app->config_.clear_cookies_on_exit ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_cookie_keep:", 0) == 0) {
+        if (msg.size() > 16 + 8192) return;
+        app->config_.cookie_keep_sites = UserConfig::sanitize_cookie_keep_sites(msg.substr(16));
+        app->config_.save();
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");  // the field shows the cleaned list
+        app->show_status_toast(app->config_.cookie_keep_sites.empty() ? "KEPT COOKIE SITES -> NONE" : "KEPT COOKIE SITES SAVED");
     } else if (msg == "reload_tabs") {
         // Settings -> Privacy "Reload open tabs": every web page of every window, not built-in pages or goudp:// tabs.
         int n = 0;
