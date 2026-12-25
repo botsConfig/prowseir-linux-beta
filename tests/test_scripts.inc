@@ -164,5 +164,15 @@ static int run_scripts_tests() {
         CHECK(p.find("outerHTML") == std::string::npos && p.find("innerHTML") == std::string::npos && p.find("fetch(") == std::string::npos, "picker sends and copies nothing");
         for (unsigned char c : p) CHECK(c < 0x80, "picker script is ASCII only");
     }
+    // ---- A81 mouse gestures ----
+    {
+        const std::string g = gestures_js();
+        CHECK(g.rfind("(function(){", 0) == 0 && g.find("__horeyeusGestures") != std::string::npos, "gestures: IIFE with guard");
+        for (const char* x : {"gesture:'+name", "p==='L'", "return 'back'", "p==='R'", "return 'forward'", "p==='UD'", "return 'reload'", "p==='DR'", "return 'close'",
+                              "MIN_DRAG=30", "e.button!==2", "'contextmenu'", "suppressUntil", "function classify(path)", "__horeyeusGesturesExpose", "gesture:menu:"})
+            CHECK(g.find(x) != std::string::npos, std::string("gestures have ") + x);
+        CHECK(g.find("if(W.top!==W) return;") != std::string::npos, "gestures run in the top frame only");
+        for (unsigned char c : g) CHECK(c < 0x80, "gestures script is ASCII only");
+    }
     return 0;
 }

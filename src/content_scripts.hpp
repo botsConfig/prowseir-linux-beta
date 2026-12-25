@@ -1196,4 +1196,99 @@ try{
 })();)JS";
 }
 
+// ==================== A81: MOUSE GESTURES ====================
+// Hold the right mouse button and drag: left = back, right = forward, up then down = reload, down then
+// right = close tab. Posts "gesture:back", "gesture:forward", "gesture:reload" or "gesture:close".
+// A drag under 30 px is no gesture and leaves the context menu alone; a recognised gesture suppresses
+// the next contextmenu event only. Top frame only.
+// Some toolkits (GTK) fire the contextmenu event when the button goes DOWN, before any drag is known.
+// Then the event is cancelled while the button is held and, if the drag ends up shorter than 30 px,
+// "gesture:menu:{"x":<client x>,"y":<client y>}" is posted so the browser can open the menu itself
+// (the wiring must handle that message, otherwise the right-click menu is lost on such ports).
+// The classifier is `classify(path)` (path = array of "L","R","U","D"; returns the gesture name or
+// null). It stays private unless the host defines window.__horeyeusGesturesExpose before injection;
+// that function is then called once with classify, which is how the tests reach it.
+inline std::string gestures_js() {
+    return R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.top!==W) return;
+  if(W.__horeyeusGestures) return;
+  W.__horeyeusGestures=true;
+  var MIN_DRAG=30,STEP=16;
+  function classify(path){
+    if(!path||!path.length||path.length>2) return null;
+    var p=path.join('');
+    if(p==='L') return 'back';
+    if(p==='R') return 'forward';
+    if(p==='UD') return 'reload';
+    if(p==='DR') return 'close';
+    return null;
+  }
+  try{ if(typeof W.__horeyeusGesturesExpose==='function') W.__horeyeusGesturesExpose(classify); }catch(_){}
+  function post(m){
+    try{
+      var h=W.webkit&&W.webkit.messageHandlers&&W.webkit.messageHandlers.horeyeus;
+      if(h) h.postMessage(String(m));
+    }catch(_){}
+  }
+  var tracking=false,sx=0,sy=0,ax=0,ay=0,maxD=0,path=[],deferredMenu=null,suppressUntil=0,lastX=0,lastY=0;
+  function reset(){ tracking=false; path=[]; maxD=0; }
+  W.addEventListener('mousedown',function(e){
+    try{
+      if(e.button!==2){ reset(); return; }
+      tracking=true; sx=ax=lastX=e.clientX; sy=ay=lastY=e.clientY; maxD=0; path=[]; deferredMenu=null;
+    }catch(_){ reset(); }
+  },true);
+  W.addEventListener('mousemove',function(e){
+    try{
+      if(!tracking) return;
+      if(!(e.buttons&2)){ reset(); return; }
+      lastX=e.clientX; lastY=e.clientY;
+      var d=Math.sqrt((lastX-sx)*(lastX-sx)+(lastY-sy)*(lastY-sy));
+      if(d>maxD) maxD=d;
+      var dx=lastX-ax,dy=lastY-ay,dir='';
+      if(Math.abs(dx)>=Math.abs(dy)&&Math.abs(dx)>=STEP) dir=dx<0?'L':'R';
+      else if(Math.abs(dy)>Math.abs(dx)&&Math.abs(dy)>=STEP) dir=dy<0?'U':'D';
+      if(dir){
+        if(path[path.length-1]!==dir) path.push(dir);
+        ax=lastX; ay=lastY;
+      }
+    }catch(_){ reset(); }
+  },true);
+  W.addEventListener('mouseup',function(e){
+    try{
+      if(e.button!==2||!tracking) return;
+      var wasTracking=tracking,menu=deferredMenu,name=null;
+      tracking=false;
+      if(maxD>=MIN_DRAG) name=classify(path);
+      deferredMenu=null;
+      path=[];
+      if(name){
+        suppressUntil=Date.now()+600;
+        post('gesture:'+name);
+      }else if(menu&&wasTracking){
+        post('gesture:menu:'+JSON.stringify({x:Math.round(menu.x),y:Math.round(menu.y)}));
+      }
+    }catch(_){ reset(); }
+  },true);
+  W.addEventListener('contextmenu',function(e){
+    try{
+      if(suppressUntil&&Date.now()<suppressUntil){
+        suppressUntil=0;
+        e.preventDefault();
+        return;
+      }
+      if(tracking){
+        // the toolkit shows the menu on button press: hold it back until the drag is known
+        deferredMenu={x:e.clientX,y:e.clientY};
+        e.preventDefault();
+      }
+    }catch(_){}
+  },true);
+  W.addEventListener('blur',reset,true);
+}catch(_){}
+})();)JS";
+}
+
 }  // namespace horeyeus
