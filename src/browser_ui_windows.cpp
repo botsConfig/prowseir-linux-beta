@@ -35,6 +35,7 @@
 #include <wincodec.h>
 #include <wrl.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include "WebView2.h"
 
 #include "ai_bridge.hpp"
@@ -683,6 +684,27 @@ inline UINT of_monitor(HMONITOR mon) {
 
 inline int scale(int v, UINT d) { return static_cast<int>(std::lround(static_cast<double>(v) * d / kBase)); }
 } // namespace dpi
+
+// Native "open file" dialog for one bookmarks file (*.html, *.htm). Empty path when cancelled or unavailable.
+// The result is a UTF-16 path; it stays one (fs::path) until it is opened.
+fs::path pick_bookmarks_html_file(HWND owner) {
+    ComPtr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return {};
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    const COMDLG_FILTERSPEC types[] = {{L"Bookmarks files (*.html;*.htm)", L"*.html;*.htm"}, {L"All files", L"*.*"}};
+    dlg->SetFileTypes(2, types);
+    dlg->SetFileTypeIndex(1);
+    dlg->SetTitle(L"Import bookmarks");
+    if (FAILED(dlg->Show(owner))) return {};  // cancelled
+    ComPtr<IShellItem> item;
+    if (FAILED(dlg->GetResult(&item)) || !item) return {};
+    PWSTR raw = nullptr;
+    fs::path out;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) && raw) out = fs::path(std::wstring(raw));
+    if (raw) CoTaskMemFree(raw);
+    return out;
+}
 
 } // namespace
 
@@ -2838,6 +2860,25 @@ struct BrowserApp::Impl {
                 }
             }
             navigate_tab(tab,"horeyeus://import/");return;
+        }
+        if(trusted && msg=="import-bookmarks-html" && tab->url.rfind("horeyeus://import",0)==0) {
+            // A bookmarks file of another browser (Netscape HTML). The shared helper reads the links and returns the text the page shows.
+            const fs::path picked=pick_bookmarks_html_file(hwnd);
+            if(picked.empty())return;
+            auto answer=[&](const std::string& text) {
+                if(!tab->webview)return;
+                const std::string js="window.__importDone&&window.__importDone("+ExtensionsManager::js_string_literal(text)+")";
+                tab->webview->ExecuteScript(to_wide(js).c_str(),nullptr);
+            };
+            std::error_code ec;
+            const auto size=fs::is_regular_file(picked,ec)?fs::file_size(picked,ec):static_cast<uintmax_t>(-1);
+            if(ec||size>8u*1024*1024){answer("That file is not a bookmarks file or is larger than 8 MB.");return;}
+            std::ifstream in(picked,std::ios::binary);
+            std::string html((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+            const std::string result=data_import::apply_bookmarks_html(html,bookmarks);
+            bookmarks_changed();
+            answer(result);
+            return;
         }
         if(msg=="driftline_local_start" && tab->url.rfind("horeyeus://home",0)==0) {local_chatd_start();return;}
         if(msg=="driftline_local_stop" && tab->url.rfind("horeyeus://home",0)==0) {
