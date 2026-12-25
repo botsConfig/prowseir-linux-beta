@@ -150,6 +150,177 @@ inline std::string strip_tracking_parameters(const std::string& url) {
     return out;
 }
 
+// ==================== SEARCH ENGINE NAMES ====================
+// The names a person can type for the search engine setting (case-insensitive; "wiki" is the short form of wikipedia).
+inline bool is_known_engine(const std::string& name) {
+    std::string n;
+    for (unsigned char c : name) n += static_cast<char>(std::tolower(c));
+    for (const char* e : {"ddg", "wikipedia", "wiki", "scholar", "brave", "startpage", "custom"}) {
+        if (n == e) return true;
+    }
+    return false;
+}
+
+inline std::string known_engines_hint() { return "ddg, wikipedia, scholar, brave, startpage, custom"; }
+
+// ==================== ADDRESS BAR HELPERS ====================
+inline bool is_ipv4_literal(const std::string& host) {
+    size_t octets = 0;
+    for (size_t offset = 0; offset <= host.size();) {
+        const auto dot = host.find('.', offset);
+        const auto octet = host.substr(offset, dot == std::string::npos ? std::string::npos : dot - offset);
+        if (octet.empty() || octet.size() > 3 ||
+            !std::all_of(octet.begin(), octet.end(), [](unsigned char c) { return std::isdigit(c); }) ||
+            std::stoul(octet) > 255) return false;
+        ++octets;
+        if (dot == std::string::npos) break;
+        offset = dot + 1;
+    }
+    return octets == 4;
+}
+
+// Names that only exist on the local network (name.local, printer.lan): these rarely have a certificate.
+inline bool is_local_network_host(const std::string& host) {
+    for (const char* suffix : {".local", ".localhost", ".lan"}) {
+        const std::string sfx(suffix);
+        if (host.size() > sfx.size() && host.compare(host.size() - sfx.size(), sfx.size(), sfx) == 0) return true;
+    }
+    return false;
+}
+
+// A path on this computer as a file:// address; characters that would end the path in a URL are escaped.
+inline std::string file_url_for_path(const std::string& path) {
+    std::string out = "file://";
+    for (unsigned char c : path) {
+        if (c == ' ') out += "%20";
+        else if (c == '#') out += "%23";
+        else if (c == '?') out += "%3F";
+        else if (c == '%') out += "%25";
+        else out += static_cast<char>(c);
+    }
+    return out;
+}
+
+// "/home/u/a.html": absolute, no spaces or markup, at least two parts and a file extension on the last one.
+inline bool looks_like_absolute_file_path(const std::string& s) {
+    if (s.size() < 3 || s[0] != '/' || s[1] == '/') return false;
+    if (s.find_first_of(" \t\r\n\f\v<>\"'\\") != std::string::npos) return false;
+    const auto slash = s.rfind('/');
+    if (slash == 0) return false;
+    const auto dot = s.find('.', slash + 1);
+    return dot != std::string::npos && dot > slash + 1 && dot + 1 < s.size();
+}
+
+// Common mistakes in the start of an address: "htps://x.org", "http//x.org", "http:/x.org", "http:x.org".
+// Returns the corrected address, or "" when `s` has no such mistake (or what follows does not look like an address).
+inline std::string fix_scheme_typo(const std::string& s) {
+    std::string lower = s;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    struct Typo { const char* prefix; bool secure; };
+    static const Typo typos[] = {
+        {"htp://", false}, {"htps://", true}, {"hhtp://", false}, {"hhtps://", true},
+        {"http//", false}, {"https//", true}, {"http:/", false}, {"https:/", true},
+        {"http:", false}, {"https:", true}};
+    for (const Typo& t : typos) {
+        const std::string prefix(t.prefix);
+        if (lower.rfind(prefix, 0) != 0) continue;
+        const std::string rest = s.substr(prefix.size());
+        if (rest.empty() || rest[0] == '/' || std::isspace(static_cast<unsigned char>(rest[0]))) continue;
+        if (!std::isalnum(static_cast<unsigned char>(rest[0])) && rest[0] != '[') continue;
+        if (rest.find_first_of(" \t\r\n\f\v<>\"'\\") != std::string::npos) continue;
+        std::string authority = rest.substr(0, rest.find_first_of("/?#"));
+        const auto colon = authority.rfind(':');
+        if (colon != std::string::npos && authority.front() != '[') authority.resize(colon);
+        std::string host_lower = authority;
+        for (char& c : host_lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const bool host_ok = host_lower == "localhost" || is_browser_domain(host_lower) || is_browser_ipv6_host(host_lower);
+        if (!host_ok) continue;
+        return std::string(t.secure ? "https://" : "http://") + rest;
+    }
+    return {};
+}
+
+// What to put in the address bar after a paste: one clean address or one line of text.
+//  - a URL broken over several long lines is joined;
+//  - a longer text that contains a URL gives that URL (the first one);
+//  - anything else is trimmed, with line breaks turned into single spaces.
+inline std::string clean_pasted_input(const std::string& clipboard) {
+    const char* ws = " \t\r\n\f\v";
+    const auto a = clipboard.find_first_not_of(ws);
+    if (a == std::string::npos) return {};
+    const std::string t = clipboard.substr(a, clipboard.find_last_not_of(ws) - a + 1);
+    if (t.find_first_of("\r\n") == std::string::npos && t.find_first_of(" \t") == std::string::npos) return t;
+
+    auto lower_of = [](std::string x) {
+        for (char& c : x) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return x;
+    };
+    const std::string lower = lower_of(t);
+    auto has_scheme_at = [&](size_t p) {
+        return lower.compare(p, 7, "http://") == 0 || lower.compare(p, 8, "https://") == 0;
+    };
+
+    // Lines of the text, trimmed, without empty ones.
+    std::vector<std::string> lines;
+    {
+        std::string line;
+        for (size_t i = 0; i <= t.size(); ++i) {
+            if (i == t.size() || t[i] == '\n' || t[i] == '\r') {
+                const auto b = line.find_first_not_of(" \t");
+                if (b != std::string::npos) lines.push_back(line.substr(b, line.find_last_not_of(" \t") - b + 1));
+                line.clear();
+            } else {
+                line += t[i];
+            }
+        }
+    }
+
+    // A URL wrapped over lines: starts with a scheme, no spaces anywhere, every line but the last is long
+    // (a short first line is more likely a URL followed by a word on its own line), no second scheme.
+    if (lines.size() > 1 && has_scheme_at(0)) {
+        bool wrapped = true;
+        std::string joined;
+        for (size_t i = 0; i < lines.size() && wrapped; ++i) {
+            if (lines[i].find_first_of(" \t") != std::string::npos) wrapped = false;
+            if (i + 1 < lines.size() && lines[i].size() < 30) wrapped = false;
+            if (i > 0 && (lines[i].find("://") != std::string::npos)) wrapped = false;
+            joined += lines[i];
+        }
+        if (wrapped) return joined;
+    }
+
+    // The first URL inside a longer text.
+    for (size_t p = 0; p < lower.size(); ++p) {
+        if ((p == 0 || !std::isalnum(static_cast<unsigned char>(lower[p - 1]))) && has_scheme_at(p)) {
+            size_t e = t.find_first_of(" \t\r\n\f\v<>\"'", p);
+            if (e == std::string::npos) e = t.size();
+            std::string url = t.substr(p, e - p);
+            while (!url.empty()) {
+                const char c = url.back();
+                if (c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == ']' || c == '}') url.pop_back();
+                else if (c == ')' && std::count(url.begin(), url.end(), '(') < std::count(url.begin(), url.end(), ')')) url.pop_back();
+                else break;
+            }
+            if (url.size() > (lower.compare(p, 8, "https://") == 0 ? 8u : 7u)) return url;
+        }
+    }
+
+    // Plain words: one line.
+    std::string out;
+    bool in_break = false;
+    for (char c : t) {
+        if (c == '\n' || c == '\r') {
+            while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
+            in_break = true;
+            continue;
+        }
+        if (in_break && (c == ' ' || c == '\t')) continue;
+        if (in_break) { out += ' '; in_break = false; }
+        out += c;
+    }
+    return out;
+}
+
 // ==================== ADDRESS BAR INPUT ====================
 // The address bar on every native platform uses the same routing rules.
 inline std::string normalize_browser_input(const std::string& raw, const UserConfig& cfg) {
@@ -186,8 +357,19 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
             return std::string(target) + url_encode(query == std::string::npos ? "" : s.substr(query));
         }
     }
+    // "? text" and "?example.org" force a search of what follows. ("?word" without a dot stays a plain search of
+    // everything typed, as before.)
+    if (s.size() > 1 && s[0] == '?') {
+        const auto query = s.find_first_not_of(" \t\r\n\f\v", 1);
+        if (query != std::string::npos && (query > 1 || s.find_first_of(".:/", 1) != std::string::npos))
+            return cfg.search_url_for(url_encode(s.substr(query)));
+    }
     for (const char* scheme : {"file://", "horeyeus://"}) {
         if (lower.rfind(scheme, 0) == 0) return s;
+    }
+    {
+        const std::string fixed = fix_scheme_typo(s);
+        if (!fixed.empty()) return normalize_browser_input(fixed, cfg);
     }
     if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0) {
         if (parse_web_address(s).valid && s.find_first_of(" \t\r\n\f\v<>\"'\\") == std::string::npos) {
@@ -200,7 +382,12 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
     if (lower == "about:blank") return s;
 
     std::error_code ec;
-    if (s.front() == '/' && std::filesystem::exists(s, ec)) return "file://" + s;
+    if (s.front() == '/' && (std::filesystem::exists(s, ec) || looks_like_absolute_file_path(s))) return file_url_for_path(s);
+    // "intranet/": one word and a slash is a machine on the local network.
+    if (s.size() > 2 && s.back() == '/' && std::isalpha(static_cast<unsigned char>(s.front())) && std::all_of(s.begin(), s.end() - 1, [](unsigned char c) { return std::isalnum(c) || c == '-'; }) &&
+        s.front() != '-') {
+        return "http://" + s;
+    }
 
     const auto authority_end = lower.find_first_of("/?#");
     std::string host = lower.substr(0, authority_end);
@@ -218,10 +405,14 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
     }
     const bool ipv6 = is_browser_ipv6_host(host);
     local = host == "localhost" || host == "[::1]" || host == "127.0.0.1";
-    const bool domain = is_browser_domain(host);
+    const bool ipv4 = is_ipv4_literal(host);
+    // Numbers with dots that are not an IPv4 address ("3.14") are not a web address.
+    const bool numeric = !host.empty() && std::all_of(host.begin(), host.end(), [](unsigned char c) { return std::isdigit(c) || c == '.'; });
+    const bool domain = is_browser_domain(host) && (!numeric || ipv4);
     if (valid_port && s.find_first_of(" \t\r\n\f\v<>\"'\\") == std::string::npos &&
         (local || domain || ipv6)) {
-        const std::string resolved = std::string(local ? "http://" : "https://") + s;
+        const bool plain_http = local || ipv4 || is_local_network_host(host);
+        const std::string resolved = std::string(plain_http ? "http://" : "https://") + s;
         return cfg.strip_tracking_params ? strip_tracking_parameters(resolved) : resolved;
     }
 
