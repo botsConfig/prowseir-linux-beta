@@ -12,6 +12,7 @@
 #include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
 #include "../src/password_gen.hpp"
+#include "../src/search_keywords.hpp"
 
 static bool pkg1_default_has(const char* action, const char* combo) {
     const auto* a = horeyeus::keybinds::find_action(action);
@@ -183,7 +184,7 @@ static int run_pkg1_tests() {
 
     // Wiring (third coder) item 1: the new settings messages
     {
-        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:", "cfg_autofill:", "password-generate:", "autofill-save:", "autofill-delete"}) {
+        for (const char* name : {"cfg_smooth_scroll:", "cfg_min_font:", "cfg_bmbar_mode:", "reload_tabs", "cfg_unload_minutes:", "cfg_clear_cookies_exit:", "cfg_cookie_keep:", "cfg_autofill:", "password-generate:", "autofill-save:", "autofill-delete", "hide-element:"}) {
             const auto* m = horeyeus::page_messages::find(name);
             CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
         }
@@ -229,6 +230,27 @@ static int run_pkg1_tests() {
         CHECK(horeyeus::generate_password(5, false).size() == 8 && horeyeus::generate_password(500, true).size() == 128, "generated length is clamped");
         CHECK(horeyeus::UserConfig::valid_autofill_profile("{\"name\":\"A\"}") && !horeyeus::UserConfig::valid_autofill_profile("[1]"), "an address profile is a one-line object");
         CHECK(horeyeus::new_password_offer_js().find("__horeyeusPasswordReceiver") != std::string::npos, "the offer script defines the one-shot receiver");
+    }
+
+    // Wiring items 6 and 7: element hiding and small actions
+    {
+        CHECK(horeyeus::page_messages::find("hide-element") == nullptr, "no bare hide-element entry");
+        for (const char* id : {"copy_text_link", "print_selection", "copy_markdown", "hide_element", "add_search_keyword"})
+            CHECK(kb::find_action(id) != nullptr, std::string(id) + " is a shortcut action");
+        CHECK(pkg1_default_has("copy_text_link", "ctrl+alt+c") && pkg1_default_has("print_selection", "ctrl+alt+p") &&
+                  pkg1_default_has("copy_markdown", "ctrl+alt+m") && pkg1_default_has("hide_element", "ctrl+alt+h"), "the small actions have default keys");
+        // no default combo is used by two actions
+        std::map<std::string, std::string> seen;
+        for (const auto& a : kb::actions())
+            for (const auto& c : a.defaults) {
+                CHECK(!seen.count(c), "default shortcut " + c + " is used by " + seen[c] + " and " + a.id);
+                seen[c] = a.id;
+            }
+        CHECK(horeyeus::hide_selector_is_safe("div.ad-banner") && !horeyeus::hide_selector_is_safe("@import x"), "selectors are checked before they are stored");
+        CHECK(horeyeus::search_form_info_js().find("action") != std::string::npos, "the search box script reports the form action");
+        const auto kw = horeyeus::keyword_from_form("https://search.example.com/find", "get", "q", {{"lang", "en"}});
+        CHECK(kw && kw->name == "search.example.com" && kw->url_template.find("q=%s") != std::string::npos, "a GET search form becomes a keyword template");
+        CHECK(!horeyeus::keyword_from_form("https://example.com/s", "post", "q", {}), "a POST form is refused");
     }
     return 0;
 }

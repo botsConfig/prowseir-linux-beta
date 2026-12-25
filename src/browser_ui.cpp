@@ -803,6 +803,7 @@ struct TabExtra {
     // unloaded. An unloaded view shows about:blank; `state` keeps its back/forward list for the wake-up.
     int64_t last_active = 0;
     int64_t last_pw_ms = 0;       // password-generate: from the page, rate limit
+    int64_t picker_until_ms = 0;  // the element picker was started from the menu: hide-element: is accepted until then
     bool sleeping = false;
     WebKitWebViewSessionState* state = nullptr;
     TabExtra() = default;
@@ -1229,6 +1230,75 @@ void perm_ensure_bar(GtkWidget* root_box, GtkWidget* after) {
     gtk_box_reorder_child(reinterpret_cast<GtkBox*>(root_box), g_perm_bar, pos);
     gtk_widget_set_no_show_all(g_perm_bar, 1);
     gtk_widget_hide(g_perm_bar);
+}
+
+// One question with Add / Cancel under the site-mode bar (same look as the permission bar). Used by "Add search keyword".
+GtkWidget* g_ask_bar = nullptr;
+GtkWidget* g_ask_lbl = nullptr;
+std::function<void()> g_ask_yes;
+void ask_bar_hide() {
+    g_ask_yes = nullptr;
+    if (g_ask_bar) gtk_widget_hide(g_ask_bar);
+}
+void ask_bar_show(GtkWidget* root_box, GtkWidget* after, const std::string& text, const char* yes_label, std::function<void()> yes) {
+    if (!root_box) return;
+    if (!g_ask_bar) {
+        g_ask_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_name(g_ask_bar, "site-bar");
+        g_ask_lbl = gtk_label_new("");
+        gtk_widget_set_name(g_ask_lbl, "site-bar-lbl");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(g_ask_lbl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(g_ask_lbl), 3);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(g_ask_bar), g_ask_lbl, 1, 1, 0);
+        for (const bool yes_btn : {true, false}) {
+            GtkWidget* b = gtk_button_new_with_label(yes_btn ? yes_label : "Cancel");
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "plain-btn");
+            g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+                if (!app_alive_flag() || !app_alive_flag()->load()) return;
+                std::function<void()> go = d ? g_ask_yes : nullptr;
+                ask_bar_hide();
+                if (go) go();
+            }), yes_btn ? reinterpret_cast<gpointer>(1) : nullptr, nullptr, 0);
+            gtk_box_pack_start(reinterpret_cast<GtkBox*>(g_ask_bar), b, 0, 0, 0);
+            if (yes_btn) g_object_set_data(reinterpret_cast<GObject*>(g_ask_bar), "yes-btn", b);
+        }
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box), g_ask_bar, 0, 1, 0);
+        gint pos = 0, i = 0;
+        GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(root_box));
+        for (GList* it = kids; it; it = it->next, ++i) if (it->data == after) pos = i + 1;
+        g_list_free(kids);
+        gtk_box_reorder_child(reinterpret_cast<GtkBox*>(root_box), g_ask_bar, pos);
+        gtk_widget_set_no_show_all(g_ask_bar, 1);
+    }
+    if (GtkWidget* yb = static_cast<GtkWidget*>(g_object_get_data(reinterpret_cast<GObject*>(g_ask_bar), "yes-btn")))
+        gtk_button_set_label(reinterpret_cast<GtkButton*>(yb), yes_label);
+    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_ask_lbl), text.c_str());
+    g_ask_yes = std::move(yes);
+    gtk_widget_set_no_show_all(g_ask_bar, 0);
+    gtk_widget_show_all(g_ask_bar);
+    gtk_widget_set_no_show_all(g_ask_bar, 1);
+}
+
+// Short keyword for a search address: the name part of the host ("search.brave.com" -> "brave"), lower case, letters, digits
+// and '-', at most 12, made unique among the existing keys.
+std::string keyword_key_for_host(const std::string& host, const std::vector<SearchKeyword>& existing) {
+    std::vector<std::string> labels;
+    std::string cur;
+    for (char c : host) { if (c == '.') { labels.push_back(cur); cur.clear(); } else cur.push_back(c); }
+    labels.push_back(cur);
+    std::string base = labels.size() >= 2 ? labels[labels.size() - 2] : labels[0];
+    if (labels.size() >= 3 && labels.back().size() == 2 && base.size() <= 3) base = labels[labels.size() - 3];
+    std::string key;
+    for (char c : base) {
+        const char l = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9') || l == '-') key.push_back(l);
+    }
+    if (key.size() > 12) key.resize(12);
+    if (key.empty()) key = "site";
+    auto taken = [&](const std::string& k) { for (const auto& e : existing) if (e.key == k) return true; return false; };
+    std::string out = key;
+    for (int n = 2; taken(out) && n < 100; ++n) out = key + std::to_string(n);
+    return taken(out) ? std::string() : out;
 }
 
 } // namespace
@@ -2217,6 +2287,19 @@ void BrowserApp::rebuild_user_scripts() {
         webkit_user_content_manager_add_script(manager, sscript);
         webkit_user_script_unref(sscript);
     }
+    // Text-fragment links (#:~:text=) that the engine did not scroll to itself, and video speed keys in every frame.
+    {
+        const std::string tf_js = web_pages_only_js(text_fragment_scroll_js());
+        WebKitUserScript* tfs = webkit_user_script_new(tf_js.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                                       WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+        webkit_user_content_manager_add_script(manager, tfs);
+        webkit_user_script_unref(tfs);
+        const std::string speed_js = web_pages_only_js(video_speed_js());
+        WebKitUserScript* vsp = webkit_user_script_new(speed_js.c_str(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+                                                       WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+        webkit_user_content_manager_add_script(manager, vsp);
+        webkit_user_script_unref(vsp);
+    }
     // "Use a strong password" button on sign-up forms: only with the password manager on; the page asks, the browser answers.
     if (config_.password_manager_enabled) {
         const std::string offer_js = web_pages_only_js(new_password_offer_js());
@@ -2893,6 +2976,11 @@ void BrowserApp::rebuild_three_dots_menu() {
 
     if (config_.autofill_enabled && !config_.autofill_profile.empty() && current_tab_ && is_web_uri(current_tab_->uri))
         add(menu_entry("Fill address form", "", "file-text"), false, [this]() { run_action("fill_address"); });
+    add(menu_entry("Hide an element on this page", key("hide_element")), false, [this]() { run_action("hide_element"); });
+    add(menu_entry("Copy link to selected text", key("copy_text_link"), "copy"), false, [this]() { run_action("copy_text_link"); });
+    add(menu_entry("Print selection", key("print_selection"), "printer"), false, [this]() { run_action("print_selection"); });
+    add(menu_entry("Copy page as Markdown", key("copy_markdown"), "copy"), false, [this]() { run_action("copy_markdown"); });
+    add(menu_entry("Add search keyword from the focused search box", key("add_search_keyword")), false, [this]() { run_action("add_search_keyword"); });
 
     cat("Library");
     add(menu_entry("Bookmarks", "", "bookmark"), false, [this]() { open_tab("horeyeus://bookmarks/", true); });
@@ -7386,6 +7474,74 @@ void BrowserApp::run_action(const std::string& id) {
         }
         show_status_toast("REOPENED WINDOW: " + std::to_string(sorted.size()) + " tab(s)");
     }
+    else if (id == "hide_element") {
+        if (!wv || !is_web_uri(current_tab_->uri) || current_tab_->isolated || current_tab_->tor_enabled || config_.tor_whole_browser) {
+            show_status_toast("Hiding elements works on normal web pages (not private or Tor tabs).", 4000);
+            return;
+        }
+        tab_extra(wv).picker_until_ms = g_get_monotonic_time() / 1000 + 120000;
+        eval_js_bool(wv, element_picker_js(), [this](WebKitWebView*, bool running) {
+            if (running) show_status_toast("Click the element to hide. Esc cancels.", 5000);
+            else show_status_toast("The element picker could not start on this page.", 4000);
+        });
+    }
+    else if (id == "copy_text_link") {
+        if (!wv || !is_web_uri(current_tab_->uri)) return;
+        eval_js_text(wv, text_fragment_url_js(), [this](WebKitWebView*, bool has, std::string url) {
+            if (has && is_web_uri(url) && url.size() < 8192) { copy_text_to_clipboard(url); show_status_toast("Link to the selected text copied", 3000); }
+            else show_status_toast("Select some text on the page first.", 3500);
+        });
+    }
+    else if (id == "print_selection") {
+        if (!wv || !is_web_uri(current_tab_->uri)) { print_current_page(); return; }
+        eval_js_bool(wv, print_selection_js(), [this](WebKitWebView*, bool started) { if (!started) print_current_page(); });
+    }
+    else if (id == "copy_markdown") {
+        if (!wv || !is_web_uri(current_tab_->uri)) return;
+        eval_js_text(wv, page_to_markdown_js(), [this](WebKitWebView*, bool has, std::string md) {
+            if (has && !md.empty() && md.size() < 8 * 1024 * 1024) { copy_text_to_clipboard(md); show_status_toast("Page copied as Markdown", 3000); }
+            else show_status_toast("No article found on this page to copy.", 4000);
+        });
+    }
+    else if (id == "add_search_keyword") {
+        if (!wv || !is_web_uri(current_tab_->uri)) return;
+        const std::string page = current_tab_->uri;
+        eval_js_text(wv, search_form_info_js(), [this, page](WebKitWebView* view, bool has, std::string json) {
+            auto no = [this]() { show_status_toast("Click into a website's search box first, then try again.", 4500); };
+            const gchar* now_uri = webkit_web_view_get_uri(view);
+            if (!has || json.size() > 8192 || !now_uri || page != now_uri) { no(); return; }
+            passkeys::Json j;
+            if (!passkeys::json_parse(json, j, 6) || !j.is_object()) { no(); return; }
+            std::string action, method, field;
+            std::vector<std::pair<std::string, std::string>> others;
+            for (const auto& m : j.members) {
+                if (m.first == "action" && m.second.is_string()) action = m.second.string;
+                else if (m.first == "method" && m.second.is_string()) method = m.second.string;
+                else if (m.first == "field" && m.second.is_string()) field = m.second.string;
+                else if (m.first == "others" && m.second.type == passkeys::Json::Type::Array)
+                    for (const auto& pair : m.second.items)
+                        if (pair.type == passkeys::Json::Type::Array && pair.items.size() == 2 && pair.items[0].is_string() && pair.items[1].is_string() && others.size() < 40)
+                            others.emplace_back(pair.items[0].string, pair.items[1].string);
+            }
+            const auto kw = keyword_from_form(action, method, field, others);
+            if (!kw) { show_status_toast("This search box cannot be added (it needs a plain GET search).", 5000); return; }
+            std::vector<SearchKeyword> list = parse_keywords(config_.search_keywords);
+            SearchKeyword add = *kw;
+            add.key = keyword_key_for_host(add.name, list);
+            if (add.key.empty() || add.url_template.size() > 1800) { show_status_toast("Could not make a keyword for this site.", 4000); return; }
+            ask_bar_show(root_box_, site_bar_, "Add search keyword \"" + add.key + "\" for " + add.name + "? Then type \"" + add.key + " words\" in the address bar.", "Add",
+                         [this, add]() {
+                std::vector<SearchKeyword> cur = parse_keywords(config_.search_keywords);
+                for (const auto& e : cur) if (e.key == add.key || e.url_template == add.url_template) { show_status_toast("That keyword already exists.", 3500); return; }
+                cur.push_back(add);
+                const std::string text = serialize_keywords(cur);
+                if (text.size() > UserConfig::kMaxSearchKeywordsText) { show_status_toast("The keyword list is full.", 4000); return; }
+                config_.search_keywords = text;
+                config_.save();
+                show_status_toast("Search keyword \"" + add.key + "\" added (rename it in Settings > Search)", 5000);
+            });
+        });
+    }
     else if (id == "fill_address") {
         // Only on request, only on a web page, only with address autofill on and a saved address.
         if (!wv || !config_.autofill_enabled || config_.autofill_profile.empty() || !is_web_uri(current_tab_->uri)) return;
@@ -8762,6 +8918,29 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         TabExtra& ex = tab_extra(sender->web_view);
         if (ex.scroll.size() >= 200 && !ex.scroll.count(source_uri)) ex.scroll.erase(ex.scroll.begin());
         ex.scroll[source_uri] = static_cast<int>(y);
+        return;
+    }
+    else if (msg.rfind("hide-element:", 0) == 0) {
+        // Posted by the element picker the user started from the menu (a few minutes at most), for the page of the sending tab:
+        // the host must be that page's own host and the selector must pass the same checks as when it is applied.
+        if (msg.size() > 400 || sender->udp || sender->isolated || sender->tor_enabled || app->config_.tor_whole_browser || !is_web_uri(source_uri)) return;
+        TabExtra& ex = tab_extra(sender->web_view);
+        const int64_t now_ms = g_get_monotonic_time() / 1000;
+        if (ex.picker_until_ms == 0 || now_ms > ex.picker_until_ms) return;
+        std::map<std::string, std::string> f;
+        if (!json_string_members(msg.substr(13), f) || !f.count("host") || !f.count("selector")) return;
+        const std::string site = SitePrefs::host_of(source_uri);
+        const std::string& sel = f["selector"];
+        if (site.empty() || f["host"] != site || sel.empty() || sel.size() > 300 || !hide_selector_is_safe(sel)) return;
+        for (unsigned char ch : sel) if (ch < 0x20 || ch == 0x7F || ch == '{' || ch == '}' || ch == '<') return;
+        if (sel.find("*/") != std::string::npos) return;
+        ex.picker_until_ms = 0;  // one click per start
+        if (g_site_prefs.add_hidden_selector(site, sel)) {
+            site_prefs_save();
+            app->show_status_toast("Hidden on " + site + ". Undo in Site settings.", 5000);
+        } else {
+            app->show_status_toast("Could not remember this element (limit reached or already hidden).", 5000);
+        }
         return;
     }
     else if (msg.rfind("password-generate:", 0) == 0) {

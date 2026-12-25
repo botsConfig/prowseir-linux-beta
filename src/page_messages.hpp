@@ -73,7 +73,7 @@ inline const std::vector<Message>& all() {
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
         {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
         {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kPending}, {"download-retry:", kLinux},
-        {"hide-element", kPending}, {"hide-element:", kPending}, {"gesture", kPending}, {"gesture:", kPending},
+        {"hide-element:", kLinux}, {"gesture", kPending}, {"gesture:", kPending},
         {"vault-export", kLinux}, {"import-bookmarks-html", kPending}, {"import-bookmarks-html:", kPending},
         {"set-default-browser", kPending}, {"set-default-browser:", kPending},
         {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
