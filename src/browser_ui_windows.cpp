@@ -133,6 +133,7 @@ constexpr int kIdMenuHistory = 2003;
 constexpr int kIdMenuBm = 2004;
 constexpr int kIdMenuNotes = 2005;
 constexpr int kIdMenuImport = 2047;
+constexpr int kIdMenuSetup = 2048;       // Set up Prowseir (the setup tour, horeyeus://onboarding/)
 constexpr int kIdMenuAccount = 2006;
 constexpr int kIdMenuSaveSite = 2007;
 constexpr int kIdMenuPrint = 2008;
@@ -1491,6 +1492,7 @@ struct BrowserApp::Impl {
         add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
         add(L"Reading list", false, kIdMenuReading, L"\xE8F1");
         add(L"History", false, kIdMenuHistory, L"\xE81C");
+        add(L"Set up Prowseir", false, kIdMenuSetup, L"\xE713");
         add(L"Import data", false, kIdMenuImport, L"\xE896");
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
@@ -3123,6 +3125,7 @@ struct BrowserApp::Impl {
         std::vector<std::string> reuse;
         if (url.rfind("horeyeus://settings", 0) == 0 || url.rfind("horeyeus://extensions", 0) == 0) reuse = {"horeyeus://settings", "horeyeus://extensions"};
         else if (url.rfind("horeyeus://reskins", 0) == 0) reuse = {"horeyeus://reskins"};
+        else if (url.rfind("horeyeus://onboarding", 0) == 0) reuse = {"horeyeus://onboarding"};
         else if (url.rfind("horeyeus://ai", 0) == 0) reuse = {"horeyeus://ai"};
         for (auto& t : tabs)
             for (const std::string& pre : reuse)
@@ -5824,6 +5827,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
             else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
             else if (id == kIdMenuImport) impl->open_page("horeyeus://import/");
+            else if (id == kIdMenuSetup) impl->open_page("horeyeus://onboarding/");
             else if (id == kIdMenuAi) impl->open_ai_panel();
             else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
             else if (id == kIdMenuSaveSite) {
