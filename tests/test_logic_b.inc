@@ -4,6 +4,8 @@
 #include "../src/search_keywords.hpp"
 #include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
+#include "../src/ui_keys.hpp"
+#include "../src/keybinds.hpp"
 
 static int run_logic_b_site_prefs_tests() {
     using horeyeus::Perm;
@@ -653,6 +655,114 @@ static int run_logic_b_autosave_tests() {
     return 0;
 }
 
+// [keys] find bar counter: label text, wrap-around index, unknown counts
+static int run_logic_b_find_counter_tests() {
+    using namespace horeyeus;
+    CHECK(find_label_text(false, 1, 0) == "", "find counter: empty until counted");
+    CHECK(find_label_text(true, 0, 0) == "No matches", "find counter: counted zero is No matches");
+    CHECK(find_label_text(true, 1, 6) == "1 of 6", "find counter: 1 of 6");
+    CHECK(find_label_text(true, 3, 3) == "3 of 3", "find counter: 3 of 3");
+    CHECK(find_step_index(1, 6, true) == 2, "find step: next");
+    CHECK(find_step_index(6, 6, true) == 1, "find step: next wraps to 1");
+    CHECK(find_step_index(1, 6, false) == 6, "find step: previous wraps to last");
+    CHECK(find_step_index(4, 6, false) == 3, "find step: previous");
+    CHECK(find_step_index(0, 6, false) == 6, "find step: previous from 0 wraps");
+    CHECK(find_step_index(3, 0, true) == 0, "find step: no matches keeps 0");
+    CHECK(find_step_index(1, 1, true) == 1 && find_step_index(1, 1, false) == 1, "find step: single match");
+    unsigned t = 7;
+    CHECK(find_total_from_webkit(6, &t) && t == 6, "find total: reported count taken");
+    CHECK(find_total_from_webkit(0, &t) && t == 0, "find total: zero taken");
+    t = 9;
+    CHECK(!find_total_from_webkit(0xFFFFFFFFu, &t) && t == 9, "find total: unknown keeps the old total");
+    return 0;
+}
+
+// [keys] B40 Ctrl+Enter completion and the new keybind defaults (B82, B42, A85)
+static int run_logic_b_keys_tests() {
+    using horeyeus::complete_dotcom;
+    CHECK(complete_dotcom("example") == "https://www.example.com", "dotcom: single word");
+    CHECK(complete_dotcom("  Example  ") == "https://www.example.com", "dotcom: trimmed and lower-cased");
+    CHECK(complete_dotcom("my-site2") == "https://www.my-site2.com", "dotcom: digits and hyphen");
+    CHECK(complete_dotcom("example.com").empty(), "dotcom: a dot is left alone");
+    CHECK(complete_dotcom("two words").empty(), "dotcom: a space is left alone");
+    CHECK(complete_dotcom("").empty() && complete_dotcom("   ").empty(), "dotcom: empty");
+    CHECK(complete_dotcom("-bad").empty() && complete_dotcom("bad-").empty(), "dotcom: edge hyphens");
+    CHECK(complete_dotcom("a/b").empty() && complete_dotcom("a:b").empty() && complete_dotcom("a?b").empty(), "dotcom: other characters");
+    CHECK(complete_dotcom("caf\xC3\xA9").empty(), "dotcom: non-ASCII is left alone");
+    CHECK(complete_dotcom(std::string(63, 'a')) == "https://www." + std::string(63, 'a') + ".com", "dotcom: 63 characters ok");
+    CHECK(complete_dotcom(std::string(64, 'a')).empty(), "dotcom: 64 characters too long");
+
+    const horeyeus::keybinds::Action* hr = horeyeus::keybinds::find_action("hard_reload");
+    CHECK(hr && hr->defaults.size() == 2 && hr->defaults[0] == "ctrl+shift+r" && hr->defaults[1] == "shift+f5", "keys: hard reload defaults");
+    const horeyeus::keybinds::Action* cw = horeyeus::keybinds::find_action("close_window");
+    CHECK(cw && cw->defaults.size() == 1 && cw->defaults[0] == "ctrl+shift+w", "keys: close window default");
+    const horeyeus::keybinds::Action* cb = horeyeus::keybinds::find_action("caret_browsing");
+    CHECK(cb && cb->defaults.size() == 1 && cb->defaults[0] == "f7", "keys: caret browsing default");
+    // No default combination is used by two actions.
+    std::map<std::string, std::string> seen;
+    for (const auto& a : horeyeus::keybinds::actions())
+        for (const auto& d : a.defaults) {
+            CHECK(!seen.count(d), std::string("keys: default clash ") + d + " (" + a.id + " vs " + seen[d] + ")");
+            seen[d] = a.id;
+        }
+    return 0;
+}
+
+// [keys] B61 wheel steps and A95 Markdown link
+static int run_logic_b_wheel_markdown_tests() {
+    using horeyeus::markdown_link;
+    using horeyeus::wheel_zoom_steps;
+    double acc = 0;
+    CHECK(wheel_zoom_steps(&acc, -1.0) == 1, "wheel: one notch up zooms in");
+    CHECK(wheel_zoom_steps(&acc, 1.0) == -1, "wheel: one notch down zooms out");
+    acc = 0;
+    CHECK(wheel_zoom_steps(&acc, 0.4) == 0 && wheel_zoom_steps(&acc, 0.4) == 0, "wheel: small deltas add up");
+    CHECK(wheel_zoom_steps(&acc, 0.4) == -1, "wheel: third small delta makes a step out");
+    acc = 0.6;
+    CHECK(wheel_zoom_steps(&acc, -0.2) == 0 && acc < 0, "wheel: direction change drops the remainder");
+    acc = 0;
+    CHECK(wheel_zoom_steps(&acc, -20.0) == 5, "wheel: a burst is capped at 5 steps");
+    CHECK(markdown_link("Title", "https://a.com/x") == "[Title](https://a.com/x)", "md: plain");
+    CHECK(markdown_link("a [b] (c)", "https://a.com") == "[a \\[b\\] \\(c\\)](https://a.com)", "md: brackets and parentheses escaped");
+    CHECK(markdown_link("a\\b", "https://a.com") == "[a\\\\b](https://a.com)", "md: backslash escaped");
+    CHECK(markdown_link("line1\nline2", "https://a.com") == "[line1 line2](https://a.com)", "md: newline becomes a space");
+    CHECK(markdown_link("T", "https://a.com/a b(1)") == "[T](https://a.com/a%20b%281%29)", "md: url space and parentheses encoded");
+    CHECK(markdown_link("", "https://a.com/") == "[https://a.com/](https://a.com/)", "md: empty title falls back to the address");
+    CHECK(markdown_link("  ", "https://a.com/").rfind("[", 0) == 0, "md: blank title still a link");
+    return 0;
+}
+
+// [keys] B60 zoom chip text and A31 hover link text
+static int run_logic_b_chip_hover_tests() {
+    using horeyeus::link_hover_text;
+    using horeyeus::zoom_chip_text;
+    CHECK(zoom_chip_text(1.0, 1.0).empty(), "chip: default zoom hides it");
+    CHECK(zoom_chip_text(1.25, 1.0) == "125%", "chip: 125%");
+    CHECK(zoom_chip_text(0.9, 1.0) == "90%", "chip: 90%");
+    CHECK(zoom_chip_text(1.2, 1.2).empty() && zoom_chip_text(1.0, 1.2) == "100%", "chip: relative to the configured default");
+    CHECK(link_hover_text("https://example.com/a") == "https://example.com/a", "hover: short url unchanged");
+    CHECK(link_hover_text("https://a.com/\x01\x1b[31mx\x7f") == "https://a.com/[31mx", "hover: control characters dropped");
+    CHECK(link_hover_text("https://a.com/\xE2\x80\xAEgpj.exe") == "https://a.com/gpj.exe", "hover: bidi override dropped");
+    CHECK(link_hover_text("https://a.com/\xE2\x80\x8Bx\xEF\xBB\xBFy") == "https://a.com/xy", "hover: zero-width dropped");
+    CHECK(link_hover_text("ab\xFF" "cd\xC3") == "abcd", "hover: invalid UTF-8 dropped");
+    CHECK(link_hover_text("caf\xC3\xA9") == "caf\xC3\xA9", "hover: valid UTF-8 kept");
+    CHECK(link_hover_text("\xED\xA0\x80x") == "x", "hover: surrogate dropped");
+    CHECK(link_hover_text("<b>x</b> & y") == "<b>x</b> & y", "hover: markup stays literal text");
+    const std::string longu = "https://example.com/" + std::string(300, 'a') + "/end.html";
+    const std::string cut = link_hover_text(longu);
+    CHECK(cut.size() == 3 + 99 && cut.rfind("https://example.com/", 0) == 0 && cut.find("\xE2\x80\xA6") != std::string::npos, "hover: long url cut to 100 chars");
+    CHECK(cut.size() >= 9 && cut.compare(cut.size() - 9, 9, "/end.html") == 0, "hover: end of a long url stays");
+    const std::string huge = "https://h.com/" + std::string(200000, 'z') + "/tail";
+    const std::string hc = link_hover_text(huge);
+    CHECK(hc.size() == 3 + 99 && hc.compare(hc.size() - 5, 5, "/tail") == 0, "hover: huge url handled");
+    std::string wide;
+    for (int i = 0; i < 150; ++i) wide += "\xC3\xA9";
+    CHECK(link_hover_text(wide).size() == 2 * 99 + 3, "hover: multi-byte characters counted as characters");
+    CHECK(link_hover_text("abcdefghij", 5) == "ab\xE2\x80\xA6ij", "hover: custom max");
+    CHECK(link_hover_text("").empty(), "hover: empty");
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
@@ -661,5 +771,9 @@ static int run_logic_b_tests() {
     if (run_logic_b_form_keyword_tests() != 0) return 1;
     if (run_logic_b_sessions_tests() != 0) return 1;
     if (run_logic_b_autosave_tests() != 0) return 1;
+    if (run_logic_b_find_counter_tests() != 0) return 1;
+    if (run_logic_b_keys_tests() != 0) return 1;
+    if (run_logic_b_wheel_markdown_tests() != 0) return 1;
+    if (run_logic_b_chip_hover_tests() != 0) return 1;
     return 0;
 }

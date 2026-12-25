@@ -34,12 +34,16 @@ inline const std::vector<Action>& actions() {
         {"reopen_tab", "Reopen closed tab", {"ctrl+shift+t"}},
         {"reopen_window", "Reopen closed window", {"ctrl+shift+n"}},
         {"close_tab", "Close tab", {"ctrl+w"}},
+        // [keys] B42: closes the window through the same confirmation as the window close button
+        {"close_window", "Close window", {"ctrl+shift+w"}},
         {"next_tab", "Next tab", {"ctrl+tab", "ctrl+page_down"}},
         {"prev_tab", "Previous tab", {"ctrl+shift+tab", "ctrl+page_up"}},
         {"move_tab_right", "Move tab right", {"ctrl+shift+page_down"}},
         {"move_tab_left", "Move tab left", {"ctrl+shift+page_up"}},
         {"focus_url", "Focus address bar", {"ctrl+l", "alt+d", "f6", "ctrl+e"}},
         {"reload", "Reload", {"ctrl+r", "f5"}},
+        // [keys] B82: reload without the cache
+        {"hard_reload", "Reload without cache", {"ctrl+shift+r", "shift+f5"}},
         {"back", "Back", {"alt+left"}},
         {"forward", "Forward", {"alt+right"}},
         {"find", "Find in page", {"ctrl+f"}},
@@ -65,6 +69,8 @@ inline const std::vector<Action>& actions() {
         {"zoom_in", "Zoom in", {"ctrl+plus", "ctrl+equal"}},
         {"zoom_out", "Zoom out", {"ctrl+minus"}},
         {"zoom_reset", "Reset zoom", {"ctrl+0"}},
+        // [keys] A85: caret browsing (session only)
+        {"caret_browsing", "Caret browsing on/off", {"f7"}},
         {"fullscreen", "Full screen", {"f11"}},
         {"devtools", "Developer tools", {"f12", "ctrl+shift+i"}},
         {"copy_text_link", "Copy link to selected text", {"ctrl+alt+c"}},

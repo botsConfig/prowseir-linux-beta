@@ -174,6 +174,9 @@ GdkScreen* gdk_screen_get_default(void);
 GdkAtom gdk_atom_intern(const gchar* atom_name, gboolean only_if_exists);
 gboolean gdk_event_get_keyval(const GdkEvent* event, guint* keyval);
 gboolean gdk_event_get_state(const GdkEvent* event, guint* state);
+gboolean gdk_event_get_scroll_direction(const GdkEvent* event, guint* direction);  // [keys] B61 (GDK_SCROLL_UP 0, DOWN 1, LEFT 2, RIGHT 3, SMOOTH 4)
+gboolean gdk_event_get_scroll_deltas(const GdkEvent* event, double* delta_x, double* delta_y);  // [keys] B61
+gboolean gtk_get_current_event_state(guint* state);  // [keys] B82: Shift+click on the reload button
 
 // ==================== GTK 3 ====================
 struct GtkWidget;
@@ -794,6 +797,7 @@ void webkit_web_view_go_forward(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_back(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_forward(WebKitWebView* web_view);
 void webkit_web_view_reload(WebKitWebView* web_view);
+void webkit_web_view_reload_bypass_cache(WebKitWebView* web_view);  // [keys] B82
 void webkit_web_view_stop_loading(WebKitWebView* web_view);
 void webkit_web_view_set_zoom_level(WebKitWebView* web_view, double zoom_level);
 double webkit_web_view_get_zoom_level(WebKitWebView* web_view);
@@ -819,12 +823,17 @@ void webkit_settings_set_minimum_font_size(WebKitSettings* settings, guint font_
 void webkit_settings_set_enable_page_cache(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_encrypted_media(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_site_specific_quirks(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_caret_browsing(WebKitSettings* settings, gboolean enabled);  // [keys] A85
+void webkit_settings_set_zoom_text_only(WebKitSettings* settings, gboolean zoom_text_only);  // [keys] A87
 void webkit_settings_set_media_playback_allows_inline(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_media_playback_requires_user_gesture(WebKitSettings* settings, gboolean enabled);
 gboolean webkit_web_view_is_playing_audio(WebKitWebView* web_view);
 void webkit_web_view_set_is_muted(WebKitWebView* web_view, gboolean muted);
 gboolean webkit_web_view_get_is_muted(WebKitWebView* web_view);
 WebKitFindController* webkit_web_view_get_find_controller(WebKitWebView* web_view);
+GtkWidget* gtk_overlay_new(void);  // [keys] A31
+void gtk_overlay_add_overlay(GtkWidget* overlay, GtkWidget* widget);  // [keys] A31 (a GtkOverlay*)
+void gtk_overlay_set_overlay_pass_through(GtkWidget* overlay, GtkWidget* widget, gboolean pass_through);  // [keys] A31
 void webkit_find_controller_search(WebKitFindController* fc, const gchar* search_text, guint find_options, guint max_match_count);
 void webkit_find_controller_search_next(WebKitFindController* fc);
 void webkit_find_controller_search_previous(WebKitFindController* fc);
