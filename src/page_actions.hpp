@@ -102,7 +102,8 @@ constexpr std::size_t kMaxMessageChars = 1000000;  // longer page messages are d
 inline const std::vector<std::string>& live_page_messages() {
     static const std::vector<std::string> k = {
         "websug:", "password-generate:", "totp-refresh:", "import-bookmarks-html",
-        "history-remove:", "history-export:", "download-open:", "download-show:", "download-copy-link:", "download-retry:"};
+        "history-remove:", "history-export:", "download-open:", "download-show:", "download-copy-link:", "download-retry:",
+        "tabs-"};
     return k;
 }
 

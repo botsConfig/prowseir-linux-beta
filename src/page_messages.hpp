@@ -69,6 +69,7 @@ inline const std::vector<Message>& all() {
         {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},
         {"bookmark-edit:", kLinux}, {"bookmark-keyword:", kLinux}, {"bookmark-move:", kLinux},
         {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
+        {"tabs-select:", kLinux}, {"tabs-close:", kLinux}, {"tabs-bookmark:", kLinux},
         {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
         {"cookie-delete:", kLinux},
         {"password-generate:", kAll},
