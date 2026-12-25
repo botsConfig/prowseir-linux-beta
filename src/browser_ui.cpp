@@ -1326,6 +1326,15 @@ std::string installed_desktop_id() {
     return "";
 }
 
+// Removes an offline reading copy, only when it is a regular .mhtml file directly inside the offline folder.
+void delete_offline_copy(const std::string& dir, const std::string& path) {
+    if (path.empty() || dir.empty()) return;
+    std::error_code ec;
+    const fs::path p = fs::path(path).lexically_normal();
+    if (p.parent_path() != fs::path(dir).lexically_normal() || p.extension() != ".mhtml") return;
+    if (fs::is_regular_file(fs::symlink_status(p, ec)) && !ec) fs::remove(p, ec);
+}
+
 // One question with Add / Cancel under the site-mode bar (same look as the permission bar). Used by "Add search keyword".
 GtkWidget* g_ask_bar = nullptr;
 GtkWidget* g_ask_lbl = nullptr;
@@ -2718,7 +2727,10 @@ void BrowserApp::save_current_to_reading_list() {
         show_status_toast("The reading list is not used in Tor and isolated tabs.");
         return;
     }
-    switch (reading_.add(current_tab_->uri, current_tab_->title)) {
+    const auto added_result = reading_.add(current_tab_->uri, current_tab_->title);
+    for (const std::string& gone : reading_.take_evicted_offline_paths())
+        delete_offline_copy((fs::path(bookmarks_.storage_dir()) / "reading_offline").string(), gone);
+    switch (added_result) {
         case ReadingList::AddResult::Added: show_status_toast("Saved to reading list"); break;
         case ReadingList::AddResult::Already: show_status_toast("Already in reading list"); break;
         case ReadingList::AddResult::Full: show_status_toast("Reading list is full (500). Remove some items first."); break;
@@ -3070,6 +3082,7 @@ void BrowserApp::rebuild_three_dots_menu() {
 
     if (config_.autofill_enabled && !config_.autofill_profile.empty() && current_tab_ && is_web_uri(current_tab_->uri))
         add(menu_entry("Fill address form", "", "file-text"), false, [this]() { run_action("fill_address"); });
+    add(menu_entry("Save page for offline reading", ""), false, [this]() { run_action("save_offline"); });
     add(menu_entry("Hide an element on this page", key("hide_element")), false, [this]() { run_action("hide_element"); });
     add(menu_entry("Copy link to selected text", key("copy_text_link"), "copy"), false, [this]() { run_action("copy_text_link"); });
     add(menu_entry("Print selection", key("print_selection"), "printer"), false, [this]() { run_action("print_selection"); });
@@ -7568,6 +7581,46 @@ void BrowserApp::run_action(const std::string& id) {
         }
         show_status_toast("REOPENED WINDOW: " + std::to_string(sorted.size()) + " tab(s)");
     }
+    else if (id == "save_offline") {
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->isolated || current_tab_->tor_enabled || config_.tor_whole_browser ||
+        current_tab_->udp || !is_web_uri(current_tab_->uri)) {
+        show_status_toast("Offline copies work for normal web pages (not private or Tor tabs).", 4000);
+        return;
+    }
+    if (webkit_web_view_is_loading(current_tab_->web_view)) { show_status_toast("Wait until the page has finished loading.", 3500); return; }
+    const std::string url = current_tab_->uri;
+    if (url.size() > ReadingList::kMaxUrl) return;
+    bool listed = false;
+    for (const auto& it : reading_.items()) if (it.url == url) { listed = true; break; }
+    if (!listed) {
+        const auto r = reading_.add(url, current_tab_->title);
+        for (const std::string& gone : reading_.take_evicted_offline_paths())
+            delete_offline_copy((fs::path(bookmarks_.storage_dir()) / "reading_offline").string(), gone);
+        if (r != ReadingList::AddResult::Added) { show_status_toast(r == ReadingList::AddResult::Full ? "Reading list is full (500)." : "This page cannot go on the reading list.", 4000); return; }
+    }
+    const fs::path dir = fs::path(bookmarks_.storage_dir()) / "reading_offline";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) { show_status_toast("The offline folder could not be created.", 4000); return; }
+    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+    const std::string file = offline_file_for(dir, url).string();
+    struct Ctx { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; WebKitWebView* view; std::string url, file; };
+    GFile* gf = g_file_new_for_path(file.c_str());
+    auto* c = new Ctx{this, app_alive_flag(), current_tab_->web_view, url, file};
+    g_object_ref(c->view);
+    webkit_web_view_save_to_file(c->view, gf, 0 /* WEBKIT_SAVE_MODE_MHTML */, nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> ctx(static_cast<Ctx*>(d));
+            GError* err = nullptr;
+            const bool ok = webkit_web_view_save_to_file_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+            if (err) g_error_free(err);
+            g_object_unref(ctx->view);
+            if (!ctx->alive || !ctx->alive->load()) return;
+            if (ok && ctx->app->reading_.set_offline_path(ctx->url, ctx->file)) ctx->app->show_status_toast("Saved for offline reading", 4000);
+            else { std::error_code e2; fs::remove(ctx->file, e2); ctx->app->show_status_toast("The offline copy could not be saved.", 4500); }
+        }, c);
+    g_object_unref(gf);
+    }
     else if (id == "hide_element") {
         if (!wv || !is_web_uri(current_tab_->uri) || current_tab_->isolated || current_tab_->tor_enabled || config_.tor_whole_browser) {
             show_status_toast("Hiding elements works on normal web pages (not private or Tor tabs).", 4000);
@@ -10173,7 +10226,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         bool changed = false;
         if (url.size() > ReadingList::kMaxUrl) return;
         if (verb == "reading_toggle") changed = app->reading_.toggle_read(url);
-        else if (verb == "reading_remove") changed = app->reading_.remove(url);
+        else if (verb == "reading_remove") {
+            std::string offline;
+            changed = app->reading_.remove(url, offline);
+            delete_offline_copy((fs::path(app->bookmarks_.storage_dir()) / "reading_offline").string(), offline);
+        }
         else if (verb == "reading_open") app->reading_.set_read(url, true);  // the link itself navigates; no reload
         if (changed && sender->uri.rfind("horeyeus://reading", 0) == 0) app->load_uri_in_tab(sender, "horeyeus://reading/");
     } else if (msg.rfind("resources:", 0) == 0) {

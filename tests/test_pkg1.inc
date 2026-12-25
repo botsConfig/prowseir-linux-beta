@@ -12,6 +12,7 @@
 #include "../src/sessions_store.hpp"
 #include "../src/site_prefs.hpp"
 #include "../src/password_gen.hpp"
+#include "../src/reading_list.hpp"
 #include "../src/bookmarks.hpp"
 #include "../src/search_keywords.hpp"
 
@@ -260,6 +261,13 @@ static int run_pkg1_tests() {
               "only the forms the pages post stay on the whitelist");
         const auto rows = horeyeus::parse_netscape_bookmarks("<DL><DT><H3>Dev</H3><DL><DT><A HREF=\"https://a.example/\">A</A></DL></DL>");
         CHECK(rows.size() == 1 && rows[0].url == "https://a.example/" && rows[0].folder == "Dev", "a Netscape bookmarks file is read with its folder");
+    }
+
+    // Wiring item 9: offline reading copies
+    {
+        const auto f = horeyeus::offline_file_for("/base/reading_offline", "https://example.com/a/../b?x=1");
+        CHECK(f.parent_path() == "/base/reading_offline" && f.extension() == ".mhtml", "an offline copy lies directly in the offline folder");
+        CHECK(horeyeus::offline_file_for("/d", "https://a.example/") != horeyeus::offline_file_for("/d", "https://b.example/"), "two addresses never share a copy");
     }
     return 0;
 }

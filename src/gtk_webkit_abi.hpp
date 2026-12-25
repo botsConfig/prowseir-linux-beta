@@ -718,6 +718,12 @@ typedef void (*HoreyeusScriptMessageReplyReturnValueFn)(WebKitScriptMessageReply
 
 GType webkit_web_view_get_type(void);
 void webkit_web_view_load_uri(WebKitWebView* web_view, const gchar* uri);
+struct GFile;
+GFile* g_file_new_for_path(const char* path);
+typedef gint WebKitSaveMode;  // WEBKIT_SAVE_MODE_MHTML = 0
+void webkit_web_view_save_to_file(WebKitWebView* web_view, GFile* file, WebKitSaveMode save_mode, GCancellable* cancellable,
+                                  GAsyncReadyCallback callback, gpointer user_data);
+gboolean webkit_web_view_save_to_file_finish(WebKitWebView* web_view, GAsyncResult* result, GError** error);
 void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, const gchar* base_uri);
 void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
                                          const gchar* base_uri);
