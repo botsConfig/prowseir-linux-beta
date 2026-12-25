@@ -27,5 +27,27 @@ static int run_scripts_tests() {
         CHECK(g.find("catch(_){ return false; }") != std::string::npos, "dark guard fails safe");
         CHECK(g.rfind("(function(){", 0) == 0, "dark guard is an IIFE");
     }
+    // ---- A20 scroll position restore ----
+    {
+        const std::string sv = scroll_save_js();
+        CHECK(sv.rfind("(function(){", 0) == 0, "scroll save is an IIFE");
+        CHECK(sv.find("addEventListener('pagehide'") != std::string::npos, "scroll save listens for pagehide");
+        CHECK(sv.find("visibilitychange") != std::string::npos && sv.find("visibilityState==='hidden'") != std::string::npos,
+              "scroll save listens for visibility hidden");
+        CHECK(sv.find("scroll-pos:") != std::string::npos && sv.find("JSON.stringify({y:y})") != std::string::npos,
+              "scroll save posts scroll-pos with y");
+        CHECK(sv.find("messageHandlers.horeyeus") != std::string::npos, "scroll save uses the horeyeus message handler");
+        CHECK(sv.find("__horeyeusScrollSave") != std::string::npos, "scroll save guards double injection");
+        const std::string r = scroll_restore_js(1234);
+        CHECK(r.find("var Y=1234;") != std::string::npos, "scroll restore embeds y as a number");
+        CHECK(scroll_restore_js(-50).find("var Y=0;") != std::string::npos, "negative y is treated as 0");
+        CHECK(scroll_restore_js(0).find("var Y=0;") != std::string::npos, "zero y");
+        CHECK(r.find("deadline=start+2000") != std::string::npos, "scroll restore retries for 2 s");
+        CHECK(r.find("'wheel'") != std::string::npos && r.find("'touchstart'") != std::string::npos &&
+                  r.find("'keydown'") != std::string::npos, "scroll restore gives up on user input");
+        CHECK(r.find("Math.abs(cur()-origin)>2") != std::string::npos, "scroll restore gives up when the user scrolled");
+        CHECK(r.find("__horeyeusScrollRestore") != std::string::npos, "scroll restore guards double injection");
+        CHECK(r.find("scrollHeight") != std::string::npos, "scroll restore waits for the document to be tall enough");
+    }
     return 0;
 }

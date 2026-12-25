@@ -135,4 +135,93 @@ try{
 })();)JS";
 }
 
+// ==================== A20: SCROLL POSITION RESTORE ====================
+// Saves the scroll offset of the top frame when the page is hidden or unloaded. Posts the page
+// message "scroll-pos:{"y":<integer>}" (name "scroll-pos:" followed by a JSON payload).
+inline std::string scroll_save_js() {
+    return R"JS((function(){
+try{
+  var W=window;
+  if(W.top!==W) return;
+  if(W.__horeyeusScrollSave) return;
+  W.__horeyeusScrollSave=true;
+  function post(m){
+    try{
+      var h=W.webkit&&W.webkit.messageHandlers&&W.webkit.messageHandlers.horeyeus;
+      if(h) h.postMessage(String(m));
+    }catch(_){}
+  }
+  function pos(){
+    var d=document,y=W.pageYOffset;
+    if(!y&&d.documentElement) y=d.documentElement.scrollTop;
+    if(!y&&d.body) y=d.body.scrollTop;
+    y=Math.round(+y||0);
+    return y>0?y:0;
+  }
+  var last=-1;
+  function save(){
+    try{
+      var y=pos();
+      if(y===last) return;
+      last=y;
+      post('scroll-pos:'+JSON.stringify({y:y}));
+    }catch(_){}
+  }
+  W.addEventListener('pagehide',save,true);
+  document.addEventListener('visibilitychange',function(){
+    try{ if(document.visibilityState==='hidden') save(); }catch(_){}
+  },true);
+}catch(_){}
+})();)JS";
+}
+
+// Scrolls the top frame to `y` (negative values count as 0) once the document is tall enough,
+// retrying every 100 ms for up to 2 s. Gives up without scrolling when the user scrolls (or uses
+// the wheel, touch, keys or mouse) first, or when the page never grows tall enough. Runs once.
+inline std::string scroll_restore_js(int y) {
+    const std::string target = std::to_string(y > 0 ? y : 0);
+    return std::string(R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.top!==W) return;
+  var Y=)JS") + target + R"JS(;
+  if(!(Y>0)) return;
+  if(W.__horeyeusScrollRestore) return;
+  W.__horeyeusScrollRestore=true;
+  var done=false,timer=0,start=Date.now(),deadline=start+2000;
+  function cur(){
+    var y=W.pageYOffset;
+    if(!y&&D.documentElement) y=D.documentElement.scrollTop;
+    if(!y&&D.body) y=D.body.scrollTop;
+    return Math.round(+y||0);
+  }
+  var origin=cur();
+  var evs=['wheel','touchstart','mousedown','keydown'];
+  function stop(){
+    done=true;
+    if(timer){ try{ W.clearInterval(timer); }catch(_){} timer=0; }
+    for(var i=0;i<evs.length;i++){ try{ W.removeEventListener(evs[i],stop,true); }catch(_){} }
+  }
+  for(var i=0;i<evs.length;i++){ try{ W.addEventListener(evs[i],stop,{capture:true,passive:true}); }catch(_){} }
+  function tick(){
+    try{
+      if(done) return;
+      if(Math.abs(cur()-origin)>2){ stop(); return; }
+      var de=D.documentElement,b=D.body;
+      var h=Math.max(de?de.scrollHeight:0,b?b.scrollHeight:0);
+      if(h-(W.innerHeight||0)>=Y){
+        try{ W.scrollTo({left:W.pageXOffset||0,top:Y,behavior:'instant'}); }
+        catch(_){ W.scrollTo(W.pageXOffset||0,Y); }
+        stop();
+        return;
+      }
+      if(Date.now()>=deadline) stop();
+    }catch(_){ stop(); }
+  }
+  timer=W.setInterval(tick,100);
+  tick();
+}catch(_){}
+})();)JS";
+}
+
 }  // namespace horeyeus
