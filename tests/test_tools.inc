@@ -44,8 +44,43 @@ static int tools_test_recently_closed() {
     return 0;
 }
 
+static int tools_test_page_info() {
+    using namespace horeyeus;
+    PageInfoData d;
+    d.url = "https://evil.example/\"><script>alert(1)</script>";
+    d.host = "evil.example\"'><b>";
+    d.tls_summary = "TLS 1.3 <b>AES</b>";
+    d.cookie_count = 3;
+    d.tracker_count = 7;
+    d.perms_json = "{\"camera\":\"allow\",\"user_agent\":\"<i>x</i>\"}";
+    d.secure = true;
+    std::string html = page_info_html(d);
+    CHECK(html.find("evil.example/\"><script>") == std::string::npos, "page info: url is escaped");
+    CHECK(html.find("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos, "page info: escaped url shown");
+    CHECK(html.find("data-host=\"evil.example&quot;&#39;&gt;&lt;b&gt;\"") != std::string::npos, "page info: host attribute escaped");
+    CHECK(html.find("TLS 1.3 <b>AES</b>") == std::string::npos && html.find("TLS 1.3 &lt;b&gt;AES&lt;/b&gt;") != std::string::npos, "page info: tls summary escaped");
+    CHECK(html.find(">Secure</span>") != std::string::npos, "page info: secure label");
+    CHECK(html.find("Not secure") == std::string::npos, "page info: secure page has no insecure warning");
+    CHECK(html.find("3 cookies") != std::string::npos, "page info: cookie count");
+    CHECK(html.find("<dt>Trackers blocked</dt><dd>7</dd>") != std::string::npos, "page info: tracker count");
+    CHECK(html.find("Camera: <strong>Allowed</strong>") != std::string::npos, "page info: permission shown");
+    CHECK(html.find("User agent: <strong>&lt;i&gt;x&lt;/i&gt;</strong>") != std::string::npos, "page info: permission value escaped");
+    CHECK(html.find("href=\"horeyeus://site-settings\"") != std::string::npos && html.find("Site settings") != std::string::npos, "page info: site settings link");
+    CHECK(html.find("Clear data for this site") != std::string::npos && html.find("post('clear_site_data:'+JSON.stringify({host:") != std::string::npos, "page info: clear data button posts the host");
+    d.secure = false;
+    d.perms_json = "";
+    d.cookie_count = 1;
+    html = page_info_html(d);
+    CHECK(html.find("Not secure - information you send can be read by others") != std::string::npos, "page info: insecure wording");
+    CHECK(html.find(">Secure</span>") == std::string::npos, "page info: insecure page is not labelled Secure");
+    CHECK(html.find("1 cookie<") != std::string::npos, "page info: singular cookie");
+    CHECK(html.find("No special permissions") != std::string::npos, "page info: no permissions text");
+    return 0;
+}
+
 static int run_tools_tests() {
     if (int r = tools_test_source_view()) return r;
     if (int r = tools_test_recently_closed()) return r;
+    if (int r = tools_test_page_info()) return r;
     return 0;
 }

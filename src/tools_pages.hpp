@@ -197,4 +197,78 @@ inline std::string recently_closed_html(const std::string& items_json, long long
                    "Recently closed", cfg);
 }
 
+// ==================== A16: PAGE INFO ====================
+struct PageInfoData {
+    std::string url, host, tls_summary;
+    int cookie_count = 0;
+    int tracker_count = 0;
+    std::string perms_json;  // object {"camera":"allow",...} or array [{"kind":"camera","value":"allow"},...]
+    bool secure = false;
+};
+
+namespace tools_pages_detail {
+// "camera" -> "Camera", "user_agent" -> "User agent".
+inline std::string kind_label(std::string k) {
+    for (char& c : k) if (c == '_' || c == '-') c = ' ';
+    if (!k.empty() && k[0] >= 'a' && k[0] <= 'z') k[0] = static_cast<char>(k[0] - 'a' + 'A');
+    return k;
+}
+inline std::string state_label(const std::string& v) {
+    if (v == "allow") return "Allowed";
+    if (v == "block") return "Blocked";
+    if (v == "ask" || v.empty()) return "Ask";
+    return v;
+}
+}  // namespace tools_pages_detail
+
+// Sends: clear_site_data:{host}. "Site settings" is a plain link to horeyeus://site-settings.
+inline std::string page_info_html(const PageInfoData& info, const UserConfig* cfg = nullptr) {
+    namespace d = tools_pages_detail;
+    std::ostringstream body;
+    body << "<section class=\"card\"><dl class=\"kv\">"
+         << "<dt>Address</dt><dd>" << d::esc(info.url) << "</dd>"
+         << "<dt>Connection</dt><dd>";
+    if (info.secure) {
+        body << "<span class=\"badge badge-ok\">Secure</span>";
+        if (!info.tls_summary.empty()) body << " " << d::esc(info.tls_summary);
+    } else {
+        body << "<strong style=\"color:var(--danger)\">Not secure - information you send can be read by others</strong>";
+    }
+    body << "</dd><dt>Cookies</dt><dd>" << info.cookie_count << (info.cookie_count == 1 ? " cookie" : " cookies") << "</dd>"
+         << "<dt>Trackers blocked</dt><dd>" << info.tracker_count << "</dd>"
+         << "<dt>Permissions</dt><dd>";
+    std::vector<std::pair<std::string, std::string>> perms;
+    passkeys::Json pj;
+    if (!info.perms_json.empty() && d::parse(info.perms_json, pj)) {
+        if (pj.is_object()) {
+            for (const auto& m : pj.members) {
+                if (m.second.is_string()) perms.emplace_back(m.first, m.second.string);
+            }
+        } else if (pj.is_array()) {
+            for (const auto& it : pj.items) {
+                if (!it.is_object()) continue;
+                std::string k = it.get_string("kind", it.get_string("name"));
+                if (!k.empty()) perms.emplace_back(k, it.get_string("value", it.get_string("state")));
+            }
+        }
+    }
+    if (perms.empty()) {
+        body << "<span class=\"muted\">No special permissions set for this site</span>";
+    } else {
+        for (const auto& p : perms) {
+            body << "<div>" << d::esc(d::kind_label(p.first)) << ": <strong>" << d::esc(d::state_label(p.second))
+                 << "</strong></div>";
+        }
+    }
+    body << "</dd></dl></section>"
+         << "<section class=\"card\"><div class=\"actions\">"
+         << "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings</a>"
+         << "<button type=\"button\" class=\"btn btn-del\" data-host=\"" << d::esc(info.host) << "\" onclick=\"clearSiteData(this)\""
+         << (info.host.empty() ? " disabled" : "") << ">Clear data for this site</button></div></section>";
+    const std::string script =
+        "function clearSiteData(b){post('clear_site_data:'+JSON.stringify({host:b.dataset.host}));"
+        "b.disabled=true;b.textContent='Clearing\\u2026';}";
+    return d::page(info.host.empty() ? "Page info" : "Page info: " + info.host, "", "", body.str(), script, "Page info", cfg);
+}
+
 } // namespace horeyeus
