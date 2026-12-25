@@ -315,6 +315,82 @@ static int run_notes_tests() {
         fs::remove_all(root, ec);
     }
 
+
+#if !defined(_WIN32)
+    // [privacy] profile files that list what the user browses are owner-only (0600), the data root is 0700.
+    {
+        auto mode_of = [](const fs::path& f) -> int {
+            struct stat st {};
+            return ::stat(f.c_str(), &st) == 0 ? static_cast<int>(st.st_mode & 0777) : -1;
+        };
+        auto read_all = [](const fs::path& f) {
+            std::ifstream in(f, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        const fs::path root = test_tmp_path("horeyeus_test_private_files");
+        fs::remove_all(root, ec);
+
+        // The data root helper: creates it 0700, tightens an existing 0755 one, leaves the parent alone.
+        const fs::path profile = root / "share" / "horeyeus-base";
+        fs::create_directories(root / "share", ec);
+        ::chmod((root / "share").c_str(), 0755);
+        CHECK(horeyeus::platform::ensure_private_dir(profile), "private: the data root is created");
+        CHECK(mode_of(profile) == 0700, "private: a new data root is 0700");
+        CHECK(mode_of(root / "share") == 0755, "private: the parent directory is not touched");
+        ::chmod(profile.c_str(), 0755);
+        CHECK(horeyeus::platform::ensure_private_dir(profile) && mode_of(profile) == 0700,
+              "private: an existing 0755 data root becomes 0700");
+        CHECK(!horeyeus::platform::ensure_private_dir(fs::path()), "private: an empty path is refused");
+
+        // The shared writer: 0600, content round-trips, an old 0644 file is replaced by a 0600 one, no temp left over.
+        const fs::path f = profile / "x.txt";
+        CHECK(horeyeus::platform::write_private_file(f, "one\ntwo\n") && mode_of(f) == 0600 &&
+              read_all(f) == "one\ntwo\n", "private: write_private_file makes a 0600 file with the content");
+        ::chmod(f.c_str(), 0644);
+        CHECK(horeyeus::platform::write_private_file(f, "three\n") && mode_of(f) == 0600 && read_all(f) == "three\n",
+              "private: an old 0644 file becomes 0600 and is replaced");
+        CHECK(!fs::exists(fs::path(f.string() + ".tmp"), ec), "private: no temp file is left behind");
+
+        // Open tabs: 0600 after the save, content round-trips, an old 0644 file becomes 0600.
+        horeyeus::UserConfig cfg;
+        cfg.restore_tabs = true;
+        cfg.tor_whole_browser = false;
+        const std::string data_root = profile.string();
+        std::vector<horeyeus::port::SavedTab> tabs = {{"https://a.example/", true}, {"https://b.example/p?q=1", false}};
+        horeyeus::port::save_open_session(cfg, tabs, data_root);
+        const fs::path tabs_file = horeyeus::port::open_tabs_path(data_root);
+        CHECK(mode_of(tabs_file) == 0600, "private: open-tabs.txt is 0600 after a save");
+        CHECK(read_all(tabs_file) == "pin https://a.example/\nhttps://b.example/p?q=1\n",
+              "private: open-tabs.txt keeps its format");
+        auto back = horeyeus::port::load_open_session(cfg, data_root);
+        CHECK(back.size() == 2 && back[0].url == "https://a.example/" && back[0].pinned && back[1].url == "https://b.example/p?q=1",
+              "private: open-tabs.txt round-trips");
+        ::chmod(tabs_file.c_str(), 0644);
+        horeyeus::port::save_open_session(cfg, tabs, data_root);
+        CHECK(mode_of(tabs_file) == 0600, "private: an existing 0644 open-tabs.txt becomes 0600");
+
+        // Bookmarks: 0600 after the save, byte-exact format, round-trip, an old 0644 file becomes 0600.
+        horeyeus::BookmarkManager bm;
+        bm.init(data_root);
+        bm.add_or_update_page("https://one.example/", "One");
+        bm.add_or_update_page("https://two.example/", "Two");
+        const fs::path bm_file = profile / "bookmarks.tsv";
+        CHECK(mode_of(bm_file) == 0600, "private: bookmarks.tsv is 0600 after a save");
+        const std::string text = read_all(bm_file);
+        CHECK(text.find("https://two.example/\tTwo\t") == 0 && text.find("\nhttps://one.example/\tOne\t") != std::string::npos &&
+              text.back() == '\n' && std::count(text.begin(), text.end(), '\n') == 2 &&
+              std::count(text.begin(), text.end(), '\t') == 4, "private: bookmarks.tsv keeps its format");
+        horeyeus::BookmarkManager bm2;
+        bm2.init(data_root);
+        CHECK(bm2.page_bookmarks().size() == 2 && bm2.is_bookmarked("https://one.example/") &&
+              bm2.is_bookmarked("https://two.example/"), "private: bookmarks.tsv round-trips");
+        ::chmod(bm_file.c_str(), 0644);
+        bm2.add_or_update_page("https://three.example/", "Three");
+        CHECK(mode_of(bm_file) == 0600, "private: an existing 0644 bookmarks.tsv becomes 0600");
+        CHECK(!fs::exists(fs::path(bm_file.string() + ".tmp"), ec), "private: no bookmarks temp file is left behind");
+        fs::remove_all(root, ec);
+    }
+#endif
     fs::remove_all(dir, ec);
     return 0;
 }

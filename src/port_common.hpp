@@ -64,8 +64,10 @@ inline void save_open_session(const UserConfig& cfg, const std::vector<SavedTab>
     if (cfg.restore_tabs && !cfg.tor_whole_browser)
         for (const auto& t : tabs) if (reopenable_url(t.url) && keep.size() < 100) keep.push_back(t);
     if (keep.empty()) { std::filesystem::remove(path, ec); return; }
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    for (const auto& t : keep) out << (t.pinned ? "pin " : "") << t.url << "\n";
+    // The file lists what the user browses: owner-only from creation, replaced atomically.
+    std::string body;
+    for (const auto& t : keep) body += std::string(t.pinned ? "pin " : "") + t.url + "\n";
+    platform::write_private_file(path, body);
 }
 inline void save_open_tabs(const UserConfig& cfg, const std::vector<std::string>& urls, const std::string& data_root) {
     std::vector<SavedTab> tabs;
