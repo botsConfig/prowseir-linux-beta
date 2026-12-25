@@ -808,7 +808,9 @@ function rowUrl(el){return el.closest('[data-reading]').dataset.url;}
 function readingToggle(btn){post('reading_toggle:'+rowUrl(btn));}
 function readingRemove(btn){post('reading_remove:'+rowUrl(btn));}
 function readingOpened(a){post('reading_open:'+rowUrl(a));}
-function filterReading(){const q=document.getElementById('reading-search').value.trim().toLocaleLowerCase();const rows=Array.from(document.querySelectorAll('[data-reading]'));let shown=0;rows.forEach(r=>{r.hidden=!r.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);if(!r.hidden)shown++;});document.getElementById('reading-status').textContent=q?shown+' of '+rows.length+' items match':document.getElementById('reading-status').dataset.all;const e=document.getElementById('reading-nomatch');e.hidden=!(rows.length&&shown===0);}
+let readingMode='all';
+function setReadingFilter(m){readingMode=m;document.querySelectorAll('[data-rfilter]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.rfilter===m?'true':'false'));filterReading();}
+function filterReading(){const q=document.getElementById('reading-search').value.trim().toLocaleLowerCase();const rows=Array.from(document.querySelectorAll('[data-reading]'));let shown=0;rows.forEach(r=>{r.hidden=!r.querySelector('.copy').textContent.toLocaleLowerCase().includes(q)||(readingMode==='unread'&&r.classList.contains('is-read'));if(!r.hidden)shown++;});document.getElementById('reading-status').textContent=(q||readingMode==='unread')?shown+' of '+rows.length+' items match':document.getElementById('reading-status').dataset.all;const e=document.getElementById('reading-nomatch');e.hidden=!(rows.length&&shown===0);}
 )READING"
         << "</script></head><body><main class=\"page\"><header class=\"page-head\"><div class=\"brand\">" << art::img("mascot/reading", pal.is_light, 112, 91)
         << "<div><h1>Reading list</h1>"
@@ -819,7 +821,9 @@ function filterReading(){const q=document.getElementById('reading-search').value
         const std::string summary = std::to_string(unread) + " unread, " + std::to_string(order.size() - unread) + " read";
         out << "<section aria-label=\"Find saved pages\"><div class=\"tools\"><label class=\"sr-only\" for=\"reading-search\">Search the reading list</label>"
             << "<input id=\"reading-search\" class=\"input\" type=\"search\" autocomplete=\"off\" placeholder=\"Search titles and addresses\" "
-            << "oninput=\"filterReading()\" onkeydown=\"if(event.key==='Escape'){this.value='';filterReading();}\"></div>"
+            << "oninput=\"filterReading()\" onkeydown=\"if(event.key==='Escape'){this.value='';filterReading();}\">"
+            << "<div class=\"segmented\" role=\"group\" aria-label=\"Show\"><button type=\"button\" data-rfilter=\"unread\" aria-pressed=\"false\" onclick=\"setReadingFilter('unread')\">Unread</button>"
+            << "<button type=\"button\" data-rfilter=\"all\" aria-pressed=\"true\" onclick=\"setReadingFilter('all')\">All</button></div></div>"
             << "<p class=\"muted\" id=\"reading-status\" role=\"status\" aria-live=\"polite\" data-all=\"" << extra_html_escape(summary) << "\">"
             << extra_html_escape(summary) << "</p></section>";
     }
@@ -834,7 +838,8 @@ function filterReading(){const q=document.getElementById('reading-search').value
             << "<span class=\"tile-icon\" aria-hidden=\"true\">" << extra_html_escape(letter) << "</span><div class=\"copy\">"
             << "<a class=\"link\" href=\"" << extra_html_escape(it->url) << "\" onclick=\"readingOpened(this)\" onauxclick=\"readingOpened(this)\">"
             << extra_html_escape(shown) << "</a><div class=\"meta\"><span>" << extra_html_escape(host.empty() ? it->url : host)
-            << "</span><span>&middot;</span><span>added " << extra_html_escape(reading_age_text(now, it->added)) << "</span>"
+            << "</span>" << (it->words > 0 ? "<span>&middot;</span><span>" + extra_html_escape(reading_minutes_text(it->words)) + "</span>" : std::string())
+            << "<span>&middot;</span><span>added " << extra_html_escape(reading_age_text(now, it->added)) << "</span>"
             << (it->read ? "<span class=\"badge\">Read</span>" : "<span class=\"badge badge-acc\">Unread</span>") << "</div></div>"
             << "<div class=\"row-btns\"><button class=\"btn btn-sm\" onclick=\"readingToggle(this)\" aria-label=\""
             << (it->read ? "Mark unread: " : "Mark read: ") << extra_html_escape(shown) << "\">" << (it->read ? "Mark unread" : "Mark read") << "</button>"

@@ -325,6 +325,30 @@ static int run_pkg3_tests() {
         rl.add("https://pkg3.example/", "A", 10);
         const std::string rd1 = hy::build_reading_page_html(rl, cfg, 1000);
         CHECK(!has(rd1, "command palette (Ctrl+K)") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
+
+    // ---- A60 reading list: minutes, Unread/All filter, read marks ----
+    {
+        hy::ReadingList rl;
+        const auto rl_dir = hy::platform::temp_root_dir() / "horeyeus_test_pkg3_reading_a60";
+        std::error_code rl_ec;
+        std::filesystem::remove_all(rl_dir, rl_ec);
+        rl.init(rl_dir.string());
+        rl.add("https://a60.example/long", "Long <b>read</b>", 10);
+        rl.add("https://a60.example/unknown", "Unknown length", 20);
+        rl.set_words("https://a60.example/long", 1150);
+        const std::string pg = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(has(pg, "<span>5 min read</span>"), "a known length shows as N min read");
+        CHECK(pg.find("min read") == pg.rfind("min read"), "an unknown length shows no minutes");
+        CHECK(has(pg, "data-rfilter=\"unread\"") && has(pg, "data-rfilter=\"all\" aria-pressed=\"true\"") && has(pg, "onclick=\"setReadingFilter('unread')\""),
+              "Unread / All filter buttons, All pressed at first");
+        CHECK(has(pg, "readingMode==='unread'&&r.classList.contains('is-read')"), "the filter hides read rows");
+        CHECK(has(pg, "readingToggle(this)") && has(pg, ">Mark read</button>"), "rows can be marked read");
+        CHECK(!has(pg, "Long <b>read</b>") && has(pg, "Long &lt;b&gt;read&lt;/b&gt;"), "titles stay escaped");
+        rl.toggle_read("https://a60.example/long");
+        const std::string pg2 = hy::build_reading_page_html(rl, cfg, 1000);
+        CHECK(has(pg2, "Mark unread") && has(pg2, "is-read"), "a read item shows Mark unread");
+        CHECK(!has(hy::build_reading_page_html(hy::ReadingList{}, cfg, 1000), "data-rfilter=\"unread\""), "no filter on an empty list");
+    }
     }
 
     // ---- A38 password health ----
