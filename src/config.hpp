@@ -17,6 +17,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace horeyeus {
 
@@ -1386,7 +1390,18 @@ struct UserConfig {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
-        std::ofstream out(p, std::ios::trunc);
+        // The file holds a postal address, search keywords and start-up address: write it privately.
+        // On Linux/macOS the content goes to a sibling file created owner-only (0600), then replaces
+        // config.ini by rename, so it is never readable by others, even briefly, and an old 0644 file
+        // is replaced by a 0600 one.
+        std::string write_path = p;
+#if !defined(_WIN32)
+        write_path = p + ".tmp";
+        std::filesystem::remove(write_path, ec);
+        const int private_fd = ::open(write_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (private_fd >= 0) ::close(private_fd);
+#endif
+        std::ofstream out(write_path, std::ios::trunc);
         if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
         out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
@@ -1462,6 +1477,11 @@ struct UserConfig {
             << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
             << "cookie_keep_sites=" << cookie_keep_sites << "\n"
             << beta.export_text();
+        out.close();
+#if !defined(_WIN32)
+        std::filesystem::rename(write_path, p, ec);
+        if (ec) std::filesystem::remove(write_path, ec);
+#endif
     }
 };
 

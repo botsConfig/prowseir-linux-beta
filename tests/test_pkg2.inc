@@ -60,6 +60,35 @@ static int run_pkg2_tests() {
         e.load((dir / "config.ini").string());
         CHECK(e.isolate_tabs && !e.tor_whole_browser && e.js_blocker_enabled, "B5: save() and load() keep the switches");
         fs::remove_all(dir, ec);
+#if !defined(_WIN32)
+        // config.ini holds an address and keywords: owner read/write only, never wider, even over an old file
+        {
+            const fs::path pdir = horeyeus::platform::temp_root_dir() / ("horeyeus_test_pkg2_priv_" + std::to_string(::getpid()));
+            fs::remove_all(pdir, ec);
+            fs::create_directories(pdir, ec);
+            const fs::path cfg = pdir / "config.ini";
+            horeyeus::UserConfig pc;
+            pc.search_keywords = "w=https://w.example/?q=%s";
+            pc.cookie_keep_sites = "keep.example";
+            pc.save(cfg.string());
+            const auto owner_rw = fs::perms::owner_read | fs::perms::owner_write;
+            CHECK((fs::status(cfg).permissions() & fs::perms::mask) == owner_rw,
+                  "cfg private: a new config.ini is owner read/write only");
+            CHECK(!fs::exists(pdir / "config.ini.tmp"), "cfg private: no temp file left behind");
+            // an old world-readable file is replaced by a private one on save
+            fs::permissions(cfg, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read | fs::perms::others_read,
+                            fs::perm_options::replace, ec);
+            CHECK((fs::status(cfg).permissions() & fs::perms::mask) == (owner_rw | fs::perms::group_read | fs::perms::others_read),
+                  "cfg private: test setup made the file 0644");
+            pc.save(cfg.string());
+            CHECK((fs::status(cfg).permissions() & fs::perms::mask) == owner_rw,
+                  "cfg private: an existing 0644 config.ini becomes 0600 on save");
+            horeyeus::UserConfig back;
+            back.load(cfg.string());
+            CHECK(back.cookie_keep_sites == "keep.example", "cfg private: the private file still loads");
+            fs::remove_all(pdir, ec);
+        }
+#endif
     }
 
     // ==================== B18 / A21: NEW SETTINGS FIELDS ====================
