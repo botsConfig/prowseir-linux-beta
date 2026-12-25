@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace horeyeus {
@@ -18,7 +19,21 @@ struct ReadingItem {
     std::string title;
     long long added = 0;  // unix time
     bool read = false;
+    int words = 0;        // length of the page in words, 0 = not known (old saved lists, pages not counted yet)
 };
+
+// Minutes to read `words` words at 230 words a minute, rounded up; at least 1 for any text, 0 for none.
+inline int reading_minutes(int words) {
+    if (words <= 0) return 0;
+    const long long w = words;
+    return static_cast<int>((w + 229) / 230);
+}
+
+// "5 min read" for a known length, "" when the word count is not known.
+inline std::string reading_minutes_text(int words) {
+    const int m = reading_minutes(words);
+    return m > 0 ? std::to_string(m) + " min read" : std::string();
+}
 
 // "just now", "5 minutes ago", "3 days ago", "2 months ago"; a time in the future counts as just now.
 inline std::string reading_age_text(long long now, long long added) {
@@ -88,6 +103,21 @@ public:
         if (it->read != read) { it->read = read; save(); }
         return true;
     }
+    // Remembers how many words the saved page has (counted by the page when it is read). Returns false when the
+    // page is not in the list. Kept in reading_words.tsv beside the list so the list file keeps its old layout:
+    // an older browser opening the folder still reads every item.
+    bool set_words(const std::string& url, int words) {
+        ReadingItem* it = find_mut(url);
+        if (!it) return false;
+        const int w = std::clamp(words, 0, 10000000);
+        if (it->words != w) { it->words = w; save(); }
+        return true;
+    }
+    int words_of(const std::string& url) const {
+        const ReadingItem* it = find(url);
+        return it ? it->words : 0;
+    }
+    std::filesystem::path words_path() const { return std::filesystem::path(dir_) / "reading_words.tsv"; }
     bool toggle_read(const std::string& url) {
         ReadingItem* it = find_mut(url);
         if (!it) return false;
@@ -157,6 +187,47 @@ private:
             if (item.title.empty()) item.title = item.url;
             items_.push_back(std::move(item));
         }
+        load_words();
+    }
+
+    // reading_words.tsv: "<url>\t<words>" lines; a missing or damaged file just means "not known" (0).
+    void load_words() {
+        std::ifstream in(words_path());
+        std::string line;
+        std::unordered_map<std::string, int> by_url;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t t = line.rfind('\t');
+            if (t == std::string::npos) continue;
+            char* end = nullptr;
+            const std::string num = line.substr(t + 1);
+            const long long w = std::strtoll(num.c_str(), &end, 10);
+            if (num.empty() || *end != '\0' || w <= 0 || w > 10000000) continue;
+            by_url[line.substr(0, t)] = static_cast<int>(w);
+        }
+        for (auto& i : items_) {
+            auto it = by_url.find(i.url);
+            if (it != by_url.end()) i.words = it->second;
+        }
+    }
+
+    void save_words() const {
+        std::error_code ec;
+        const std::filesystem::path dest = words_path();
+        bool any = false;
+        for (const auto& i : items_) if (i.words > 0) { any = true; break; }
+        if (!any) { std::filesystem::remove(dest, ec); return; }
+        std::filesystem::path tmp = dest;
+        tmp += ".tmp";
+        {
+            std::ofstream out(tmp, std::ios::trunc);
+            if (!out) return;
+            for (const auto& i : items_) if (i.words > 0) out << i.url << '\t' << i.words << '\n';
+            out.flush();
+            if (!out) { std::filesystem::remove(tmp, ec); return; }
+        }
+        std::filesystem::rename(tmp, dest, ec);
+        if (ec) std::filesystem::remove(tmp, ec);
     }
 
     // Written to a temporary file first and renamed over the old one, so a crash never leaves half a list.
@@ -176,6 +247,7 @@ private:
         }
         std::filesystem::rename(tmp, dest, ec);
         if (ec) std::filesystem::remove(tmp, ec);
+        save_words();
     }
 
     std::string dir_;
