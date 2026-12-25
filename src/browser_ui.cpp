@@ -3562,6 +3562,25 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Extensions (.pext)"), false, [this]() { open_settings("extensions"); });
     add(menu_entry("Check for updates", "", "rotate-cw"), false, [this]() { check_for_updates_now(); });
     add(menu_entry("Saved sessions"), false, [this]() { open_tab("horeyeus://sessions/", true); });
+    // [gaps] A59: "Restore previous session" opens the newest autosave (written only while "Reopen tabs from last time" is on).
+    if (last_autosave(sessions_dir())) {
+        add(menu_entry("Restore previous session"), false, [this]() {
+            const auto prev = last_autosave(sessions_dir());
+            if (!prev) { show_status_toast("No previous session saved.", 3500); return; }
+            size_t opened = 0;
+            life_lazy_open_ = true;  // [life] A76: opened in the background, each tab loads when first selected
+            for (const auto& st : *prev) {
+                if (opened >= 100) break;
+                if (!session_url_ok(st.url)) continue;
+                BrowserTab* nt = open_tab(st.url, false);
+                if (nt && st.pinned) set_tab_pinned(nt, true, false);
+                ++opened;
+            }
+            life_lazy_open_ = false;
+            if (opened) show_status_toast("Restored previous session (" + std::to_string(opened) + " tabs)", 4000);
+            else show_status_toast("The previous session has no tabs to open.", 3500);
+        });
+    }
     add(menu_entry("Keyboard shortcuts"), false, [this]() { open_tab("horeyeus://shortcuts/", true); });
     add(menu_entry("Documentation", "", "circle-help"), false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
     add(menu_entry("Contact and support"), false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
@@ -11309,6 +11328,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             std::error_code gec;
             fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
         }
+        if (what.count("history")) clear_autosaves(sessions_dir());  // [gaps] A59: the autosaves hold open-tab addresses: they go with history
         if (what.count("closed_tabs")) {
             if (span_s > 0) g_closed_tabs.clear_since(since); else g_closed_tabs.clear();
             closed_tabs_save();
