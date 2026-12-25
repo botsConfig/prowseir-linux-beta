@@ -17,6 +17,7 @@
 #include "page_style.hpp"
 #include "page_art.hpp"
 #include "engagement.hpp"
+#include "search_presets.hpp"
 #include "gtk_icons.hpp"
 
 #include <algorithm>
@@ -1381,7 +1382,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
     const std::vector<std::pair<std::string, std::string>> engines = {
         {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"}};
     std::vector<std::pair<std::string, std::string>> engine_list = engines;
-    if (UserConfig::valid_custom_search_url(cfg.custom_search_url)) engine_list.push_back({"custom", "Custom"});
+    if (UserConfig::valid_custom_search_url(cfg.custom_search_url)) engine_list.push_back({"custom", search_presets::label_for(cfg.custom_search_url, "Custom")});
     for (const auto& [k, l] : engine_list) if (k == cur_engine) engine_label = l;
     out << "<form class=\"searchpill\" role=\"search\" onsubmit=\"return goSearch();\">"
         << "<details class=\"eng\" id=\"eng\"><summary class=\"eng-badge\" id=\"eng-badge\" aria-label=\"Search engine\">" << engine_label << "</summary><div class=\"eng-menu\" role=\"group\" aria-label=\"Search with\">";
@@ -2028,7 +2029,7 @@ inline std::string settings_engine_name(const UserConfig& cfg) {
     if (e == "startpage") return "Startpage";
     if (e == "wikipedia") return "Wikipedia";
     if (e == "scholar") return "Google Scholar";
-    if (e == "custom" && UserConfig::valid_custom_search_url(cfg.custom_search_url)) return "your custom search engine";
+    if (e == "custom" && UserConfig::valid_custom_search_url(cfg.custom_search_url)) return search_presets::label_for(cfg.custom_search_url, "your custom search engine");
     return "DuckDuckGo";
 }
 
@@ -2283,7 +2284,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         std::string seg = "<div class=\"segmented\" role=\"group\" aria-label=\"Search engine\">";
         for (const auto& [ek, el] : std::vector<std::pair<std::string, std::string>>{
                  {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
-                 {"custom", "Custom"}}) {
+                 {"custom", search_presets::label_for(cfg.custom_search_url, "Custom")}}) {
             if (ek == "custom" && !UserConfig::valid_custom_search_url(cfg.custom_search_url)) continue;
             const bool on = cfg.search_engine == ek || (ek == "wikipedia" && cfg.search_engine == "wiki");
             seg += "<button type=\"button\"" + std::string(on ? " class=\"on\"" : "") + " aria-pressed=\"" + (on ? "true" : "false") +
@@ -2291,6 +2292,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         }
         seg += "</div>";
         out << settings_row("Search engine", "Used by the address bar and the start page search box", "search engine duckduckgo brave startpage wikipedia scholar default", seg)
+            << search_presets::settings_row_html(cfg)
             << settings_row("Home page", "The page new windows open on",
                             "homepage startup start page url",
                             "<input id=\"cfg-home\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.homepage) + "\" aria-label=\"Home page address\">"
@@ -2394,7 +2396,8 @@ document.addEventListener('DOMContentLoaded',()=>{
                         "suggestions animation motion",
                         settings_switch("cfg_suganim", cfg.suggestion_animation_enabled, "Animate suggestions"));
     out << settings_row("Live search suggestions",
-                        "What you type in the address bar is sent to " + settings_engine_name(cfg) + " to get suggestions. Off while Tor mode is on.",
+                        cfg.search_engine == "custom" ? std::string("Not used with this search engine. What you type is sent only when you press Enter.")
+                            : "What you type in the address bar is sent to " + settings_engine_name(cfg) + " to get suggestions. Off while Tor mode is on.",
                         "suggestions live search web provider autocomplete privacy",
                         settings_switch("cfg_websug", cfg.web_suggestions_enabled, "Live search suggestions"));
 #if defined(__linux__) && !defined(__APPLE__)

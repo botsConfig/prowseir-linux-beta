@@ -852,7 +852,7 @@ static int run_pkg2_round2_tests() {
         custom.search_engine = "custom";
         custom.custom_search_url = "https://example.com/?q=%s";
         const std::string html = horeyeus::build_settings_page_html(custom, em, "general", &pm);
-        CHECK(pkg2_has(html, "is sent to your custom search engine to get suggestions.") && pkg2_has(html, "data-post=\"cfg_websug\" checked"), "B87: a custom engine is named, and suggestions stay on by default");
+        CHECK(pkg2_has(html, "Not used with this search engine. What you type is sent only when you press Enter.") && pkg2_has(html, "data-post=\"cfg_websug\" checked"), "B87: a custom engine is named, and suggestions stay on by default");
     }
 
     // ---- B88 + B100: the start page works from the keyboard ----
