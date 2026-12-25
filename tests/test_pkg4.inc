@@ -112,5 +112,47 @@ static int run_pkg4_tests() {
         CHECK(pm.top_blocked(10).size() == 4 && pm.top_blocked(0).empty(), "A48: all domains, n=0 empty");
     }
 
+    // A24 bookmark folders.
+    {
+        const pfs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_pkg4_bookmarks";
+        std::error_code ec;
+        pfs::remove_all(dir, ec);
+        pfs::create_directories(dir, ec);
+        // An old three-column file loads with folder "".
+        std::ofstream(dir / "bookmarks.tsv") << "https://a.test/\tA\t2024-01-01 10:00\nhttps://b.test/\tB\t2024-01-02 10:00\n";
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(bm.page_bookmarks().size() == 2 && bm.page_bookmarks()[0].folder.empty(), "A24: old file loads with empty folder");
+            CHECK(bm.folders().empty(), "A24: no folders yet");
+            CHECK(bm.move_to_folder("https://a.test/", "  Work "), "A24: move to folder (trimmed)");
+            CHECK(bm.move_to_folder("https://b.test/", "Archive"), "A24: move second");
+            CHECK(!bm.move_to_folder("https://nope.test/", "Work"), "A24: unknown url rejected");
+            CHECK(!bm.move_to_folder("https://a.test/", "bad\tname"), "A24: control character rejected");
+            CHECK(!bm.move_to_folder("https://a.test/", std::string(81, 'x')), "A24: 81 bytes rejected");
+            CHECK(bm.move_to_folder("https://a.test/", std::string(80, 'y')) && bm.page_bookmarks()[0].folder.size() == 80, "A24: 80 bytes accepted");
+            CHECK(bm.move_to_folder("https://a.test/", "Work"), "A24: back to Work");
+            bm.add_or_update_page("https://c.test/", "C");
+            bm.move_to_folder("https://c.test/", "Work");
+            const auto f = bm.folders();
+            CHECK(f.size() == 2 && f[0] == "Archive" && f[1] == "Work", "A24: folders sorted and unique");
+        }
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            CHECK(bm.folders().size() == 2, "A24: folders persisted");
+            CHECK(bm.move_to_folder("https://b.test/", ""), "A24: move to top level");
+            CHECK(bm.folders().size() == 1 && bm.page_bookmarks()[1].folder.empty() == false, "A24: top-level move clears folder");
+        }
+        {
+            horeyeus::BookmarkManager bm;
+            bm.init(dir.string());
+            bool b_top = false;
+            for (const auto& p : bm.page_bookmarks()) if (p.url == "https://b.test/") b_top = p.folder.empty();
+            CHECK(b_top, "A24: top-level move persisted");
+        }
+        pfs::remove_all(dir, ec);
+    }
+
     return 0;
 }

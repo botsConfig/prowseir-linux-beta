@@ -31,6 +31,28 @@ std::vector<std::string> split_tsv(const std::string& line) {
     return cols;
 }
 
+// Lenient cleaner for data read from disk or from an import: trims, drops control characters, cuts at
+// kMaxFolderBytes on a UTF-8 boundary.
+std::string clean_folder_name(const std::string& in) {
+    std::string t;
+    for (char c : in) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x20 || u == 0x7f) t.push_back(' ');
+        else t.push_back(c);
+    }
+    size_t a = 0, b = t.size();
+    while (a < b && t[a] == ' ') ++a;
+    while (b > a && t[b - 1] == ' ') --b;
+    t = t.substr(a, b - a);
+    if (t.size() > BookmarkManager::kMaxFolderBytes) {
+        size_t cut = BookmarkManager::kMaxFolderBytes;
+        while (cut > 0 && (static_cast<unsigned char>(t[cut]) & 0xC0) == 0x80) --cut;
+        t.resize(cut);
+        while (!t.empty() && t.back() == ' ') t.pop_back();
+    }
+    return t;
+}
+
 } // namespace
 
 std::string BookmarkManager::sanitize_field(const std::string& s) {
@@ -78,6 +100,7 @@ void BookmarkManager::load() {
         b.url = cols[0];
         b.title = cols[1];
         b.added_at = cols[2];
+        if (cols.size() >= 4) b.folder = clean_folder_name(cols[3]);
         pages_.push_back(std::move(b));
     }
 }
@@ -89,7 +112,10 @@ void BookmarkManager::save_pages() const {
     for (const auto& b : pages_) {
         out << sanitize_field(b.url) << '\t'
             << sanitize_field(b.title) << '\t'
-            << sanitize_field(b.added_at) << '\n';
+            << sanitize_field(b.added_at);
+        // Old builds read three columns and ignore any further one, so the folder column is only written when set.
+        if (!b.folder.empty()) out << '\t' << sanitize_field(b.folder);
+        out << '\n';
     }
 }
 
@@ -124,6 +150,44 @@ bool BookmarkManager::remove_page(const std::string& url) {
 bool BookmarkManager::is_bookmarked(const std::string& url) const {
     for (const auto& b : pages_) {
         if (b.url == url) return true;
+    }
+    return false;
+}
+
+bool BookmarkManager::normalize_folder_name(const std::string& in, std::string& out) {
+    size_t a = 0, b = in.size();
+    auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; };
+    while (a < b && is_ws(in[a])) ++a;
+    while (b > a && is_ws(in[b - 1])) --b;
+    const std::string t = in.substr(a, b - a);
+    if (t.size() > kMaxFolderBytes) return false;
+    for (char c : t) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x20 || u == 0x7f) return false;
+    }
+    out = t;
+    return true;
+}
+
+std::vector<std::string> BookmarkManager::folders() const {
+    std::vector<std::string> out;
+    for (const auto& b : pages_) {
+        if (!b.folder.empty()) out.push_back(b.folder);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+bool BookmarkManager::move_to_folder(const std::string& url, const std::string& folder) {
+    std::string name;
+    if (!normalize_folder_name(folder, name)) return false;
+    for (auto& b : pages_) {
+        if (b.url == url) {
+            b.folder = name;
+            save_pages();
+            return true;
+        }
     }
     return false;
 }
