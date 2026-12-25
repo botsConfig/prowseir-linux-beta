@@ -1199,12 +1199,14 @@ try{
 // ==================== A81: MOUSE GESTURES ====================
 // Hold the right mouse button and drag: left = back, right = forward, up then down = reload, down then
 // right = close tab. Posts "gesture:back", "gesture:forward", "gesture:reload" or "gesture:close".
-// A drag under 30 px is no gesture and leaves the context menu alone; a recognised gesture suppresses
-// the next contextmenu event only. Top frame only.
-// Some toolkits (GTK) fire the contextmenu event when the button goes DOWN, before any drag is known.
-// Then the event is cancelled while the button is held and, if the drag ends up shorter than 30 px,
-// "gesture:menu:{"x":<client x>,"y":<client y>}" is posted so the browser can open the menu itself
-// (the wiring must handle that message, otherwise the right-click menu is lost on such ports).
+// Top frame only. The script never opens a menu itself and the browser needs nothing for the menu: the page's
+// own context menu is only ever cancelled, never replaced.
+//  - Right button down starts tracking. A pointer that moves 30 px or more marks a gesture in progress.
+//  - A contextmenu event is cancelled only (a) while a gesture is in progress, or (b) once, within 600 ms
+//    after a recognised gesture ended (unless (a) already cancelled it). That covers engines that fire contextmenu on button release.
+//  - If contextmenu fires before the button is released and before the pointer has moved 30 px (engines that
+//    fire it on button PRESS, such as GTK, cannot know a drag is coming), the event is let through untouched
+//    and tracking is abandoned for this press: the menu works and the gesture simply does not happen there.
 // The classifier is `classify(path)` (path = array of "L","R","U","D"; returns the gesture name or
 // null). It stays private unless the host defines window.__horeyeusGesturesExpose before injection;
 // that function is then called once with classify, which is how the tests reach it.
@@ -1215,7 +1217,7 @@ try{
   if(W.top!==W) return;
   if(W.__horeyeusGestures) return;
   W.__horeyeusGestures=true;
-  var MIN_DRAG=30,STEP=16;
+  var MIN_DRAG=30,STEP=16,AFTER_MS=600;
   function classify(path){
     if(!path||!path.length||path.length>2) return null;
     var p=path.join('');
@@ -1232,57 +1234,54 @@ try{
       if(h) h.postMessage(String(m));
     }catch(_){}
   }
-  var tracking=false,sx=0,sy=0,ax=0,ay=0,maxD=0,path=[],deferredMenu=null,suppressUntil=0,lastX=0,lastY=0;
-  function reset(){ tracking=false; path=[]; maxD=0; }
+  var tracking=false,inGesture=false,menuCut=false,sx=0,sy=0,ax=0,ay=0,maxD=0,path=[],suppressUntil=0;
+  function reset(){ tracking=false; inGesture=false; menuCut=false; path=[]; maxD=0; }
   W.addEventListener('mousedown',function(e){
     try{
       if(e.button!==2){ reset(); return; }
-      tracking=true; sx=ax=lastX=e.clientX; sy=ay=lastY=e.clientY; maxD=0; path=[]; deferredMenu=null; suppressUntil=0;
+      tracking=true; inGesture=false; menuCut=false; sx=ax=e.clientX; sy=ay=e.clientY; maxD=0; path=[]; suppressUntil=0;
     }catch(_){ reset(); }
   },true);
   W.addEventListener('mousemove',function(e){
     try{
       if(!tracking) return;
       if(!(e.buttons&2)){ reset(); return; }
-      lastX=e.clientX; lastY=e.clientY;
-      var d=Math.sqrt((lastX-sx)*(lastX-sx)+(lastY-sy)*(lastY-sy));
+      var x=e.clientX,y=e.clientY;
+      var d=Math.sqrt((x-sx)*(x-sx)+(y-sy)*(y-sy));
       if(d>maxD) maxD=d;
-      var dx=lastX-ax,dy=lastY-ay,dir='';
+      if(maxD>=MIN_DRAG) inGesture=true;
+      var dx=x-ax,dy=y-ay,dir='';
       if(Math.abs(dx)>=Math.abs(dy)&&Math.abs(dx)>=STEP) dir=dx<0?'L':'R';
       else if(Math.abs(dy)>Math.abs(dx)&&Math.abs(dy)>=STEP) dir=dy<0?'U':'D';
       if(dir){
         if(path[path.length-1]!==dir) path.push(dir);
-        ax=lastX; ay=lastY;
+        ax=x; ay=y;
       }
     }catch(_){ reset(); }
   },true);
   W.addEventListener('mouseup',function(e){
     try{
       if(e.button!==2||!tracking) return;
-      var wasTracking=tracking,menu=deferredMenu,name=null;
-      tracking=false;
-      if(maxD>=MIN_DRAG) name=classify(path);
-      deferredMenu=null;
-      path=[];
+      var name=inGesture?classify(path):null,cut=menuCut;
+      reset();
       if(name){
-        suppressUntil=Date.now()+600;
+        if(!cut) suppressUntil=Date.now()+AFTER_MS;
         post('gesture:'+name);
-      }else if(menu&&wasTracking){
-        post('gesture:menu:'+JSON.stringify({x:Math.round(menu.x),y:Math.round(menu.y)}));
       }
     }catch(_){ reset(); }
   },true);
   W.addEventListener('contextmenu',function(e){
     try{
-      if(suppressUntil&&Date.now()<suppressUntil){
-        suppressUntil=0;
-        e.preventDefault();
+      if(tracking){
+        if(inGesture){ menuCut=true; e.preventDefault(); return; }
+        // fired on button press (or before any real drag): let the menu through and give up on this press
+        reset();
         return;
       }
-      if(tracking){
-        // the toolkit shows the menu on button press: hold it back until the drag is known
-        deferredMenu={x:e.clientX,y:e.clientY};
-        e.preventDefault();
+      if(suppressUntil){
+        var live=Date.now()<suppressUntil;
+        suppressUntil=0;
+        if(live) e.preventDefault();
       }
     }catch(_){}
   },true);
