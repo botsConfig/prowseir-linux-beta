@@ -122,4 +122,20 @@ inline std::string chip_text(const std::string& label, bool collapsed) {
     return collapsed ? std::string("\xE2\x96\xB8 ") + label : label;
 }
 
+// ==================== item 8: the AI page opens by itself once per options revision ====================
+// `needs_onboarding` is ai::needs_onboarding(ai_onboarded_version) (the page's own choices, left alone); `shown` is
+// config ai_autoopen_shown, the revision for which the page was already opened at start-up ("" = never, anything that
+// is not a number counts as never). The page opens by itself only while onboarding is pending AND this revision was not
+// opened yet; the caller then stores `revision` in ai_autoopen_shown and saves.
+inline bool ai_autoopen_due(bool needs_onboarding, const std::string& shown, int revision) {
+    if (!needs_onboarding) return false;
+    int seen = 0;
+    if (!shown.empty() && shown.size() <= 9) {
+        bool ok = true;
+        for (char c : shown) if (c < '0' || c > '9') ok = false;
+        if (ok) seen = std::stoi(shown);
+    }
+    return seen < revision;
+}
+
 }  // namespace horeyeus::fix3
