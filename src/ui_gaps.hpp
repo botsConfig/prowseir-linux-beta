@@ -61,5 +61,34 @@ inline std::string tab_tooltip_dash(const std::string& title, const std::string&
     return t + " \xE2\x80\x94 " + a;
 }
 
+// ---- A86: autoplay per site has no "Ask" ---------------------------------------------------------------------------------
+// Autoplay is allowed by default and a site set to Block needs a click, so "Ask" would only be a second name for "Allow".
+// The Site settings page (tools_pages.hpp) renders one Ask/Allow/Block select per permission; this removes the Ask choice
+// from the autoplay selects only (an Ask that was selected turns into a selected Allow). Other selects stay as they are.
+inline std::string autoplay_without_ask(std::string html) {
+    const std::string marker = "data-kind=\"autoplay\"";
+    const std::string ask_open = "<option value=\"ask\"";
+    const std::string allow_open = "<option value=\"allow\"";
+    size_t pos = 0;
+    while ((pos = html.find(marker, pos)) != std::string::npos) {
+        pos += marker.size();
+        const size_t end_sel = html.find("</select>", pos);
+        const size_t ask = html.find(ask_open, pos);
+        if (end_sel == std::string::npos || ask == std::string::npos || ask > end_sel) continue;
+        const size_t ask_end = html.find("</option>", ask);
+        if (ask_end == std::string::npos || ask_end > end_sel) continue;
+        const bool was_selected = html.substr(ask, ask_end - ask).find(" selected") != std::string::npos;
+        html.erase(ask, ask_end + 9 - ask);
+        if (was_selected) {
+            const size_t allow = html.find(allow_open, ask);
+            const size_t sel_end = html.find("</select>", pos);
+            if (allow != std::string::npos && sel_end != std::string::npos && allow < sel_end &&
+                html.compare(allow + allow_open.size(), 9, " selected") != 0)
+                html.insert(allow + allow_open.size(), " selected");
+        }
+    }
+    return html;
+}
+
 }  // namespace ui_gaps
 }  // namespace horeyeus

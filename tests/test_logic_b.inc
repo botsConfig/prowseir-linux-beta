@@ -799,6 +799,23 @@ static int run_logic_b_gaps_tests() {
     CHECK(gp::tab_tooltip_dash("https://example.com/", "https://example.com/") == "https://example.com/", "B51: title equal to the address once");
     CHECK(gp::tab_tooltip_dash("Passwords", "horeyeus://passwords/?x=1") == "Passwords \xE2\x80\x94 horeyeus://passwords", "B51: built-in page tooltip by name");
     CHECK(gp::tab_tooltip_dash("", "").empty(), "B51: nothing at all");
+    // A86: the Ask choice of the autoplay select goes away; other selects keep theirs
+    {
+        const std::string sel_ask =
+            "<select data-host=\"a.example\" data-kind=\"camera\"><option value=\"ask\" selected>Ask</option><option value=\"allow\">Allow</option><option value=\"block\">Block</option></select>"
+            "<select data-host=\"a.example\" data-kind=\"autoplay\" onchange=\"x\"><option value=\"ask\" selected>Ask</option><option value=\"allow\">Allow</option><option value=\"block\">Block</option></select>"
+            "<select data-host=\"b.example\" data-kind=\"autoplay\"><option value=\"ask\">Ask</option><option value=\"allow\">Allow</option><option value=\"block\" selected>Block</option></select>";
+        const std::string out = gp::autoplay_without_ask(sel_ask);
+        CHECK(out.find("data-kind=\"camera\"><option value=\"ask\" selected>Ask</option>") != std::string::npos, "A86: other selects keep Ask");
+        CHECK(out.find("data-kind=\"autoplay\" onchange=\"x\"><option value=\"allow\" selected>Allow</option><option value=\"block\">Block</option></select>") != std::string::npos,
+              "A86: a selected Ask becomes a selected Allow");
+        CHECK(out.find("data-host=\"b.example\" data-kind=\"autoplay\"><option value=\"allow\">Allow</option><option value=\"block\" selected>Block</option>") != std::string::npos,
+              "A86: Block stays selected");
+        size_t asks = 0;
+        for (size_t at = out.find("value=\"ask\""); at != std::string::npos; at = out.find("value=\"ask\"", at + 1)) ++asks;
+        CHECK(asks == 1, "A86: exactly the camera Ask is left");
+        CHECK(gp::autoplay_without_ask("<p>none</p>") == "<p>none</p>", "A86: unrelated html unchanged");
+    }
     // A59: the autosave the menu entry reads. Newest first, and clearing removes every file.
     {
         const fs::path dir = test_tmp_path("gaps-autosave");

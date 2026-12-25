@@ -3476,7 +3476,7 @@ void BrowserApp::rebuild_three_dots_menu() {
         const std::string host = SitePrefs::host_of(current_tab_->uri);
         const bool blocked = g_site_prefs.permission(host, "autoplay") == Perm::Block;
         add(menu_entry(blocked ? "Allow autoplay on this site" : "Block autoplay on this site"), false, [this, host, blocked]() {
-            g_site_prefs.set_permission(host, "autoplay", blocked ? Perm::Ask : Perm::Block);
+            g_site_prefs.set_permission(host, "autoplay", blocked ? Perm::Allow : Perm::Block);  // [gaps] A86: Allow, not Ask: autoplay has no Ask
             site_prefs_save();
             for (const auto& t : tabs_) {
                 if (!t->web_view || t->udp || t->isolated || t->tor_enabled || SitePrefs::host_of(t->uri) != host) continue;
@@ -12816,7 +12816,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
             d.perms_json = "{";
             for (size_t i = 0; i < 6; ++i) {
                 const Perm p = g_site_prefs.permission(d.host, kKinds[i]);
-                d.perms_json += std::string(i ? "," : "") + "\"" + kKinds[i] + "\":\"" + (p == Perm::Allow ? "allow" : p == Perm::Block ? "block" : "ask") + "\"";
+                d.perms_json += std::string(i ? "," : "") + "\"" + kKinds[i] + "\":\"" + (p == Perm::Allow ? "allow" : p == Perm::Block ? "block" : i == 5 ? "allow" : "ask") + "\"";  // [gaps] A86: autoplay is allowed unless blocked
             }
             d.perms_json += "}";
         }
@@ -12826,7 +12826,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     if (host == "site-settings") {
         std::vector<std::array<std::string, 3>> presets;
         for (const auto& u : ua_presets()) presets.push_back({u.id, u.label, u.ua});
-        send_html(site_settings_html(g_site_prefs.to_json(), presets, &app->config_));
+        send_html(ui_gaps::autoplay_without_ask(site_settings_html(g_site_prefs.to_json(), presets, &app->config_)));  // [gaps] A86: no dead "Ask" for autoplay
         return;
     }
     if (host == "clear-data") { send_html(clear_data_html(&app->config_)); return; }
