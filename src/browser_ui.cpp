@@ -5121,7 +5121,7 @@ void BrowserApp::close_tab(BrowserTab* tab) {
 void BrowserApp::reopen_closed_tab() {
     std::optional<ClosedTab> ct = g_closed_tabs.pop();
     if (!ct) {
-        show_status_toast("No closed tabs to reopen.");
+        show_status_toast("No recently closed tabs");  // [tabs] B81
         return;
     }
     closed_tabs_save();
