@@ -22,6 +22,9 @@ static int run_pkg1_tests() {
         CHECK(km.match(true, false, false, false, "n") == "new_window", "Ctrl+N resolves to new_window");
     }
 
+    // A23: reopen closed window
+    CHECK(pkg1_default_has("reopen_window", "ctrl+shift+n"), "reopen_window defaults to Ctrl+Shift+N");
+
     // B10: address bar focus aliases
     CHECK(pkg1_default_has("focus_url", "ctrl+l"), "focus_url keeps Ctrl+L");
     CHECK(pkg1_default_has("focus_url", "alt+d"), "focus_url has Alt+D");
