@@ -485,6 +485,15 @@ static int run_pkg2_round2_tests() {
         CHECK(!pkg2_has(horeyeus::build_home_page_html(emptybm, off), "Sites you visit often"), "B47: no note when top sites are hidden");
     }
 
+    // ---- B48: plain-language privacy descriptions ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "privacy", &pm);
+        for (const char* s : {"Blocks cookies that other sites set while you browse", "Removes tracking tags such as utm_*, fbclid and gclid", "Gives each tab its own cookies and storage",
+                              "Sends all pages through the Tor network to hide your address.", "Stops every script on web pages."})
+            CHECK(pkg2_has(html, s), std::string("B48: description present: ") + s);
+        CHECK(pkg2_has(html, "may stop working") && pkg2_has(html, "sign in again") && pkg2_has(html, "look broken"), "B48: each description says what may break");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

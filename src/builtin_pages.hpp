@@ -2134,10 +2134,10 @@ document.addEventListener('DOMContentLoaded',()=>{
     // ==================== PRIVACY AND SECURITY ====================
     out << sec_open("privacy", "Privacy and security")
         << "<div class=\"card\">" << card_title("blocked", "Tracking protection") << ""
-        << settings_row("Strict third-party tracker blocking", "Turn on ITP and block third-party cookies every time the browser starts (off by default)",
+        << settings_row("Strict third-party tracker blocking", "Blocks cookies that other sites set while you browse, every time Prowseir starts. Some embedded logins, comments and payment boxes may stop working (off by default).",
                         "tracker blocking strict itp cookies shield third party",
                         settings_switch("cfg_strict_trk", cfg.strict_tracker_block_on_start, "Strict third-party tracker blocking"))
-        << settings_row("Strip tracking parameters from links", "Remove utm_*, fbclid, gclid, msclkid, igshid, yclid and mc_* tags when you navigate (off by default)",
+        << settings_row("Strip tracking parameters from links", "Removes tracking tags such as utm_*, fbclid and gclid from addresses you open. A few links that need such a tag may land on a different page (off by default).",
                         "strip tracking parameters utm fbclid gclid clean urls",
                         settings_switch("cfg_cleantrack", cfg.strip_tracking_params, "Strip tracking parameters from links"))
         << settings_row("Block ads and trackers with a filter list", "Prowseir never downloads a list by itself. Download one in EasyList format yourself and give its file below.",
@@ -2162,11 +2162,11 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "<a class=\"btn btn-sm\" href=\"horeyeus://ai/\">Open AI settings</a>")
 ) : std::string())
         << "</div><div class=\"card\">" << card_title("filter", "Privacy suite (all off by default)") << ""
-        << settings_row("Isolate tabs", "Open each tab in its own isolated session", "isolation isolate tabs iso sessions",
+        << settings_row("Isolate tabs", "Gives each tab its own cookies and storage, so sites cannot connect your tabs. You will have to sign in again in every tab.", "isolation isolate tabs iso sessions",
                         settings_msg_switch("priv_isolate_toggle", cfg.isolate_tabs, "Isolate tabs"))
-        << settings_row("Route the whole browser through Tor", "Needs a Tor daemon or Tor Browser on the SOCKS5 port below", "tor onion proxy socks whole browser",
+        << settings_row("Route the whole browser through Tor", "Sends all pages through the Tor network to hide your address. Needs Tor on the SOCKS5 port below, and pages load more slowly.", "tor onion proxy socks whole browser",
                         settings_msg_switch("priv_tor_browser_toggle", cfg.tor_whole_browser, "Route the whole browser through Tor"))
-        << settings_row("Block JavaScript", "Stop scripts on web pages (many sites will not work)", "javascript js blocker scripts",
+        << settings_row("Block JavaScript", "Stops every script on web pages. It blocks most tracking, but many sites will look broken or not work at all.", "javascript js blocker scripts",
                         settings_msg_switch("priv_js_toggle", cfg.js_blocker_enabled, "Block JavaScript"))
         << settings_row("Tor SOCKS5 port (" + std::to_string(cfg.tor_socks_port) + ")", "9050 for the system Tor daemon, 9150 for Tor Browser", "tor port socks 9050 9150",
                         "<input id=\"cfg-tor-port\" class=\"ctl-short\" type=\"text\" value=\"" + std::to_string(cfg.tor_socks_port) + "\" aria-label=\"Tor SOCKS5 port\">"
