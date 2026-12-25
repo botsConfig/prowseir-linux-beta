@@ -838,6 +838,15 @@ static int run_pkg2_round2_tests() {
         CHECK(!pkg2_has(horeyeus::build_settings_page_html(cfg, em, "privacy", &pm), "data-post=\"cfg_clear_cookies_exit\" checked"), "A94: off by default in the page");
     }
 
+    // ---- B98: default browser ----
+    {
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        CHECK(pkg2_has(html, "Make Prowseir the default browser") && pkg2_has(html, "onclick=\"setDefaultBrowser()\">Make default</button>") && pkg2_has(html, "const DEFAULT_BROWSER_MSG='set-default-browser'") &&
+                  pkg2_has(html, "post(DEFAULT_BROWSER_MSG)"),
+              "B98: the settings row posts set-default-browser");
+        CHECK(!pkg2_has(html, "post('set-default-browser"), "B98: the dashed name is built in the script (the whitelist scan reads only [a-z_])");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

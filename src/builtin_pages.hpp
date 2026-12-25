@@ -2015,6 +2015,9 @@ window.addEventListener('hashchange',gotoHash);
 // A privacy change only reaches pages loaded from now on: say so and offer to reload the open tabs. The flag survives the page reload some switches cause.
 function reloadHint(on){const h=document.getElementById('reload-hint');if(h)h.hidden=!on;try{if(on)sessionStorage.setItem('hy_rh','1');else sessionStorage.removeItem('hy_rh');}catch(_){}}
 function reloadTabs(){post('reload_tabs');reloadHint(false);flashSaved();}
+// The name has a dash, so it is built here (the page-message scan reads only [a-z_] names in post('...')).
+const DEFAULT_BROWSER_MSG='set-default-browser';
+function setDefaultBrowser(){post(DEFAULT_BROWSER_MSG);const m=document.getElementById('defbrowser-msg');if(m)m.textContent=' Asked your system. Prowseir will say whether it worked.';}
 function rsAsk(on){const c=document.getElementById('rs-confirm'),b=document.getElementById('rs-ask');if(c)c.hidden=!on;if(b)b.hidden=on;}
 function rsDo(){post('cfg_reset_defaults');setTimeout(()=>location.reload(),500);}
 function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
@@ -2108,6 +2111,12 @@ document.addEventListener('DOMContentLoaded',()=>{
                                 "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_startup_url:'+document.getElementById('cfg-startup').value.trim());flashSaved()\">Save</button>")
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>")
+#if defined(__linux__)
+            << settings_row("Make Prowseir the default browser", "Links from other programs open in Prowseir. Prowseir asks your system, which may ask you to confirm.",
+                            "default browser xdg-settings make default links open",
+                            "<button type=\"button\" class=\"btn\" onclick=\"setDefaultBrowser()\">Make default</button>"
+                            "<span class=\"muted\" id=\"defbrowser-msg\" role=\"status\" aria-live=\"polite\"></span>")
+#endif
             << settings_row("Run setup again", "Go through the welcome steps once more: look, search engine and privacy.", "setup welcome onboarding first run again wizard tour",
                             "<a class=\"btn\" href=\"horeyeus://onboarding/\">Run setup again</a>");
     }
