@@ -721,6 +721,25 @@ static int run_logic_d_tests() {
         CHECK(owners == 1, "keybind: ctrl+s is used by exactly one action");
     }
 
+    // ==================== [save] A66: untrusted notification text ====================
+    {
+        using horeyeus::clean_notification_text;
+        using horeyeus::notification_line;
+        CHECK(clean_notification_text("  Hello\n\t world  ", 80) == "Hello world", "notice: controls and runs of spaces collapse");
+        CHECK(clean_notification_text("<b>x</b>", 80) == "<b>x</b>", "notice: markup is kept as plain text, never interpreted");
+        CHECK(clean_notification_text(std::string(500, 'a'), 80).size() == 80, "notice: title capped at 80");
+        CHECK(clean_notification_text(std::string(500, 'a'), 200).size() == 200, "notice: body capped at 200");
+        std::string e;
+        for (int i = 0; i < 100; ++i) e += "\xC3\xA9";
+        CHECK(clean_notification_text(e, 80).size() == 160, "notice: cap counts characters, not bytes, and never cuts one");
+        CHECK(clean_notification_text("a\xFF" "b\xC3", 80) == "ab", "notice: invalid UTF-8 is dropped");
+        CHECK(clean_notification_text(std::string("a\xC2\x85") + "b", 80) == "a b", "notice: C1 control becomes a space");
+        CHECK(clean_notification_text("", 80).empty() && clean_notification_text("\n\n", 80).empty(), "notice: empty stays empty");
+        CHECK(notification_line("a.example", "Hi", "") == "a.example: Hi", "notice: no body");
+        CHECK(notification_line("a.example", "Hi", "There") == "a.example: Hi - There", "notice: title and body");
+        CHECK(notification_line("a.example", std::string(300, 't'), std::string(300, 'b')).size() == 11 + 80 + 3 + 200, "notice: both parts capped");
+    }
+
     // ==================== [save] whitelist entries for the handlers wired here ====================
     {
         namespace pm = horeyeus::page_messages;

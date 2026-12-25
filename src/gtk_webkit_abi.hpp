@@ -243,6 +243,7 @@ void gtk_window_fullscreen(GtkWindow* window);
 void gtk_window_unfullscreen(GtkWindow* window);
 void gtk_window_present(GtkWindow* window);
 gboolean gtk_window_is_active(GtkWindow* window);
+void gtk_window_set_urgency_hint(GtkWindow* window, gboolean setting);  // [save] B91
 void gtk_window_iconify(GtkWindow* window);
 void gtk_window_maximize(GtkWindow* window);
 void gtk_window_unmaximize(GtkWindow* window);

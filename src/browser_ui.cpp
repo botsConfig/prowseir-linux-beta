@@ -2698,6 +2698,20 @@ static std::string save_dialog_pick(GtkWidget* window, const char* title, const 
     return picked;
 }
 
+// [save] A66/B91: a notice for a window that is not the focused one: the window manager is asked to flag it (urgency hint, shown
+// in the task bar or tab bar); the flag is cleared again as soon as the window becomes active. Nothing when it is focused.
+static void notice_window_if_unfocused(GtkWidget* window) {
+    if (!window || gtk_window_is_active(reinterpret_cast<GtkWindow*>(window))) return;
+    static bool connected = false;
+    if (!connected) {
+        connected = true;
+        horeyeus_signal_connect(window, "notify::is-active", reinterpret_cast<GCallback>(+[](GObject* w, void*, gpointer) {
+            if (gtk_window_is_active(reinterpret_cast<GtkWindow*>(w))) gtk_window_set_urgency_hint(reinterpret_cast<GtkWindow*>(w), 0);
+        }), nullptr);
+    }
+    gtk_window_set_urgency_hint(reinterpret_cast<GtkWindow*>(window), 1);
+}
+
 void BrowserApp::save_page_as() {
     if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;
     const std::string url = current_tab_->uri;
@@ -3164,6 +3178,21 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Print or save as PDF", key("print"), "printer"), false, [this]() { print_current_page(); });
     add(menu_entry("Save page as\xE2\x80\xA6", key("save_page")), false, [this]() { save_page_as(); });
     add(menu_entry("Save as PDF\xE2\x80\xA6", key("save_pdf")), false, [this]() { save_page_pdf(); });
+    if (current_tab_ && !current_tab_->udp && !current_tab_->isolated && !current_tab_->tor_enabled && !config_.tor_whole_browser &&
+        is_web_uri(current_tab_->uri) && !SitePrefs::host_of(current_tab_->uri).empty()) {
+        // [save] A86: autoplay per site (the same switch as in Site settings); a blocked site needs a click before media plays.
+        const std::string host = SitePrefs::host_of(current_tab_->uri);
+        const bool blocked = g_site_prefs.permission(host, "autoplay") == Perm::Block;
+        add(menu_entry(blocked ? "Allow autoplay on this site" : "Block autoplay on this site"), false, [this, host, blocked]() {
+            g_site_prefs.set_permission(host, "autoplay", blocked ? Perm::Ask : Perm::Block);
+            site_prefs_save();
+            for (const auto& t : tabs_) {
+                if (!t->web_view || t->udp || t->isolated || t->tor_enabled || SitePrefs::host_of(t->uri) != host) continue;
+                apply_site_view_settings(t->web_view, t->uri, false, false, build_user_agent(), config_.allow_popups);
+            }
+            show_status_toast(blocked ? "Autoplay allowed on " + host : "Autoplay blocked on " + host + " (media starts after a click; reload the page)", 4500);
+        });
+    }
     add(menu_entry("Screenshot\xE2\x80\xA6", key("screenshot_full"), "camera"), false, [this]() { take_screenshot(true); });
     add(menu_entry("Share page\xE2\x80\xA6", "", "share"), false, [this]() { share_current_url(); });
     if (config_.password_manager_enabled) {
@@ -4922,12 +4951,12 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         const gchar* uri = webkit_web_view_get_uri(view);
         const std::string host = uri ? SitePrefs::host_of(uri) : std::string();
         if (host.empty() || g_site_prefs.permission(host, "notifications") != Perm::Allow) return 1;
-        std::string text = host + ": " + (title_fn && title_fn(notification) ? title_fn(notification) : "");
-        if (body_fn && body_fn(notification) && *body_fn(notification)) text += " - " + std::string(body_fn(notification));
-        std::string clean;
-        for (unsigned char ch : text) clean.push_back(ch < 0x20 ? ' ' : static_cast<char>(ch));
-        if (clean.size() > 160) { clean.resize(160); while (!clean.empty() && (static_cast<unsigned char>(clean.back()) & 0xC0) == 0x80) clean.pop_back(); }
+        // [save] A66: no desktop notification service is linked (no GApplication, no libnotify), so the in-window toast is the
+        // notice. Plain text, title cut at 80 and body at 200 characters (notification_line); no actions, no links.
+        const std::string clean = notification_line(host, title_fn && title_fn(notification) ? title_fn(notification) : "",
+                                                    body_fn && body_fn(notification) ? body_fn(notification) : "");
         app->show_status_toast(clean, 7000);
+        notice_window_if_unfocused(app->window_);
         return 1;
     }), this);
     horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
@@ -8358,6 +8387,7 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
             c->app->update_downloads_button();
             if (g_downloads_push) g_downloads_push(true);
             if (completed) c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
+            if (completed) notice_window_if_unfocused(c->app->window_);  // [save] B91: flag the window when it is not the focused one
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 }

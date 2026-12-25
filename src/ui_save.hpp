@@ -44,4 +44,35 @@ inline std::string page_save_name(const std::string& title, const std::string& u
     return port::sanitize_filename(base + ext);
 }
 
+// [save] A66: text of a web notification is untrusted. Plain text only: control characters become spaces, runs of
+// spaces collapse, bytes that are not valid UTF-8 are dropped, and the result holds at most `max_chars` characters
+// (code points), never cut inside a multi-byte character.
+inline std::string clean_notification_text(const std::string& in, size_t max_chars) {
+    std::string out;
+    size_t chars = 0;
+    bool pending_space = false;
+    for (size_t i = 0; i < in.size() && chars < max_chars;) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        size_t len = c < 0x80 ? 1 : (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+        bool ok = len != 0 && i + len <= in.size();
+        for (size_t k = 1; ok && k < len; ++k) ok = (static_cast<unsigned char>(in[i + k]) & 0xC0) == 0x80;
+        if (!ok) { ++i; continue; }
+        if (len == 1 && (c < 0x20 || c == 0x7F || c == ' ')) { pending_space = !out.empty(); ++i; continue; }
+        if (len == 2 && c == 0xC2 && static_cast<unsigned char>(in[i + 1]) < 0xA0) { pending_space = !out.empty(); i += 2; continue; }  // C1 controls
+        if (pending_space) { out.push_back(' '); pending_space = false; if (++chars >= max_chars) break; }
+        out.append(in, i, len);
+        i += len;
+        ++chars;
+    }
+    return out;
+}
+
+// What a notification from `host` shows: "<host>: <title> - <body>", title at most 80 and body at most 200 characters.
+inline std::string notification_line(const std::string& host, const std::string& title, const std::string& body) {
+    const std::string t = clean_notification_text(title, 80), b = clean_notification_text(body, 200);
+    std::string out = host + ": " + t;
+    if (!b.empty()) out += " - " + b;
+    return out;
+}
+
 }  // namespace horeyeus
