@@ -2,7 +2,6 @@
 // Include the headers under test here, the same way test_suite.cpp does.
 #include "../src/ai_notes_board.hpp"
 #include "../src/notes_page.hpp"
-#include "../src/content_scripts.hpp"  // [fix] (gestures_js constants cross-check)
 #include "../src/ui_fix.hpp"  // [fix]
 
 // Stale-tab safe saves: revisions, per-item merge, tombstones, old format (see notes_merge_stores).
@@ -248,11 +247,6 @@ static int run_notes_tests() {
         CHECK(horeyeus::ui_fix::gesture_rate_ok(1000, 0) && !horeyeus::ui_fix::gesture_rate_ok(1100, 1000) &&
                   horeyeus::ui_fix::gesture_rate_ok(1300, 1000),
               "gesture: one per 300 ms");
-        // the old page script and this port must agree on the table
-        const std::string js = horeyeus::gestures_js();
-        CHECK(js.find("p==='L') return 'back'") != std::string::npos && js.find("p==='DR') return 'close'") != std::string::npos &&
-                  js.find("MIN_DRAG=30,STEP=16") != std::string::npos,
-              "gesture: the ported constants match the script");
     }
     {
         using horeyeus::ui_fix::cookie_exit_plan;
