@@ -174,6 +174,8 @@ GdkScreen* gdk_screen_get_default(void);
 GdkAtom gdk_atom_intern(const gchar* atom_name, gboolean only_if_exists);
 gboolean gdk_event_get_keyval(const GdkEvent* event, guint* keyval);
 gboolean gdk_event_get_state(const GdkEvent* event, guint* state);
+gboolean gdk_event_get_scroll_direction(const GdkEvent* event, guint* direction);  // [keys] B61 (GDK_SCROLL_UP 0, DOWN 1, LEFT 2, RIGHT 3, SMOOTH 4)
+gboolean gdk_event_get_scroll_deltas(const GdkEvent* event, double* delta_x, double* delta_y);  // [keys] B61
 gboolean gtk_get_current_event_state(guint* state);  // [keys] B82: Shift+click on the reload button
 
 // ==================== GTK 3 ====================
@@ -780,6 +782,8 @@ void webkit_settings_set_minimum_font_size(WebKitSettings* settings, guint font_
 void webkit_settings_set_enable_page_cache(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_encrypted_media(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_site_specific_quirks(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_caret_browsing(WebKitSettings* settings, gboolean enabled);  // [keys] A85
+void webkit_settings_set_zoom_text_only(WebKitSettings* settings, gboolean zoom_text_only);  // [keys] A87
 void webkit_settings_set_media_playback_allows_inline(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_media_playback_requires_user_gesture(WebKitSettings* settings, gboolean enabled);
 gboolean webkit_web_view_is_playing_audio(WebKitWebView* web_view);

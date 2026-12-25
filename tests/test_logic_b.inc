@@ -708,6 +708,30 @@ static int run_logic_b_keys_tests() {
     return 0;
 }
 
+// [keys] B61 wheel steps and A95 Markdown link
+static int run_logic_b_wheel_markdown_tests() {
+    using horeyeus::markdown_link;
+    using horeyeus::wheel_zoom_steps;
+    double acc = 0;
+    CHECK(wheel_zoom_steps(&acc, -1.0) == 1, "wheel: one notch up zooms in");
+    CHECK(wheel_zoom_steps(&acc, 1.0) == -1, "wheel: one notch down zooms out");
+    acc = 0;
+    CHECK(wheel_zoom_steps(&acc, 0.4) == 0 && wheel_zoom_steps(&acc, 0.4) == 0, "wheel: small deltas add up");
+    CHECK(wheel_zoom_steps(&acc, 0.4) == -1, "wheel: third small delta makes a step out");
+    acc = 0.6;
+    CHECK(wheel_zoom_steps(&acc, -0.2) == 0 && acc < 0, "wheel: direction change drops the remainder");
+    acc = 0;
+    CHECK(wheel_zoom_steps(&acc, -20.0) == 5, "wheel: a burst is capped at 5 steps");
+    CHECK(markdown_link("Title", "https://a.com/x") == "[Title](https://a.com/x)", "md: plain");
+    CHECK(markdown_link("a [b] (c)", "https://a.com") == "[a \\[b\\] \\(c\\)](https://a.com)", "md: brackets and parentheses escaped");
+    CHECK(markdown_link("a\\b", "https://a.com") == "[a\\\\b](https://a.com)", "md: backslash escaped");
+    CHECK(markdown_link("line1\nline2", "https://a.com") == "[line1 line2](https://a.com)", "md: newline becomes a space");
+    CHECK(markdown_link("T", "https://a.com/a b(1)") == "[T](https://a.com/a%20b%281%29)", "md: url space and parentheses encoded");
+    CHECK(markdown_link("", "https://a.com/") == "[https://a.com/](https://a.com/)", "md: empty title falls back to the address");
+    CHECK(markdown_link("  ", "https://a.com/").rfind("[", 0) == 0, "md: blank title still a link");
+    return 0;
+}
+
 static int run_logic_b_tests() {
     if (run_logic_b_site_prefs_tests() != 0) return 1;
     if (run_logic_b_ua_preset_tests() != 0) return 1;
@@ -718,5 +742,6 @@ static int run_logic_b_tests() {
     if (run_logic_b_autosave_tests() != 0) return 1;
     if (run_logic_b_find_counter_tests() != 0) return 1;
     if (run_logic_b_keys_tests() != 0) return 1;
+    if (run_logic_b_wheel_markdown_tests() != 0) return 1;
     return 0;
 }

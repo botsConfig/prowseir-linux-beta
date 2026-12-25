@@ -50,4 +50,45 @@ inline std::string complete_dotcom(const std::string& typed) {
     return "https://www." + word + ".com";
 }
 
+// [keys] B61: Ctrl+mouse wheel zoom. `acc` collects smooth-scroll deltas (down = positive, as GDK reports them); every
+// whole 1.0 is one 10% step. Returns the steps to zoom: positive = zoom in (wheel up, negative delta), negative = out.
+// Tiny deltas of touchpads therefore add up instead of firing a step per event; a direction change drops the remainder.
+inline int wheel_zoom_steps(double* acc, double delta_y) {
+    if ((*acc > 0 && delta_y < 0) || (*acc < 0 && delta_y > 0)) *acc = 0;
+    *acc += delta_y;
+    int steps = 0;
+    while (*acc >= 1.0) { --steps; *acc -= 1.0; }
+    while (*acc <= -1.0) { ++steps; *acc += 1.0; }
+    if (steps > 5) steps = 5;
+    if (steps < -5) steps = -5;
+    return steps;
+}
+
+// [keys] A95: "[title](url)" for a Markdown link. In the title `[`, `]`, `(`, `)` and the backslash get a backslash,
+// control characters become a space, and an empty title falls back to the address. In the address a space, `(`, `)`,
+// `<`, `>` and control characters are percent-encoded so the link cannot end early.
+inline std::string markdown_link(const std::string& title, const std::string& url) {
+    std::string t;
+    for (const unsigned char c : title) {
+        if (c < 0x20 || c == 0x7f) { if (!t.empty() && t.back() != ' ') t += ' '; continue; }
+        if (c == '[' || c == ']' || c == '(' || c == ')' || c == '\\') t += '\\';
+        t += static_cast<char>(c);
+    }
+    while (!t.empty() && t.back() == ' ') t.pop_back();
+    std::string u;
+    static const char* hex = "0123456789ABCDEF";
+    for (const unsigned char c : url) {
+        if (c <= 0x20 || c == 0x7f || c == '(' || c == ')' || c == '<' || c == '>') { u += '%'; u += hex[c >> 4]; u += hex[c & 15]; }
+        else u += static_cast<char>(c);
+    }
+    if (t.empty()) {
+        for (const unsigned char c : url) {
+            if (c < 0x20 || c == 0x7f) continue;
+            if (c == '[' || c == ']' || c == '(' || c == ')' || c == '\\') t += '\\';
+            t += static_cast<char>(c);
+        }
+    }
+    return "[" + t + "](" + u + ")";
+}
+
 }  // namespace horeyeus
