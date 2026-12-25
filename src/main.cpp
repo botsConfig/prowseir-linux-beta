@@ -18,6 +18,7 @@
 #include <vector>
 #if !defined(_WIN32)
   #include "updater.hpp"
+  #include <signal.h>
   #include <sys/stat.h>
   #include <sys/types.h>
   #include <unistd.h>
@@ -166,12 +167,7 @@ int main(int argc, char** argv) {
     horeyeus::migrate_legacy_data_dir();  // no-op unless a pre-rename data dir exists and the new one doesn't
     horeyeus::UserConfig config;
     config.load();
-    {
-        // The helper also resets ui_scale; the window scale is a saved preference (clamped 0.75..2.0 by set_ui_scale).
-        const double saved_ui_scale = config.ui_scale;
-        config.reset_session_privacy_controls();
-        config.set_ui_scale(saved_ui_scale);
-    }
+    config.reset_session_privacy_controls();  // only clamps ui_scale now; the privacy switches persist
     sweep_stale_session_dirs();  // browser sessions of earlier runs that were killed or crashed
 
 #if defined(__linux__)

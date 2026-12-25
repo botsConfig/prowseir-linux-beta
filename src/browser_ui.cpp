@@ -6,6 +6,7 @@
 #include "history_suggest.hpp"
 #include "web_suggest.hpp"
 #include "navigation.hpp"
+#include "search_keywords.hpp"
 #include "browser_ui.hpp"
 
 #include "builtin_pages.hpp"
@@ -612,6 +613,29 @@ bool spawn_browser_window(const std::string& url) {
 #endif
 }
 
+// Runs xdg-open on a path or address, detached (same double fork as the AI folder button).
+void open_path_detached(const std::string& path) {
+#if !defined(_WIN32)
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::setsid();
+        if (::fork() != 0) ::_exit(0);
+        char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
+        ::execvp("xdg-open", argv);
+        ::_exit(127);
+    } else if (child > 0) {
+        int st = 0;
+        ::waitpid(child, &st, 0);
+    }
+#else
+    (void)path;
+#endif
+}
+
+// Set by BrowserApp::init_ui: sends the current download list to every open downloads tab. force=false is
+// throttled to about 4 per second (progress); every state change passes force=true.
+std::function<void(bool)> g_downloads_push;
+
 std::shared_ptr<std::atomic<bool>>& app_alive_flag() {
     static auto* flag = new std::shared_ptr<std::atomic<bool>>(std::make_shared<std::atomic<bool>>(true));
     return *flag;
@@ -636,6 +660,7 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
 }
 
 BrowserApp::~BrowserApp() {
+    g_downloads_push = nullptr;
     if (app_alive_flag()) app_alive_flag()->store(false);
     passkeys_.reset();  // cancels open passkey ceremonies and joins their worker threads
     ai_bridge_.reset();
@@ -2741,6 +2766,7 @@ void BrowserApp::adjust_window_scale(double delta, bool reset) {
 
 void BrowserApp::toggle_tab_isolation_mode() {
     config_.isolate_tabs = !config_.isolate_tabs;
+    config_.save();  // the switch is kept for the next start
     update_privacy_control_buttons();
     if (current_tab_ && current_tab_->uri.rfind("horeyeus://home", 0) == 0) {
         load_uri_in_tab(current_tab_, "horeyeus://home/");
@@ -2766,6 +2792,7 @@ void BrowserApp::toggle_active_tab_isolation() {
 
 void BrowserApp::toggle_tor_whole_browser() {
     config_.tor_whole_browser = !config_.tor_whole_browser;
+    config_.save();  // the switch is kept for the next start
     if (config_.tor_whole_browser) {
         for (auto& t : tabs_) go_udp_stop(t->udp, true);
         active_tor_proxy_uri_="socks5://127.0.0.1:"+std::to_string(config_.tor_socks_port);
@@ -2842,6 +2869,7 @@ void BrowserApp::toggle_active_tab_tor() {
 
 void BrowserApp::toggle_js_blocker() {
     config_.js_blocker_enabled = !config_.js_blocker_enabled;
+    config_.save();  // the switch is kept for the next start
     for (auto& t : tabs_) {
         apply_js_policy_for_tab(t.get());
         if (t.get() == current_tab_ && t->web_view && t->uri.rfind("horeyeus://", 0) != 0) {
@@ -2897,11 +2925,25 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     site_rules_.load(UserConfig::data_root_dir());
     keymap_.load(UserConfig::data_root_dir());
 
+    g_downloads_push = [this](bool force) {
+        static gint64 last_push = 0;
+        const gint64 now = g_get_monotonic_time();
+        if (!force && now - last_push < 250000) return;
+        last_push = now;
+        const std::string js = build_downloads_update_js(downloads_);
+        for (const auto& t : tabs_)
+            if (t->web_view && t->uri.rfind("horeyeus://downloads", 0) == 0)
+                webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+    };
     wdm_ = webkit_website_data_manager_new(
         "base-data-directory", privacy_.data_dir().c_str(),
         "base-cache-directory", privacy_.cache_dir().c_str(),
         nullptr);
-    apply_tor_proxy_to_wdm(wdm_, false, active_tor_proxy_uri_);
+    // Tor for the whole browser was left on: the proxy is set before any tab exists, so nothing can load directly.
+    // If Tor is not reachable the proxy stays and pages fail into the tor-blocked page (never a direct connection).
+    if (config_.tor_whole_browser)
+        active_tor_proxy_uri_ = "socks5://127.0.0.1:" + std::to_string(config_.tor_socks_port);
+    apply_tor_proxy_to_wdm(wdm_, config_.tor_whole_browser, active_tor_proxy_uri_);
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
     webkit_web_context_set_favicon_database_directory(web_ctx_, privacy_.favicon_dir().c_str());
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
@@ -3000,6 +3042,16 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
     apply_theme_css();
     build_window();
+
+    if (config_.tor_whole_browser) {
+        const TorStatus st = tor_.ensure_tor_ready(config_.tor_socks_port);
+        if (st.running) {
+            active_tor_proxy_uri_ = st.proxy_uri;
+            apply_tor_proxy_to_wdm(wdm_, true, active_tor_proxy_uri_);
+        } else {
+            show_status_toast("Tor is on but not reachable: pages stay blocked until it runs. " + st.message, 9000);
+        }
+    }
 
     const bool first_run = !config_.beta.prompted;
     const std::vector<port::SavedTab> session = port::load_open_session(config_, UserConfig::data_root_dir());
@@ -6716,6 +6768,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
     app->downloads_.push_back(item);
     app->active_downloads_.push_back({item.id, download});
     app->update_downloads_button();
+    if (g_downloads_push) g_downloads_push(true);
     app->show_status_toast(app->config_.download_dir.empty() ? "Downloading to the Downloads folder..." : "Downloading to " + app->config_.download_dir + "...", 3500);
 
     struct DlCtx {
@@ -6758,6 +6811,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
                     break;
                 }
             }
+            if (g_downloads_push) g_downloads_push(false);
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 
@@ -6781,6 +6835,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
                                [&](const ActiveDownload& a) { return a.id == c->id; }),
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
+            if (g_downloads_push) g_downloads_push(true);
             c->app->show_status_toast((canceled ? "DOWNLOAD CANCELED: " : "DOWNLOAD FAILED: ") + name, 6000);
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -6811,9 +6866,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
                                [&](const ActiveDownload& a) { return a.id == c->id; }),
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
-            if (c->app->current_tab_ && c->app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0) {
-                c->app->load_uri_in_tab(c->app->current_tab_, "horeyeus://downloads/");
-            }
+            if (g_downloads_push) g_downloads_push(true);
             if (completed) c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -7647,8 +7700,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg == "dl_clear_done:") {
         port::drop_finished_downloads(app->downloads_);
         app->update_downloads_button();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://downloads/");
+        if (g_downloads_push) g_downloads_push(true);
     } else if (msg.rfind("dl_cancel:", 0) == 0) {
         const std::string id = msg.substr(10);
         for (auto& d : app->downloads_) {
@@ -7660,8 +7712,36 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             break;
         }
         app->update_downloads_button();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://downloads/");
+        if (g_downloads_push) g_downloads_push(true);
+    } else if (trusted && (msg.rfind("download-open:", 0) == 0 || msg.rfind("download-show:", 0) == 0 ||
+                           msg.rfind("download-copy-link:", 0) == 0)) {
+        // Row actions: the id must be one of our own list entries; the page never supplies a path.
+        const bool open_it = msg.rfind("download-open:", 0) == 0, show_it = msg.rfind("download-show:", 0) == 0;
+        const std::string id = msg.substr(msg.find(':') + 1);
+        const DownloadItemInfo* hit = nullptr;
+        for (const auto& d : app->downloads_) if (std::to_string(d.id) == id) { hit = &d; break; }
+        if (!hit) return;
+        if (!open_it && !show_it) {
+            if (!hit->url.empty()) { app->copy_text_to_clipboard(hit->url); app->show_status_toast("LINK COPIED", 2500); }
+        } else if (hit->status != "completed" || hit->dest_path.empty()) {
+            app->show_status_toast("That download is not finished.", 3500);
+        } else {
+            std::error_code fec;
+            const fs::path dest(hit->dest_path);
+            if (!fs::exists(dest, fec)) {
+                app->show_status_toast("The file is gone: " + dest.filename().string(), 5000);
+            } else if (show_it) {
+                open_path_detached(dest.parent_path().string());  // the folder that holds it
+            } else {
+                std::string ext = dest.extension().string();
+                for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                static const char* kRisky[] = {".desktop", ".sh", ".run", ".bin", ".appimage", ".jar", ".exe", ".bat", ".cmd", ".com", ".scr", ".ps1", ".command"};
+                bool risky = false;
+                for (const char* r : kRisky) if (ext == r) risky = true;
+                if (risky) app->show_status_toast("Programs are not opened from here; use Show in folder.", 6000);
+                else open_path_detached(dest.string());
+            }
+        }
     } else if (msg == "dl_open_dir:") {
         app->show_status_toast("Downloads folder: " + platform::downloads_dir().string(), 7500);
     } else if (msg.rfind("site_save:", 0) == 0) {
@@ -7686,6 +7766,9 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast("CLEARED " + std::to_string(n) + " SAVED SITES");
+    } else if (trusted && msg.rfind("history-remove:", 0) == 0) {
+        const std::string url = extract_json_string_field(msg.substr(15), "url");
+        if (!url.empty()) app->privacy_.remove_history_entry(url);
     } else if (msg == "history_clear:") {
         app->privacy_.clear_history();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://history", 0) == 0)
@@ -7949,10 +8032,45 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("VIM ':' MODE -> ") + (app->config_.vim_mode_enabled ? "ON (press : to open command bar)" : "OFF (DEFAULT)"));
+    } else if (msg.rfind("cfg_confirm_close:", 0) == 0) {
+        app->config_.confirm_close_tabs = (msg.substr(18) == "1");
+        app->config_.save();
+        app->show_status_toast(std::string("CONFIRM CLOSING MANY TABS -> ") + (app->config_.confirm_close_tabs ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_force_dark:", 0) == 0) {
+        app->config_.force_dark_web = (msg.substr(15) == "1");
+        app->config_.save();
+        app->rebuild_user_scripts();
+        // FORCE_DARK_APPLY_HOOK (item 11)
+        app->show_status_toast(std::string("DARK WEBSITES -> ") + (app->config_.force_dark_web ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_search_keywords:", 0) == 0) {
+        // Rows are validated by parse_search_keywords_payload; an empty payload goes back to the built-in keywords ("").
+        std::vector<SearchKeyword> list;
+        for (const auto& r : parse_search_keywords_payload(msg.substr(20))) list.push_back({r.key, r.name, r.url});
+        app->config_.search_keywords = list.empty() ? std::string() : serialize_keywords(list);
+        app->config_.save();
+        app->show_status_toast(list.empty() ? "SEARCH KEYWORDS -> BUILT-IN" : "SEARCH KEYWORDS SAVED");
+    } else if (msg.rfind("top-site-hide:", 0) == 0) {
+        const std::string payload = msg.substr(14);
+        const std::string host = extract_json_string_field(payload, "host");
+        if (!host.empty() && host.size() <= 255) {
+            const bool undo = payload.find("\"undo\"") != std::string::npos && payload.find("true", payload.find("\"undo\"")) != std::string::npos;
+            if (undo ? app->config_.unhide_top_site(host) : app->config_.hide_top_site(host)) app->config_.save();
+        }
     } else if (msg == "cfg_export") {
         app->show_status_toast("CONFIG EXPORTED -> " + app->config_.export_config_to_file(), 8000);
     } else if (msg.rfind("notes_sync:", 0) == 0) {
-        if(!ai::save_notes_store_keep_ai(msg.substr(11)))app->show_status_toast("Notes save failed");
+        if (!ai::save_notes_store_keep_ai(msg.substr(11))) {
+            app->show_status_toast("Notes save failed");
+        } else {
+            // The page learns the stored revision (and what other Notes tabs saved): the sender and every other Notes tab.
+            const std::string js = ai::notes_adopt_script();
+            if (!js.empty()) {
+                webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+                for (const auto& t : app->tabs_)
+                    if (t.get() != sender && t->web_view && t->uri.rfind("horeyeus://notes", 0) == 0)
+                        webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+            }
+        }
     } else if (msg.rfind("notes_save:", 0) == 0) {
         std::string saved = handle_notes_save_file_message(msg.substr(11));
         if (!saved.empty()) app->show_status_toast("SAVED NOTE FILE -> " + saved, 8000);
@@ -8524,11 +8642,19 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         return;
     }
     if (host == "downloads") {
-        send_html(build_downloads_page_html(app->downloads_, app->config_));
+        send_html(build_downloads_page_html(app->downloads_, app->config_,
+                                            app->config_.download_folder(platform::downloads_dir()).string()));
         return;
     }
     if (host == "history") {
-        send_html(build_history_page_html(app->privacy_.history(), app->config_));
+        {
+            const auto& urls = app->privacy_.history();
+            std::vector<HistoryEntry> entries;
+            entries.reserve(urls.size());
+            for (size_t i = 0; i < urls.size(); ++i) entries.push_back({urls[i], app->privacy_.history_time(i)});
+            const long long now = static_cast<long long>(std::time(nullptr));
+            send_html(build_history_page_dated_html(entries, app->config_, now, history_local_utc_offset_sec(now)));
+        }
         return;
     }
     if (host == "account") {
@@ -8585,7 +8711,11 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
                 if (id == known) { tab = id; break; }
             }
         }
-        send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_, true));
+        std::vector<SettingsKeywordRow> keyword_rows;  // empty = the page lists the built-in keywords
+        if (!app->config_.search_keywords.empty())
+            for (const auto& k : parse_keywords(app->config_.search_keywords)) keyword_rows.push_back({k.key, k.name, k.url_template});
+        send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_, true,
+                                      keyword_rows.empty() ? nullptr : &keyword_rows));
         return;
     }
     send_html(build_load_error_page_html(app->config_, uri, "not known: there is no such Prowseir page"));
