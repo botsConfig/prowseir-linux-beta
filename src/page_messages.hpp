@@ -73,7 +73,7 @@ inline const std::vector<Message>& all() {
         {"cookie-delete:", kLinux},
         {"password-generate:", kAll},
         {"history-remove:", kLinux},
-        {"autofill-save:", kLinux}, {"autofill-delete", kLinux},
+        {"autofill-save:", kAll}, {"autofill-delete", kAll},
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
         {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
         {"totp-refresh:", kAll}, {"totp-set:", kAll}, {"history-export:", kLinux}, {"download-retry:", kLinux},
