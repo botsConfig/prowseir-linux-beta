@@ -66,7 +66,7 @@ inline const std::vector<Message>& all() {
         {"bookmark-edit:", kPending}, {"bookmark-move:", kPending},
         {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
         {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
-        {"cookie-delete:", kPending},
+        {"cookie-delete:", kLinux},
         {"password-generate", kPending}, {"password-generate:", kPending},
         {"history-remove:", kLinux},
         {"autofill-save:", kPending}, {"autofill-delete:", kPending}, {"autofill-delete", kPending},

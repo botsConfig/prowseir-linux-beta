@@ -878,6 +878,19 @@ bool session_url_ok(const std::string& u) {
     return u.size() < 4096 && (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0);
 }
 
+// Cookie manager. The site key of a cookie is its domain without leading dots and "www.", lower-case.
+std::string cookie_site_key(const char* domain) {
+    std::string d = domain ? domain : "";
+    while (!d.empty() && d.front() == '.') d.erase(d.begin());
+    for (auto& ch : d) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (d.rfind("www.", 0) == 0) d.erase(0, 4);
+    return d;
+}
+bool cookie_domain_under(const std::string& key, const std::string& site) {
+    return key == site || (key.size() > site.size() && key.compare(key.size() - site.size(), site.size(), site) == 0 &&
+                           key[key.size() - site.size() - 1] == '.');
+}
+
 // Set around the reader started by a stored per-site choice: no CSS fallback (a page without an article stays as it is).
 bool g_reader_auto = false;
 
@@ -2693,6 +2706,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Privacy panel", "", "shield", "s"), panel_on, [this]() { toggle_privacy_panel(); });
     add(menu_entry("Site modes (isolated, Tor, standard)\xE2\x80\xA6"), false, [this]() { open_settings("privacy"); });
     add(menu_entry("Site settings (zoom, permissions, user agent)", "", "sliders"), false, [this]() { open_tab("horeyeus://site-settings/", true); });
+    add(menu_entry("Cookie manager"), false, [this]() { open_tab("horeyeus://cookies/", true); });
     add(menu_entry("Delete browsing data\xE2\x80\xA6", key("clear_data"), "trash"), false, [this]() { run_action("clear_data"); });
 
     cat("Appearance");
@@ -8622,6 +8636,49 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                 app->show_status_toast(opened ? "Opened session \"" + name + "\" (" + std::to_string(opened) + " tabs)" : std::string("That session has no tabs to open."), 4000);
             }
         }
+    } else if (trusted && msg.rfind("cookie-delete:", 0) == 0 && source_uri.rfind("horeyeus://cookies", 0) == 0) {
+        // Cookie manager: the site and name only select among the cookies the manager itself lists.
+        std::map<std::string, std::string> f;
+        if (msg.size() > 1024 || !json_string_members(msg.substr(14), f) || !f.count("domain")) return;
+        const std::string site = cookie_site_key(f["domain"].c_str());
+        const std::string name = f.count("name") ? f["name"] : std::string();
+        if (site.empty() || site.size() > 253) return;
+        WebKitCookieManager* cm = app->wdm_ ? webkit_website_data_manager_get_cookie_manager(app->wdm_) : nullptr;
+        if (!cm) return;
+        struct Ctx { BrowserApp* app; WebKitCookieManager* cm; std::string site, name; std::shared_ptr<std::atomic<bool>> alive; };
+        webkit_cookie_manager_get_all_cookies(cm, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
+            GError* err = nullptr;
+            GList* list = webkit_cookie_manager_get_all_cookies_finish(c->cm, res, &err);
+            if (err) g_error_free(err);
+            // One cookie: prefer the one on exactly that domain, else any on the site. A whole site: every cookie under it.
+            bool exact = false;
+            if (!c->name.empty())
+                for (GList* l = list; l; l = l->next) {
+                    auto* ck = static_cast<SoupCookie*>(l->data);
+                    if (cookie_site_key(soup_cookie_get_domain(ck)) == c->site && c->name == (soup_cookie_get_name(ck) ? soup_cookie_get_name(ck) : "")) exact = true;
+                }
+            int removed = 0;
+            for (GList* l = list; l; l = l->next) {
+                auto* ck = static_cast<SoupCookie*>(l->data);
+                const std::string key = cookie_site_key(soup_cookie_get_domain(ck));
+                const bool hit = c->name.empty() ? cookie_domain_under(key, c->site)
+                                                 : (exact ? key == c->site : cookie_domain_under(key, c->site)) &&
+                                                       c->name == (soup_cookie_get_name(ck) ? soup_cookie_get_name(ck) : "");
+                if (hit && c->alive && c->alive->load()) {
+                    webkit_cookie_manager_delete_cookie(c->cm, ck, nullptr, nullptr, nullptr);
+                    ++removed;
+                }
+                soup_cookie_free(ck);
+            }
+            g_list_free(list);
+            if (!c->alive || !c->alive->load()) return;
+            c->app->update_privacy_badge();
+            // The page reloaded as soon as it posted, maybe before the deletes ran: show the list again.
+            for (const auto& t : c->app->tabs_) if (t->web_view && t->uri.rfind("horeyeus://cookies", 0) == 0) c->app->load_uri_in_tab(t.get(), "horeyeus://cookies/");
+            c->app->show_status_toast(removed ? "Deleted " + std::to_string(removed) + (removed == 1 ? " cookie" : " cookies") + " of " + c->site
+                                              : std::string("No matching cookie found."), 3500);
+        }, new Ctx{app, cm, site, name, app_alive_flag()});
     } else if (trusted && msg.rfind("clear-site-data:", 0) == 0 && source_uri.rfind("horeyeus://page-info", 0) == 0) {
         // Page info button: only the site this page was opened for, and only a tab that still shows it.
         std::map<std::string, std::string> f;
@@ -9550,6 +9607,42 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
                 return 0;
             }, done);
         }).detach();
+        return;
+    }
+    if (host == "cookies") {
+        // The cookie list comes from the cookie manager of the shared profile, so the answer is sent when it arrives.
+        WebKitCookieManager* cm = app->wdm_ ? webkit_website_data_manager_get_cookie_manager(app->wdm_) : nullptr;
+        if (!cm) { send_html(cookies_html("[]", &app->config_)); return; }
+        struct Ctx { WebKitURISchemeRequest* req; BrowserApp* app; WebKitCookieManager* cm; std::shared_ptr<std::atomic<bool>> alive; };
+        g_object_ref(request);
+        webkit_cookie_manager_get_all_cookies(cm, nullptr, +[](GObject*, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Ctx> c(static_cast<Ctx*>(d));
+            GError* err = nullptr;
+            GList* list = webkit_cookie_manager_get_all_cookies_finish(c->cm, res, &err);
+            if (err) g_error_free(err);
+            std::vector<CookieRow> rows;
+            for (GList* l = list; l; l = l->next) {
+                auto* ck = static_cast<SoupCookie*>(l->data);
+                CookieRow r;
+                r.domain = soup_cookie_get_domain(ck) ? soup_cookie_get_domain(ck) : "";
+                r.name = soup_cookie_get_name(ck) ? soup_cookie_get_name(ck) : "";
+                r.path = soup_cookie_get_path(ck) ? soup_cookie_get_path(ck) : "/";
+                r.secure = soup_cookie_get_secure(ck) != 0;
+                r.http_only = soup_cookie_get_http_only(ck) != 0;
+                if (GDateTime* ex = soup_cookie_get_expires(ck)) r.expires = g_date_time_to_unix(ex);
+                if (rows.size() < 20000) rows.push_back(std::move(r));
+                soup_cookie_free(ck);  // values are never read or kept
+            }
+            g_list_free(list);
+            if (c->alive && c->alive->load()) {
+                // lang_picker is false for this page; the bridge script is the same one send_html adds.
+                finish_scheme_with_string(c->req,
+                    finish_builtin_page(cookies_html(cookies_to_json(rows), &c->app->config_), c->app->config_, false) +
+                        page_actions::route_script(c->app->config_.bridge_token),
+                    "text/html; charset=utf-8");
+            }
+            g_object_unref(c->req);
+        }, new Ctx{request, app, cm, app_alive_flag()});
         return;
     }
     if (host == "sessions") {

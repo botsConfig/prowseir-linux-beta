@@ -452,6 +452,9 @@ const char* soup_cookie_get_path(SoupCookie* cookie);
 gboolean soup_cookie_get_secure(SoupCookie* cookie);
 gboolean soup_cookie_get_http_only(SoupCookie* cookie);
 void soup_cookie_free(SoupCookie* cookie);
+struct GDateTime;
+GDateTime* soup_cookie_get_expires(SoupCookie* cookie);
+gint64 g_date_time_to_unix(GDateTime* datetime);
 
 // ==================== JAVASCRIPTCORE ====================
 struct JSCValue;
