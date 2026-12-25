@@ -153,6 +153,66 @@ static int run_pkg3_tests() {
         CHECK(has(page, "Downloads (<span id=\"dl-count\">3</span>)"), "download count");
     }
 
+    // ---- B45 live download details ----
+    {
+        CHECK(hy::download_progress_text(4404019, 18874368, 1205000) == "4.2 MB of 18 MB, 1.1 MB/s, about 12 s left", "progress text: " + hy::download_progress_text(4404019, 18874368, 1205000));
+        CHECK(hy::download_progress_text(4404019, 18874368, 0) == "4.2 MB of 18 MB", "no speed: size of total only");
+        CHECK(hy::download_progress_text(4404019, 0, 1205000) == "4.2 MB, 1.1 MB/s", "no total: size and speed, no time left");
+        CHECK(hy::download_progress_text(4404019, 0, 0).empty(), "nothing known: empty (the plain size is shown)");
+        CHECK(hy::download_progress_text(1000, 10000000, 100).find("about 28 h left") != std::string::npos, "hours: " + hy::download_progress_text(1000, 10000000, 100));
+        CHECK(hy::download_time_text(0.2) == "1 s" && hy::download_time_text(90) == "2 min" && hy::download_time_text(7200) == "2 h", "time left rounding");
+        CHECK(hy::download_human_bytes(512) == "512 B" && hy::download_human_bytes(1536) == "1.5 KB" && hy::download_human_bytes(10240) == "10 KB" && hy::download_human_bytes(2048) == "2 KB",
+              "human bytes");
+        hy::DownloadItemInfo d{5, "big.iso", "https://e.org/big.iso", "/d/big.iso", "downloading", 0.23, 4404019};
+        hy::DownloadLiveMap live;
+        live[5] = {18874368, 1205000};
+        const std::string row = hy::build_download_row_html(d, &live[5]);
+        CHECK(has(row, "downloading &middot; 4.2 MB of 18 MB, 1.1 MB/s, about 12 s left"), "row shows the live details");
+        CHECK(has(hy::build_download_row_html(d), "downloading &middot; 4.2 MB<"), "without live data the row shows the plain size");
+        CHECK(has(hy::build_download_row_html(d), hy::download_size_label(d.bytes)), "plain size is what was shown before");
+        const std::string json = hy::build_downloads_rows_json({d}, &live);
+        CHECK(has(json, "\"total\":18874368,\"speed\":1205000"), "row json carries total and speed");
+        CHECK(!has(hy::build_downloads_rows_json({d}), "\"total\"") && !has(hy::build_downloads_rows_json({d}), "\"speed\""), "row json omits them when unknown");
+        const std::string page = hy::build_downloads_page_html({d}, cfg, "", &live);
+        CHECK(has(page, "of 18 MB, 1.1 MB/s, about 12 s left") && has(page, "function dlProgress(d)") && has(page, "function dlLeft(s)") && has(page, "function dlHuman(b)"),
+              "page shows the details and its script has the same helpers");
+        CHECK(has(hy::build_downloads_update_js({d}, &live), "\"speed\":1205000"), "update script passes live data");
+    }
+
+    // ---- B77 runnable downloads ----
+    {
+        for (const char* n : {"a.sh", "A.RUN", "x.AppImage", "app.desktop", "p.deb", "p.rpm", "setup.EXE", "firmware.bin", "t.jar", "s.py", "archive.tar.sh"})
+            CHECK(hy::is_runnable_download(n), std::string(n) + " is runnable");
+        for (const char* n : {"a.txt", "script.sh.txt", "sh", "noext", "a.", "photo.png", "a.zip", "", ".sh.bak", "binary", "my.shx"})
+            CHECK(!hy::is_runnable_download(n), std::string("'") + n + "' is not runnable");
+        CHECK(hy::is_runnable_download(".sh"), "a dotfile named .sh has the extension sh");
+        hy::DownloadItemInfo run{1, "setup.sh", "https://e.org/setup.sh", "/d/setup.sh", "completed", 1.0, 10};
+        const std::string r = hy::build_download_row_html(run);
+        CHECK(has(r, "This file can run programs on your computer. Open only if you trust the site."), "runnable row has the warning");
+        CHECK(has(r, "data-act=\"open-check\" data-id=\"1\">Open</button>") && has(r, ">Open anyway</button>") && has(r, "data-act=\"open\" data-id=\"1\" style=\"display:none\""),
+              "Open only reveals Open anyway, which posts the open");
+        CHECK(!has(hy::build_download_row_html({2, "pic.png", "https://e.org/p", "/d/pic.png", "completed", 1.0, 10}), "can run programs") &&
+                  !has(hy::build_download_row_html({2, "pic.png", "https://e.org/p", "/d/pic.png", "completed", 1.0, 10}), "Open anyway"),
+              "safe file has no warning and opens at once");
+        CHECK(!has(hy::build_download_row_html({3, "setup.sh", "https://e.org/p", "/d/setup.sh", "downloading", 0.5, 10}), "can run programs"), "no warning while it is still downloading");
+        const std::string page = hy::build_downloads_page_html({run}, cfg);
+        CHECK(has(page, "a==='open-check'") && has(page, "oa.style.display=''") && !has(page, "confirm("), "the page script reveals the button without a dialog");
+        CHECK(has(hy::build_downloads_rows_json({run}), "\"runnable\":true") && has(hy::build_downloads_rows_json({{4, "a.zip", "u", "/d/a.zip", "completed", 1.0, 1}}), "\"runnable\":false"),
+              "row json says whether a file is runnable");
+        CHECK(has(page, "d.status==='completed'&&d.runnable"), "live rows show the warning too");
+    }
+
+    // ---- A73 retry failed downloads ----
+    {
+        const std::string r = hy::build_download_row_html({6, "c.bin", "https://e.org/c", "/d/c.bin", "failed: network down", 0.2, 10});
+        CHECK(has(r, "data-act=\"retry\" data-id=\"6\">Retry</button>"), "failed row has Retry");
+        CHECK(!has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "completed", 1.0, 10}), "Retry") &&
+                  !has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "downloading", 0.1, 10}), "Retry"),
+              "only failed rows have Retry");
+        const std::string page = hy::build_downloads_page_html({}, cfg);
+        CHECK(has(page, "post('download-retry:'+id)") && has(page, "dlBtn('Retry','retry',id,'btn-sm btn-primary')"), "Retry posts download-retry with the id");
+    }
+
     // ---- FIX-4 the downloads page updates itself ----
     {
         const std::string page = hy::build_downloads_page_html({}, cfg);

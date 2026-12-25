@@ -22,6 +22,7 @@
 #include <cmath>
 #include <ctime>
 #include <iomanip>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -282,18 +283,78 @@ inline std::string download_size_label(uint64_t bytes) {
     return sz.str();
 }
 
+// Live numbers for a running download that DownloadItemInfo does not carry: total size (bytes, 0 = unknown) and speed (bytes/s,
+// 0 = unknown). Keyed by download id; optional everywhere, without them a row shows what it always showed.
+struct DownloadLive { uint64_t total = 0; double speed = 0; };
+using DownloadLiveMap = std::map<uint64_t, DownloadLive>;
+
+// 4.2 MB, 18 MB, 512 KB, 12 B (1024 based; one decimal below 10, none above). The page script has a twin: dlHuman.
+inline std::string download_human_bytes(double b) {
+    static const char* units[] = {"B", "KB", "MB", "GB", "TB"};
+    int u = 0;
+    while (b >= 1024.0 && u < 4) { b /= 1024.0; ++u; }
+    std::ostringstream o;
+    o << std::fixed << std::setprecision(u == 0 || b >= 10.0 ? 0 : 1);
+    std::string v;
+    o << b;
+    v = o.str();
+    if (v.size() > 2 && v.compare(v.size() - 2, 2, ".0") == 0) v.resize(v.size() - 2);
+    return v + " " + units[u];
+}
+
+// "12 s", "3 min", "2 h" (rounded; at least 1 s). Twin: dlLeft.
+inline std::string download_time_text(double secs) {
+    if (secs < 59.5) return std::to_string(std::max(1, static_cast<int>(std::lround(secs)))) + " s";
+    if (secs < 3570.0) return std::to_string(static_cast<int>(std::lround(secs / 60.0))) + " min";
+    return std::to_string(static_cast<int>(std::lround(secs / 3600.0))) + " h";
+}
+
+// "4.2 MB of 18 MB, 1.1 MB/s, about 12 s left". Empty when neither total nor speed is known (the caller then shows the plain size).
+// Twin: dlProgress in the page script.
+inline std::string download_progress_text(uint64_t bytes, uint64_t total, double speed) {
+    if (total == 0 && speed <= 0.0) return "";
+    std::string t = download_human_bytes(static_cast<double>(bytes));
+    const bool known_total = total > 0 && total >= bytes;
+    if (known_total) t += " of " + download_human_bytes(static_cast<double>(total));
+    if (speed > 0.0) {
+        t += ", " + download_human_bytes(speed) + "/s";
+        if (known_total && total > bytes) t += ", about " + download_time_text(static_cast<double>(total - bytes) / speed) + " left";
+    }
+    return t;
+}
+
+// Files a desktop can run when opened. Case-insensitive, last extension only ("a.tar.sh" counts, "script.sh.txt" does not).
+inline bool is_runnable_download(const std::string& name) {
+    const size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot + 1 >= name.size()) return false;
+    std::string ext = name.substr(dot + 1);
+    for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    static const char* kRunnable[] = {"sh", "run", "appimage", "desktop", "deb", "rpm", "exe", "bin", "jar", "py"};
+    for (const char* r : kRunnable) if (ext == r) return true;
+    return false;
+}
+
+inline const char* kRunnableWarning = "This file can run programs on your computer. Open only if you trust the site.";
+
 // The buttons of one row. Same markup as the script in the page builds for live updates (data-act is handled by one listener).
+// A runnable file's "Open" first only reveals the in-row "Open anyway" (no dialog).
 inline std::string download_actions_html(const DownloadItemInfo& d, const DownloadState& st) {
     const std::string id = std::to_string(d.id);
-    auto btn = [&](const char* label, const char* act, const char* cls) {
-        return std::string("<button type=\"button\" class=\"btn ") + cls + "\" data-act=\"" + act + "\" data-id=\"" + id + "\">" + label + "</button>";
+    auto btn = [&](const char* label, const char* act, const char* cls, const char* extra = "") {
+        return std::string("<button type=\"button\" class=\"btn ") + cls + "\" data-act=\"" + act + "\" data-id=\"" + id + "\"" + extra + ">" + label + "</button>";
     };
     std::string out;
     if (st.kind == "downloading") out += btn("Cancel", "cancel", "btn-del");
     if (st.kind == "completed") {
-        out += btn("Open", "open", "btn-sm");
+        if (is_runnable_download(d.filename.empty() ? d.dest_path : d.filename)) {
+            out += btn("Open", "open-check", "btn-sm");
+            out += btn("Open anyway", "open", "btn-sm btn-del", " style=\"display:none\"");
+        } else {
+            out += btn("Open", "open", "btn-sm");
+        }
         out += btn("Show in folder", "show", "btn-sm");
     }
+    if (st.kind == "failed") out += btn("Retry", "retry", "btn-sm btn-primary");
     if (st.kind != "downloading") out += btn("Copy link", "link", "btn-sm");
     if (!d.dest_path.empty())
         out += "<button type=\"button\" class=\"btn btn-sm\" data-act=\"path\" data-id=\"" + id + "\" data-path=\"" + extra_html_escape(d.dest_path) + "\">Copy path</button>";
@@ -301,19 +362,25 @@ inline std::string download_actions_html(const DownloadItemInfo& d, const Downlo
 }
 
 // One download row. Failed rows say "Failed" and the reason when one is known.
-inline std::string build_download_row_html(const DownloadItemInfo& d) {
+inline std::string build_download_row_html(const DownloadItemInfo& d, const DownloadLive* live = nullptr) {
     const DownloadState st = download_state(d.status);
     const int pct = static_cast<int>(std::round(std::clamp(d.progress, 0.0, 1.0) * 100.0));
     std::string badge;
     if (st.kind == "failed") badge = "Failed";
     else if (st.kind == "canceled") badge = "Canceled";
-    else badge = st.kind + " &middot; " + download_size_label(d.bytes);
+    else {
+        std::string detail;
+        if (st.kind == "downloading" && live) detail = download_progress_text(d.bytes, live->total, live->speed);
+        badge = st.kind + " &middot; " + (detail.empty() ? download_size_label(d.bytes) : extra_html_escape(detail));
+    }
+    const bool risky = st.kind == "completed" && is_runnable_download(d.filename.empty() ? d.dest_path : d.filename);
     std::ostringstream out;
     out << "<div class=\"row\" data-dl data-id=\"" << d.id << "\" data-status=\"" << extra_html_escape(st.kind) << "\"><div>"
         << "<strong>" << extra_html_escape(d.filename.empty() ? "download" : d.filename) << "</strong> "
         << "<span class=\"badge dl-badge" << (st.kind == "completed" ? " badge-ok" : "") << "\">" << badge << "</span>";
     if (st.kind == "failed" && !st.reason.empty())
         out << " <span class=\"muted dl-reason\">" << extra_html_escape(st.reason) << "</span>";
+    if (risky) out << "<div class=\"muted dl-warn\">" << kRunnableWarning << "</div>";
     out << "<div class=\"muted\" style=\"word-break:break-all;margin-top:4px;\">" << extra_html_escape(d.url) << "</div>"
         << "<div class=\"muted\" style=\"word-break:break-all;\">Path: <code>" << extra_html_escape(d.dest_path) << "</code></div>"
         << "<div class=\"pbar\"><div class=\"pfill\" style=\"width:" << pct << "%\"></div></div>"
@@ -323,8 +390,9 @@ inline std::string build_download_row_html(const DownloadItemInfo& d) {
 
 // JSON for window.__dlUpdate(rows): an array, oldest download first (the page shows the newest on top), one object per download:
 //   {"id":7,"name":"a.zip","url":"https://...","path":"/home/u/Downloads/a.zip","status":"downloading|completed|failed|canceled",
-//    "reason":"why it failed or empty","pct":0..100,"bytes":12345}
-inline std::string build_downloads_rows_json(const std::vector<DownloadItemInfo>& downloads) {
+//    "reason":"why it failed or empty","pct":0..100,"bytes":12345,"runnable":false,"total":18874368,"speed":1153433}
+// "total" (bytes) and "speed" (bytes/s) are present only when `live` knows them for that id.
+inline std::string build_downloads_rows_json(const std::vector<DownloadItemInfo>& downloads, const DownloadLiveMap* live = nullptr) {
     std::string out = "[";
     for (size_t i = 0; i < downloads.size(); ++i) {
         const auto& d = downloads[i];
@@ -334,20 +402,30 @@ inline std::string build_downloads_rows_json(const std::vector<DownloadItemInfo>
                ",\"url\":" + extra_json_string(d.url) + ",\"path\":" + extra_json_string(d.dest_path) +
                ",\"status\":" + extra_json_string(st.kind) + ",\"reason\":" + extra_json_string(st.reason) +
                ",\"pct\":" + std::to_string(static_cast<int>(std::round(std::clamp(d.progress, 0.0, 1.0) * 100.0))) +
-               ",\"bytes\":" + std::to_string(d.bytes) + "}";
+               ",\"bytes\":" + std::to_string(d.bytes) +
+               ",\"runnable\":" + (is_runnable_download(d.filename.empty() ? d.dest_path : d.filename) ? "true" : "false");
+        if (live) {
+            const auto it = live->find(d.id);
+            if (it != live->end()) {
+                if (it->second.total > 0) out += ",\"total\":" + std::to_string(it->second.total);
+                if (it->second.speed > 0.0) out += ",\"speed\":" + std::to_string(static_cast<uint64_t>(it->second.speed));
+            }
+        }
+        out += "}";
     }
     return out + "]";
 }
 
 // The script to run in an open downloads tab after every download start / progress / finish / failure / clear. Does nothing on
 // any other page (the function does not exist there).
-inline std::string build_downloads_update_js(const std::vector<DownloadItemInfo>& downloads) {
-    return "if(window.__dlUpdate)window.__dlUpdate(" + build_downloads_rows_json(downloads) + ");";
+inline std::string build_downloads_update_js(const std::vector<DownloadItemInfo>& downloads, const DownloadLiveMap* live = nullptr) {
+    return "if(window.__dlUpdate)window.__dlUpdate(" + build_downloads_rows_json(downloads, live) + ");";
 }
 
 // `folder` is where files are saved (shown in the note); empty says "your Downloads folder".
 inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>& downloads,
-                                              const UserConfig& cfg, const std::string& folder = "") {
+                                              const UserConfig& cfg, const std::string& folder = "",
+                                              const DownloadLiveMap* live = nullptr) {
     const auto pal = cfg.palette();
     const std::string where = folder.empty() ? std::string("your Downloads folder") : folder;
     std::ostringstream out;
@@ -364,18 +442,23 @@ var DL_ROWS=[];
 function dlEl(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e;}
 function dlSize(b){var kb=b/1024;return kb>=1024?(kb/1024).toFixed(1)+' MB':kb.toFixed(1)+' KB';}
 function dlBtn(label,act,id,cls){var b=dlEl('button','btn '+cls,label);b.type='button';b.dataset.act=act;b.dataset.id=id;return b;}
-function dlBadgeText(d){return d.status==='failed'?'Failed':d.status==='canceled'?'Canceled':d.status+' \u00b7 '+dlSize(d.bytes);}
+function dlHuman(b){var u=['B','KB','MB','GB','TB'],i=0;while(b>=1024&&i<4){b/=1024;i++;}var v=b.toFixed(i===0||b>=10?0:1);if(/\.0$/.test(v))v=v.slice(0,-2);return v+' '+u[i];}
+function dlLeft(s){if(s<59.5)return Math.max(1,Math.round(s))+' s';if(s<3570)return Math.round(s/60)+' min';return Math.round(s/3600)+' h';}
+function dlProgress(d){var tot=d.total||0,sp=d.speed||0;if(!tot&&!sp)return '';var t=dlHuman(d.bytes),kt=tot>0&&tot>=d.bytes;if(kt)t+=' of '+dlHuman(tot);if(sp>0){t+=', '+dlHuman(sp)+'/s';if(kt&&tot>d.bytes)t+=', about '+dlLeft((tot-d.bytes)/sp)+' left';}return t;}
+function dlBadgeText(d){if(d.status==='failed')return 'Failed';if(d.status==='canceled')return 'Canceled';var p=d.status==='downloading'?dlProgress(d):'';return d.status+' \u00b7 '+(p||dlSize(d.bytes));}
 function dlBuild(d){
  var id=String(d.id),row=dlEl('div','row');row.setAttribute('data-dl','');row.dataset.id=id;row.dataset.status=d.status;row.dataset.reason=d.reason||'';row.dataset.js='1';
  var main=dlEl('div');main.appendChild(dlEl('strong','',d.name||'download'));main.appendChild(document.createTextNode(' '));
  var bd=dlEl('span','badge dl-badge'+(d.status==='completed'?' badge-ok':''),dlBadgeText(d));main.appendChild(bd);
  if(d.status==='failed'&&d.reason){main.appendChild(document.createTextNode(' '));main.appendChild(dlEl('span','muted dl-reason',d.reason));}
+ if(d.status==='completed'&&d.runnable)main.appendChild(dlEl('div','muted dl-warn','This file can run programs on your computer. Open only if you trust the site.'));
  var u=dlEl('div','muted',d.url);u.style.cssText='word-break:break-all;margin-top:4px;';main.appendChild(u);
  var p=dlEl('div','muted','Path: ');p.style.cssText='word-break:break-all;';p.appendChild(dlEl('code','',d.path));main.appendChild(p);
  var bar=dlEl('div','pbar'),fill=dlEl('div','pfill');fill.style.width=d.pct+'%';bar.appendChild(fill);main.appendChild(bar);
  var act=dlEl('div','actions');
  if(d.status==='downloading')act.appendChild(dlBtn('Cancel','cancel',id,'btn-del'));
- if(d.status==='completed'){act.appendChild(dlBtn('Open','open',id,'btn-sm'));act.appendChild(dlBtn('Show in folder','show',id,'btn-sm'));}
+ if(d.status==='completed'){if(d.runnable){act.appendChild(dlBtn('Open','open-check',id,'btn-sm'));var oa=dlBtn('Open anyway','open',id,'btn-sm btn-del');oa.style.display='none';act.appendChild(oa);}else act.appendChild(dlBtn('Open','open',id,'btn-sm'));act.appendChild(dlBtn('Show in folder','show',id,'btn-sm'));}
+ if(d.status==='failed')act.appendChild(dlBtn('Retry','retry',id,'btn-sm btn-primary'));
  if(d.status!=='downloading')act.appendChild(dlBtn('Copy link','link',id,'btn-sm'));
  if(d.path){var cp=dlBtn('Copy path','path',id,'btn-sm');cp.dataset.path=d.path;act.appendChild(cp);}
  row.appendChild(main);row.appendChild(act);return row;}
@@ -399,7 +482,9 @@ function dlRender(){
 window.__dlUpdate=function(rows){DL_ROWS=Array.isArray(rows)?rows:[];dlRender();};
 document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-act]');if(!b)return;var id=b.dataset.id,a=b.dataset.act;
  if(a==='cancel')post('dl_cancel:'+id);
+ else if(a==='open-check'){b.style.display='none';var oa=b.parentNode.querySelector('[data-act=open]');if(oa)oa.style.display='';}
  else if(a==='open')post('download-open:'+id);
+ else if(a==='retry')post('download-retry:'+id);
  else if(a==='show')post('download-show:'+id);
  else if(a==='link'){post('download-copy-link:'+id);var o=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=o;},1200);}
  else if(a==='path')copyPath(b.dataset.path,b);});
@@ -415,7 +500,10 @@ document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.targe
         << "<div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"dl-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search downloads\" aria-label=\"Search downloads\" oninput=\"dlFilter()\"></div>"
         << "<div id=\"dl-list\">";
-    for (auto it = downloads.rbegin(); it != downloads.rend(); ++it) out << build_download_row_html(*it);
+    for (auto it = downloads.rbegin(); it != downloads.rend(); ++it) {
+        const auto lv = live ? live->find(it->id) : DownloadLiveMap::const_iterator();
+        out << build_download_row_html(*it, live && lv != live->end() ? &lv->second : nullptr);
+    }
     out << "</div>"
         << "<div class=\"empty\" id=\"dl-empty\"" << (downloads.empty() ? "" : " hidden") << ">" << art::img("empty/downloads", pal.is_light, 220, 132)
         << "<p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download appear here (Ctrl+J).</p></div>"
