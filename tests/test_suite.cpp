@@ -124,6 +124,7 @@ static fs::path test_tmp_path(const std::string& name) {
 #include "test_logic_b.inc"
 #include "test_logic_c.inc"
 #include "test_logic_d.inc"
+#include "test_logic_e.inc"
 
 // ==================== TEST MAIN ====================
 // Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
@@ -3057,6 +3058,7 @@ int main(int argc, char** argv) {
     if (run_logic_b_tests() != 0) return 1;
     if (run_logic_c_tests() != 0) return 1;
     if (run_logic_d_tests() != 0) return 1;
+    if (run_logic_e_tests() != 0) return 1;
 
     std::cout << "[PASS] All " << g_passed << " Horeyeus Base (No-AI) tests passed!\n";
     return 0;

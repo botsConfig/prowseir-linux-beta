@@ -47,6 +47,7 @@
 #include "port_common.hpp"
 #include "ui_save.hpp"
 #include "ui_fix.hpp"  // [fix]
+#include "ui_fix3.hpp"  // [fix3]
 #include "tab_drag.hpp"
 #include "ui_tabs.hpp"
 #include "community_api.hpp"
@@ -897,6 +898,8 @@ void memory_saver_put_to_sleep(BrowserTab* tab) {
     ex.sleeping = true;
     webkit_web_view_load_uri(tab->web_view, "about:blank");  // frees the page; tab->uri and the title stay for the strip and sessions
 }
+// [fix3] 4: true while a session is restored with a selected tab other than the first: no tab counts as the shown one yet.
+bool g_restore_defer_shown = false;
 // [life] A76: the address a session file holds for a tab. A tab that was never loaded keeps its pending address (its view
 // shows nothing, or about:blank after an unload), never about:blank.
 std::string life_session_address(BrowserTab* t) {
@@ -4463,11 +4466,19 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     } else if (!reopen.empty()) {  // Settings -> Reopen last tabs
         life_lazy_open_ = true;  // [life] A76: the first tab loads, the others start unloaded and load when first selected
         std::vector<uint64_t> restored_ids;  // [tabs] A55: tab groups come back by position
+        // [fix3] 4: the tab that was selected at exit comes back selected (default: the first). Only that tab loads; while the
+        // others are opened, none of them counts as "the shown one" (g_restore_defer_shown), so the first does not load either.
+        const size_t want_sel = fix3::read_selected(port::open_tabs_path(UserConfig::data_root_dir()), reopen.size()).value_or(0);
+        g_restore_defer_shown = want_sel != 0;
+        BrowserTab* sel_tab = nullptr;
         for (size_t i = 0; i < reopen.size(); ++i) {
-            BrowserTab* t = open_tab(reopen[i], i == 0);
+            BrowserTab* t = open_tab(reopen[i], i == want_sel);
+            if (i == want_sel) sel_tab = t;
             if (t && session[i].pinned) set_tab_pinned(t, true, false);
             restored_ids.push_back(t ? t->tab_id : 0);
         }
+        g_restore_defer_shown = false;
+        if (sel_tab && sel_tab != current_tab_ && tab_alive(sel_tab)) select_tab(sel_tab);
         life_lazy_open_ = false;
         tab_groups_load(restored_ids);
     } else if (!privacy_.restored_tabs().empty()) {
@@ -5646,7 +5657,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
 
     // [life] A76: a tab restored from a session starts unloaded (title only) and loads when first selected (select_tab).
     // tab->uri keeps its pending address, so a session written before it ever loaded still holds the real address.
-    if (life_lazy_open_ && !was_split && ui_life::starts_unloaded(tab == current_tab_, tab->tor_enabled, true) && target_url != "horeyeus://tor-blocked/") {
+    if (life_lazy_open_ && !was_split && ui_life::starts_unloaded(tab == current_tab_ && !g_restore_defer_shown, tab->tor_enabled, true) && target_url != "horeyeus://tor-blocked/") {
         TabExtra& lx = tab_extra(tab->web_view);
         lx.lazy = true;
         lx.sleeping = true;
@@ -5892,7 +5903,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     if (switch_to || !current_tab_) current_tab_ = raw;
     rebuild_tab_webview(raw, want_iso, want_tor);
     update_tab_label(raw);
-    if (switch_to || current_tab_ == raw) select_tab(raw);
+    if (switch_to || (current_tab_ == raw && !g_restore_defer_shown)) select_tab(raw);  // [fix3] 4
     else update_tab_styles();
     return raw;
 }
@@ -9464,6 +9475,14 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
         std::vector<port::SavedTab> saved;  // never Tor or isolated tabs
         for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({life_session_address(t.get()), t->pinned});  // [life] A76: pending address of an unloaded tab
         port::save_open_session(app->config_, saved, UserConfig::data_root_dir());
+        {   // [fix3] 4: the selected tab, as its position in the saved order (one extra line at the end of the file; no file, no line)
+            std::vector<uitabs::SessionTabInfo> strip;
+            for (const auto& t : app->tabs_)
+                strip.push_back({t->tab_id, t->pinned, !t->isolated && !t->tor_enabled && !t->udp && port::reopenable_url(life_session_address(t.get()))});
+            if (app->current_tab_)
+                if (const auto at = fix3::selected_position(uitabs::session_order(strip), app->current_tab_->tab_id))
+                    fix3::append_selected(port::open_tabs_path(UserConfig::data_root_dir()), *at);
+        }
         app->tab_groups_save();  // [tabs] A55: groups only through the same path and under the same rules
     }
     app->life_recovery_end();  // [life] B92: a clean exit leaves no lock and no addresses
