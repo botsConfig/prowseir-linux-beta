@@ -1237,7 +1237,7 @@ try{
   W.addEventListener('mousedown',function(e){
     try{
       if(e.button!==2){ reset(); return; }
-      tracking=true; sx=ax=lastX=e.clientX; sy=ay=lastY=e.clientY; maxD=0; path=[]; deferredMenu=null;
+      tracking=true; sx=ax=lastX=e.clientX; sy=ay=lastY=e.clientY; maxD=0; path=[]; deferredMenu=null; suppressUntil=0;
     }catch(_){ reset(); }
   },true);
   W.addEventListener('mousemove',function(e){
@@ -1608,7 +1608,7 @@ inline std::string markdown_js_part() {
       inner=mdInline(n);
       if(t==='a'){
         var href=n.getAttribute('href')||'';
-        out+=inner.trim()?'['+inner.replace(/\[/g,'\\[').replace(/\]/g,'\\]')+']('+mdUrl(href)+')':'<'+mdUrl(href)+'>';
+        out+=inner.trim()?'['+inner+']('+mdUrl(href)+')':'<'+mdUrl(href)+'>';
       }
       else if(t==='em') out+=mdWrap('*',inner);
       else if(t==='strong') out+=mdWrap('**',inner);

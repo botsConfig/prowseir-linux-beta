@@ -216,7 +216,7 @@ static int run_scripts_tests() {
         const size_t end_at = r.find("\ntry{\n  if(W.top!==W) return false;", at);
         CHECK(at != std::string::npos && end_at != std::string::npos && m.find(r.substr(at, end_at - at)) != std::string::npos,
               "markdown and reader embed the identical article finder text");
-        for (const char* x : {"'# '+mdEsc(", "mdBlocks", "'!['+", "replace(/\\[/g,'\\\\[')", "'- '", "'> '", "mdUrl", "return null"})
+        for (const char* x : {"'# '+mdEsc(", "mdBlocks", "'!['+", "\\\\$&", "'- '", "'> '", "mdUrl", "return null"})
             CHECK(m.find(x) != std::string::npos, std::string("markdown has ") + x);
         CHECK(m.find("innerHTML") == std::string::npos && m.find("fetch(") == std::string::npos && m.find("postMessage") == std::string::npos, "markdown sends and shows nothing");
         for (unsigned char c : m) CHECK(c < 0x80, "markdown script is ASCII only");
