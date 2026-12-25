@@ -564,6 +564,7 @@ document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.targe
 struct HistoryEntry {
     std::string url;
     long long ts = 0;  // seconds since 1970 (UTC) when it was visited; 0 = not known
+    std::string title;  // page title when the browser knows it (shown to the search only); empty = not known
 };
 
 // Days since 1970-01-01 of a civil date (proleptic Gregorian) and back (Howard Hinnant's algorithms).
@@ -641,25 +642,27 @@ inline std::string build_history_page_dated_html(const std::vector<HistoryEntry>
 /* hq-begin: history search operators, same rules as parse_history_query / history_query_matches in history_suggest.hpp */
 function histDayStart(s){var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(s);if(!m)return 0;var y=+m[1],mo=+m[2],d=+m[3];if(y<1970||mo<1||mo>12||d<1)return 0;
  var dt=new Date(y,mo-1,d);if(dt.getFullYear()!==y||dt.getMonth()!==mo-1||dt.getDate()!==d)return 0;var t=Math.floor(dt.getTime()/1000);return t>0?t:0;}
-function histParse(typed){var q={text:'',site:'',before:0,after:0},rest=[];
+function histParse(typed){var q={text:'',site:'',title:'',before:0,after:0},rest=[],tw=[];
  String(typed).split(/[ \t\n\v\f\r]+/).forEach(function(w){if(!w)return;var c=w.indexOf(':');
   if(c>0&&c+1<w.length){var key=w.slice(0,c).toLowerCase(),val=w.slice(c+1);
    if(key==='site'){var h=val.toLowerCase(),s=h.indexOf('://');if(s>=0)h=h.slice(s+3);var e=h.search(/[\/?#]/);if(e>=0)h=h.slice(0,e);
     if(h.indexOf('www.')===0&&h.length>4)h=h.slice(4);if(h&&h.indexOf('@')<0){q.site=h;return;}}
+   else if(key==='title'){tw.push(val);return;}
    else if(key==='before'||key==='after'){var t=histDayStart(val);if(t>0){q[key]=t;return;}}}
   rest.push(w);});
- q.text=rest.join(' ');return q;}
+ q.text=rest.join(' ');q.title=tw.join(' ');return q;}
 function histMatch(q,url,title,ts){if(q.before>0&&!(ts>0&&ts<q.before))return false;if(q.after>0&&!(ts>0&&ts>=q.after))return false;
  var u=String(url).toLowerCase();
  if(q.site){var a=u.indexOf('://');a=a<0?0:a+3;var b=u.slice(a).search(/[\/?#]/),h=b<0?u.slice(a):u.slice(a,a+b),at=h.lastIndexOf('@');if(at>=0)h=h.slice(at+1);
   if(h&&h.charAt(0)!=='['){var c=h.indexOf(':');if(c>=0)h=h.slice(0,c);}
   if(h!==q.site&&!(h.length>q.site.length+1&&h.slice(-q.site.length-1)==='.'+q.site))return false;}
- var t=String(title||'').toLowerCase(),ws=q.text.split(' ');
- for(var i=0;i<ws.length;i++){var w=ws[i].toLowerCase();if(w&&u.indexOf(w)<0&&t.indexOf(w)<0)return false;}return true;}
+ var t=String(title||'').toLowerCase(),ws=q.text.split(' '),tws=q.title.split(' ');
+ for(var i=0;i<ws.length;i++){var w=ws[i].toLowerCase();if(w&&u.indexOf(w)<0&&t.indexOf(w)<0)return false;}
+ for(var j=0;j<tws.length;j++){var x=tws[j].toLowerCase();if(x&&t.indexOf(x)<0)return false;}return true;}
 /* hq-end */
 function filterHist(){
- var raw=(document.getElementById('hist-q').value||'').trim(),q=histParse(raw),active=!!(q.text||q.site||q.before||q.after),n=0,rows=document.querySelectorAll('[data-hist]'),total=rows.length;
- rows.forEach(function(el){var ok=!active||histMatch(q,el.dataset.url||'','',parseInt(el.dataset.ts||'0',10)||0);el.style.display=ok?'flex':'none';if(ok)n++;});
+ var raw=(document.getElementById('hist-q').value||'').trim(),q=histParse(raw),active=!!(q.text||q.site||q.title||q.before||q.after),n=0,rows=document.querySelectorAll('[data-hist]'),total=rows.length;
+ rows.forEach(function(el){var ok=!active||histMatch(q,el.dataset.url||'',el.dataset.title||'',parseInt(el.dataset.ts||'0',10)||0);el.style.display=ok?'flex':'none';if(ok)n++;});
  document.querySelectorAll('[data-day-head]').forEach(function(h){var any=false,s=h.nextElementSibling;while(s&&!s.hasAttribute('data-day-head')){if(s.hasAttribute('data-hist')&&s.style.display!=='none'){any=true;break;}s=s.nextElementSibling;}h.style.display=any?'':'none';});
  document.getElementById('hist-cnt').textContent=n+' entries';
  document.getElementById('hist-empty').hidden=total>0;
@@ -681,7 +684,7 @@ function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post(
         << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"hist-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search history\" aria-label=\"Search history\" oninput=\"filterHist()\">"
         << "<span class=\"badge\" id=\"hist-cnt\" style=\"flex:none;white-space:nowrap\">" << entries.size() << " entries</span></div>"
-        << "<div class=\"muted\" id=\"hist-hint\" style=\"margin:0 0 12px\">Search words, or narrow with site:example.com, after:2026-01-31 and before:2026-12-31.</div>";
+        << "<div class=\"muted\" id=\"hist-hint\" style=\"margin:0 0 12px\">Search words, or narrow with site:example.com, title:word, after:2026-01-31 and before:2026-12-31.</div>";
 
     std::string last_label;
     bool first = true;
@@ -694,7 +697,8 @@ function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post(
         first = false;
         const std::string safe_u = normalize_browser_input(it->url, cfg);
         out << "<div class=\"row\" data-hist data-url=\"" << extra_html_escape(it->url) << "\""
-            << (it->ts > 0 ? " data-ts=\"" + std::to_string(it->ts) + "\"" : std::string()) << ">"
+            << (it->ts > 0 ? " data-ts=\"" + std::to_string(it->ts) + "\"" : std::string())
+            << (it->title.empty() ? std::string() : " data-title=\"" + extra_html_escape(it->title) + "\"") << ">"
             << "<a href=\"" << extra_html_escape(safe_u) << "\" style=\"color:inherit;text-decoration:none;word-break:break-all;flex:1;\">"
             << extra_html_escape(it->url) << "</a>";
         // "More from this site": the host fills the search box and filters the list.

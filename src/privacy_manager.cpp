@@ -310,45 +310,6 @@ std::string cookies_to_json(const std::vector<CookieRow>& rows) {
     return out;
 }
 
-// ==================== DELETE ON EXIT ====================
-namespace {
-
-std::string purge_key(const std::string& raw) {
-    size_t a = 0, b = raw.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
-    std::string s = raw.substr(a, b - a);
-    if (s.rfind("*.", 0) == 0) s.erase(0, 2);
-    if (s.find("://") != std::string::npos) {
-        const std::string h = PrivacyManager::extract_site_host(s);
-        if (!h.empty()) s = h;
-    }
-    std::string k = trim_dot(s);
-    if (k.rfind("www.", 0) == 0 && k.size() > 4) k.erase(0, 4);
-    return k;
-}
-
-} // namespace
-
-std::vector<std::string> sites_to_purge(const std::vector<std::string>& sites_with_data,
-                                        const std::vector<std::string>& keep) {
-    std::vector<std::string> keys;
-    for (const auto& k : keep) {
-        std::string key = purge_key(k);
-        if (!key.empty()) keys.push_back(std::move(key));
-    }
-    std::vector<std::string> out;
-    for (const auto& site : sites_with_data) {
-        const std::string key = purge_key(site);
-        bool kept = false;
-        for (const auto& k : keys) {
-            if (!key.empty() && host_matches_suffix(key, k)) { kept = true; break; }
-        }
-        if (!kept) out.push_back(site);
-    }
-    return out;
-}
-
 // ==================== TRACKER CLASSIFICATION ====================
 bool PrivacyManager::is_tracker_domain(const std::string& raw_host) {
     const std::string host = trim_dot(raw_host);

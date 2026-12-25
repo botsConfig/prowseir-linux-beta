@@ -567,22 +567,9 @@ inline int fuzzy_score(const std::string& query, const std::string& text) {
     return best > kNone ? std::max(best, 0) : -1;
 }
 
-// Indices of the items that match `query`, best first; items with the same score keep their order.
-// An empty query matches everything in the original order.
-inline std::vector<size_t> rank_by_fuzzy(const std::string& query, const std::vector<std::string>& items) {
-    std::vector<std::pair<int, size_t>> hits;
-    for (size_t i = 0; i < items.size(); ++i) {
-        const int score = fuzzy_score(query, items[i]);
-        if (score >= 0) hits.emplace_back(score, i);
-    }
-    std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    std::vector<size_t> out;
-    out.reserve(hits.size());
-    for (const auto& h : hits) out.push_back(h.second);
-    return out;
-}
-
 // ==================== HISTORY SEARCH OPERATORS ====================
+// The history page (shared by all ports) filters in its own JavaScript, histParse / histMatch in builtin_extra_pages.hpp,
+// with the same rules. These C++ functions are the reference for those rules and for a native history list; no port calls them yet.
 // What a person typed in the history search box: plain words plus `site:example.com`, `before:YYYY-MM-DD` and
 // `after:YYYY-MM-DD`. Words that are not a valid operator (a bad date, an empty site:) stay in `text`.
 // `after` is the start of that day, `before` too: a visit matches `after` when it happened at or after the start
@@ -592,6 +579,7 @@ struct HistoryQuery {
     std::string site;
     int64_t before = 0;
     int64_t after = 0;
+    std::string title;  // title:word terms, space separated; every one must occur in the page title
 };
 
 // Seconds since 1970-01-01 00:00 UTC of local midnight on a calendar day, for a zone `utc_offset_seconds` east of
@@ -624,6 +612,7 @@ inline HistoryQuery parse_history_query(const std::string& typed, int utc_offset
         for (char& c : x) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return x;
     };
+    std::string title_words;
     auto keep = [&rest](const std::string& w) { if (!rest.empty()) rest += ' '; rest += w; };
     auto handle = [&](const std::string& w) {
         const auto colon = w.find(':');
@@ -636,6 +625,10 @@ inline HistoryQuery parse_history_query(const std::string& typed, int utc_offset
                 host.erase(host.find_first_of("/?#") == std::string::npos ? host.size() : host.find_first_of("/?#"));
                 if (host.rfind("www.", 0) == 0 && host.size() > 4) host.erase(0, 4);
                 if (!host.empty() && host.find_first_of("@ ") == std::string::npos) { q.site = host; return; }
+            } else if (key == "title") {
+                if (!title_words.empty()) title_words += ' ';
+                title_words += value;
+                return;
             } else if (key == "before" || key == "after") {
                 const int64_t t = history_day_start(value, utc_offset_seconds);
                 if (t > 0) { (key == "before" ? q.before : q.after) = t; return; }
@@ -652,11 +645,12 @@ inline HistoryQuery parse_history_query(const std::string& typed, int utc_offset
     }
     if (!word.empty()) handle(word);
     q.text = rest;
+    q.title = title_words;
     return q;
 }
 
 // Does one history entry fit the query? `site` matches the host of `url` and its subdomains; every word of `text`
-// must occur in the url or the title, ignoring case; `before` / `after` need a known visit time (visited_at > 0).
+// must occur in the url or the title, every word of `title` in the title, ignoring case; `before` / `after` need a known visit time (visited_at > 0).
 inline bool history_query_matches(const HistoryQuery& q, const std::string& url, const std::string& title, int64_t visited_at) {
     if (q.before > 0 && !(visited_at > 0 && visited_at < q.before)) return false;
     if (q.after > 0 && !(visited_at > 0 && visited_at >= q.after)) return false;
@@ -683,6 +677,14 @@ inline bool history_query_matches(const HistoryQuery& q, const std::string& url,
     }
     const std::string t = lower(title);
     std::string word;
+    for (size_t i = 0; i <= q.title.size(); ++i) {
+        if (i == q.title.size() || std::isspace(static_cast<unsigned char>(q.title[i]))) {
+            if (!word.empty() && t.find(lower(word)) == std::string::npos) return false;
+            word.clear();
+        } else {
+            word += q.title[i];
+        }
+    }
     auto found = [&](const std::string& w) { return u.find(w) != std::string::npos || t.find(w) != std::string::npos; };
     for (size_t i = 0; i <= q.text.size(); ++i) {
         if (i == q.text.size() || std::isspace(static_cast<unsigned char>(q.text[i]))) {

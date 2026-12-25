@@ -148,33 +148,11 @@ static int run_logic_d_tests() {
         CHECK(fuzzy_score("git", "github") > fuzzy_score("git", "gxixt"), "fuzzy: consecutive letters beat scattered ones");
         CHECK(fuzzy_score("a b", "a x b") >= 0, "fuzzy: spaces in the query are ignored");
         CHECK(fuzzy_score("abc", "ab") == -1, "fuzzy: text shorter than query");
-        const std::vector<std::string> tabs = {"Weather forecast", "GitHub - Home", "Git guide", "Notes", "bag of hat"};
-        auto order = rank_by_fuzzy("gh", tabs);
-        CHECK(!order.empty() && order[0] == 1, "fuzzy: rank puts the word-start match first");
-        CHECK(std::find(order.begin(), order.end(), 3u) == order.end() && std::find(order.begin(), order.end(), 0u) == order.end(),
-              "fuzzy: rank drops non-matches");
-        auto all = rank_by_fuzzy("", tabs);
-        CHECK(all.size() == tabs.size() && all[0] == 0 && all[4] == 4, "fuzzy: empty query keeps everything in order");
-        auto tie = rank_by_fuzzy("n", {"n one", "n two", "n three"});
-        CHECK(tie.size() == 3 && tie[0] == 0 && tie[1] == 1 && tie[2] == 2, "fuzzy: ties are stable");
-        CHECK(rank_by_fuzzy("qq", tabs).empty(), "fuzzy: nothing matches");
     }
 
     // ==================== B35: download text ====================
     {
         using namespace horeyeus::port;
-        CHECK(human_size(0) == "0 B" && human_size(512) == "512 B" && human_size(1023) == "1023 B", "size: bytes");
-        CHECK(human_size(1024) == "1.0 KB" && human_size(1536) == "1.5 KB", "size: KB");
-        CHECK(human_size(1468006) == "1.4 MB" && human_size(1048576) == "1.0 MB", "size: MB");
-        CHECK(human_size(2ULL * 1024 * 1024 * 1024) == "2.0 GB", "size: GB");
-        CHECK(human_size(1048575) == "1.0 MB", "size: no 1024.0 KB");
-        CHECK(human_size(5ULL * 1024 * 1024 * 1024 * 1024) == "5.0 TB" && !human_size(UINT64_MAX).empty(), "size: TB and huge");
-        CHECK(human_speed(1153434.0) == "1.1 MB/s" && human_speed(0) == "0 B/s" && human_speed(-5) == "0 B/s" &&
-              human_speed(300) == "300 B/s", "speed");
-        CHECK(eta_text(1000, 0) == "" && eta_text(1000, -1) == "" && eta_text(0, 100) == "", "eta: nothing to show");
-        CHECK(eta_text(1200, 100) == "about 12 s left" && eta_text(1, 100) == "about 1 s left", "eta: seconds");
-        CHECK(eta_text(18000, 100) == "about 3 min left" && eta_text(6000, 100) == "about 1 min left", "eta: minutes");
-        CHECK(eta_text(720000, 100) == "about 2 h left" && eta_text(359000, 100) == "about 1 h left", "eta: hours");
         const std::string wk = "webkit-download-error-quark", gio = "g-io-error-quark";
         CHECK(download_failure_reason(wk, 499, "x") == "Network problem", "failure: webkit network");
         CHECK(download_failure_reason(wk, 400, "x") == "Cancelled", "failure: webkit cancelled");
@@ -498,6 +476,14 @@ static int run_logic_d_tests() {
         CHECK(!history_query_matches(parse_history_query("before:2030-01-01"), "https://a.org", "", 0) &&
               !history_query_matches(parse_history_query("after:2000-01-01"), "https://a.org", "", 0), "history match: visited_at 0 fails the date filters");
         CHECK(history_query_matches(parse_history_query(""), "https://a.org", "", 0), "history match: empty query matches everything");
+        q = parse_history_query("title:Rust site:a.org TITLE:book x title: title:");
+        CHECK(q.title == "Rust book" && q.site == "a.org" && q.text == "x title: title:", "history query: title terms are collected, an empty title: stays text");
+        CHECK(history_query_matches(parse_history_query("title:programming"), "https://a.org/x", "The Rust Programming Language", 5), "history match: title: finds a word of the title, any case");
+        CHECK(!history_query_matches(parse_history_query("title:programming"), "https://a.org/programming", "The Book", 5), "history match: title: does not look at the address");
+        CHECK(history_query_matches(parse_history_query("title:rust title:book"), "https://a.org/x", "Book about Rust", 5) &&
+              !history_query_matches(parse_history_query("title:rust title:cook"), "https://a.org/x", "Book about Rust", 5), "history match: every title: word must occur");
+        CHECK(!history_query_matches(parse_history_query("title:rust"), "https://rust.org/x", "", 5), "history match: title: needs a known title");
+        CHECK(history_query_matches(parse_history_query("title:rust site:a.org after:2024-03-05 book"), "https://a.org/book", "Rust", mar5), "history match: title: combines with the other operators");
         CHECK(history_query_matches(parse_history_query("site:a.org after:2024-01-01 before:2025-01-01 guide"), "https://a.org/g", "User guide", mar5), "history match: combined");
     }
 

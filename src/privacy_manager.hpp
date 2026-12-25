@@ -47,14 +47,6 @@ std::vector<std::pair<std::string, std::vector<CookieRow>>> group_cookies_by_sit
 // to embed in a script block.
 std::string cookies_to_json(const std::vector<CookieRow>& rows);
 
-// Delete-cookies-on-exit helper: returns the entries of `sites_with_data` (original strings, original order) that
-// are NOT covered by `keep`. A keep entry covers its own host and every subdomain of it; entries are compared
-// case-insensitively with whitespace, a leading "." or "*." and a leading "www." ignored, and a full URL is reduced
-// to its host. Empty keep entries are ignored; an empty keep list returns every site. notexample.com is not
-// covered by example.com.
-std::vector<std::string> sites_to_purge(const std::vector<std::string>& sites_with_data,
-                                        const std::vector<std::string>& keep);
-
 // ==================== PRIVACY MANAGER ====================
 class PrivacyManager {
 public:

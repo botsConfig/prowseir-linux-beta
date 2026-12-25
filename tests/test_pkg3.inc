@@ -147,8 +147,15 @@ static int run_pkg3_tests() {
         const std::string flat = hy::build_history_page_html({"https://a.example/", "https://b.example/"}, cfg);
         CHECK(!has(flat, "data-ts"), "the undated builder gives no data-ts");
         CHECK(has(page, "function histParse(typed)") && has(page, "function histMatch(q,url,title,ts)") && has(page, "function histDayStart(s)"), "the script has the operator functions");
-        CHECK(has(page, "key==='site'") && has(page, "key==='before'||key==='after'") && has(page, "histMatch(q,el.dataset.url||'','',parseInt(el.dataset.ts||'0',10)||0)"), "the filter uses site, before and after and the row's time");
-        CHECK(has(page, "id=\"hist-hint\"") && has(page, "site:example.com, after:2026-01-31 and before:2026-12-31"), "a hint lists the operators");
+        CHECK(has(page, "key==='site'") && has(page, "key==='before'||key==='after'") && has(page, "histMatch(q,el.dataset.url||'',el.dataset.title||'',parseInt(el.dataset.ts||'0',10)||0)"), "the filter uses site, before and after and the row's time");
+        CHECK(has(page, "id=\"hist-hint\"") && has(page, "site:example.com, title:word, after:2026-01-31 and before:2026-12-31"), "a hint lists the operators");
+        // Free words match the address and the title; title:word matches the title only; the row carries the title.
+        CHECK(has(page, "key==='title'") && has(page, "tws=q.title.split(' ')") && has(page, "u.indexOf(w)<0&&t.indexOf(w)<0") && has(page, "x&&t.indexOf(x)<0"),
+              "the script matches free words in address and title and title: words in the title");
+        CHECK(has(page, "active=!!(q.text||q.site||q.title||q.before||q.after)"), "a title: term alone counts as an active search");
+        const std::string titled = hy::build_history_page_dated_html({{"https://a.example/x", 1700000000, "Rust \"Book\" <b>"}, {"https://b.example/", 1700000001}}, cfg, 1700100000, 0);
+        CHECK(has(titled, "data-url=\"https://a.example/x\" data-ts=\"1700000000\" data-title=\"Rust &quot;Book&quot; &lt;b&gt;\">"), "a row with a known title carries it escaped in data-title");
+        CHECK(has(titled, "data-url=\"https://b.example/\" data-ts=\"1700000001\">") && !has(titled, "data-title=\"\""), "a row without a title gets no data-title");
         CHECK(has(page, "class=\"muted\" id=\"hist-hint\""), "the hint is muted text like the other hints");
     }
 
