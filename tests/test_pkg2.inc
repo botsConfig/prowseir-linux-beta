@@ -875,6 +875,17 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(horeyeus::build_bookmarks_page_html(one, cfg), "No duplicate bookmarks found."), "B99: the manager overload finds the duplicates itself");
     }
 
+    // ---- A29: the BookmarkManager overload groups by the bookmark's own folder ----
+    {
+        horeyeus::BookmarkManager fm;
+        fm.init((dir / "a29f.txt").string());
+        fm.add_or_update_page("https://f.example/1", "Filed");
+        fm.add_or_update_page("https://f.example/2", "Loose");
+        fm.move_to_folder("https://f.example/1", "Reading");
+        const std::string html = horeyeus::build_bookmarks_page_html(fm, cfg);
+        CHECK(pkg2_has(html, "<summary>Reading (1)</summary>") && pkg2_has(html, "data-folder=\"Reading\"") && pkg2_has(html, "<option value=\"f:Reading\">Reading</option>"), "A29: folders from the bookmark records show up on the page");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }
