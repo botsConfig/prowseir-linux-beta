@@ -3,6 +3,7 @@
 // settings, reskin chooser and first-run onboarding. Shared by all three ports (GTK, macOS, Windows).
 
 #include "bookmarks.hpp"
+#include "bookmarks_bulk.hpp"
 #include "builtin_extra_pages.hpp"
 #include "config.hpp"
 #include "corner_style.hpp"
@@ -1526,7 +1527,7 @@ inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>&
 .item[data-editing] .copy,.item[data-editing] .acts,.item[data-editing] .newfolder{display:none}.item:not([data-editing]) .editor{display:none}
 .newfolder{display:flex;align-items:center;gap:8px}.newfolder[hidden]{display:none}
 )LIBRARY"
-        << bookmark_icon_css() << "</style><script>"
+        << bookmark_icon_css() << "</style>" << bookmarks_bulk::style_html() << "<script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
 function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
@@ -1563,7 +1564,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
  if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG+':'+JSON.stringify({url:url,keyword:keyword}));
  row.dataset.url=url;row.dataset.title=title;row.dataset.keyword=keyword;const a=row.querySelector('.link');a.textContent=title||url;a.href=url;row.querySelector('.url').textContent=url;
  const kl=row.querySelector('[data-kw]');if(kl){kl.textContent='';if(keyword){const a=document.createElement('span'),b=document.createElement('span');a.textContent='Keyword:';b.textContent=keyword;kl.append(a,' ',b);}kl.hidden=!keyword;}if(er)er.textContent='';bmEdit(btn,false);}
-</script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button><button class="btn" onclick="post('bm_export')">Export</button></div></header>
+</script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button>)LIBRARY" << bookmarks_bulk::head_button_html(!rows.empty()) << R"LIBRARY(<button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
         << rows.size() << " bookmarks</p></section>";
     // Duplicate groups (hidden until Find duplicates is pressed). Each address has its own Remove, the same message the list uses.
@@ -1602,13 +1603,14 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     std::string move_options = "<option value=\"\" selected disabled>Move to folder</option><option value=\"top\">No folder (top level)</option>";
     for (const auto& f : folders) move_options += "<option value=\"f:" + html_escape(f) + "\">" + html_escape(f) + "</option>";
     move_options += "<option value=\"new\">New folder&hellip;</option>";
+    out << bookmarks_bulk::bar_html(move_options);
 
     size_t order = 0;
     auto row_html = [&](const BookmarkPageRow& page, size_t index) {
         const std::string shown = page.title.empty() ? page.url : page.title;
         std::ostringstream r;
         r << "<article class=\"card item\" data-saved-page data-order=\"" << index << "\" data-url=\"" << html_escape(page.url) << "\" data-title=\"" << html_escape(page.title)
-          << "\" data-folder=\"" << html_escape(page.folder) << "\" data-keyword=\"" << html_escape(page.keyword) << "\"><span class=\"tile-icon" << (bookmark_has_icon(icon_hosts, page.url) ? " has-ico" : "") << "\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown))
+          << "\" data-folder=\"" << html_escape(page.folder) << "\" data-keyword=\"" << html_escape(page.keyword) << "\">" << bookmarks_bulk::row_tick_html(html_escape(shown)) << "<span class=\"tile-icon" << (bookmark_has_icon(icon_hosts, page.url) ? " has-ico" : "") << "\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown))
           << (bookmark_has_icon(icon_hosts, page.url) ? bookmark_icon_img(page.url) : std::string()) << "</span><div class=\"copy\">"
           << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
           << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
@@ -1638,14 +1640,15 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     for (const auto& f : folders) {
         size_t n = 0;
         for (const auto& r : rows) if (r.folder == f) ++n;
-        out << "<details class=\"folder\" open><summary>" << html_escape(f) << " (" << n << ")</summary>"
+        out << "<details class=\"folder\" open><summary>" << bookmarks_bulk::folder_tick_html(html_escape(f)) << html_escape(f) << " (" << n << ")</summary>"
             << "<div class=\"folder-tools tools\"><button type=\"button\" class=\"btn btn-sm\" data-open-all onclick=\"bmOpenAll(this,false)\">Open all in tabs</button>"
             << "<span class=\"open-ask muted\" hidden role=\"alert\">Open <b></b> tabs at once? <button type=\"button\" class=\"btn btn-primary btn-sm\" onclick=\"bmOpenAll(this,true)\">Open them</button>"
-            << " <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmOpenCancel(this)\">Cancel</button></span></div><div data-group=\"" << html_escape(f) << "\">";
+            << " <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmOpenCancel(this)\">Cancel</button></span>" << bookmarks_bulk::folder_menu_html(html_escape(f), page_icon("ellipsis-vertical"))
+            << "</div><div data-group=\"" << html_escape(f) << "\">";
         for (size_t i = 0; i < rows.size(); ++i) if (rows[i].folder == f) out << html_rows[i];
         out << "</div></details>";
     }
-    out << "</section><div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
+    out << "</section>" << bookmarks_bulk::script_html() << "<div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? art::img("empty/search", pal.is_light, 220, 132) + "<p class=\"empty-title\">No matches</p><p class=\"muted\">Try a different title or address.</p>"
                   : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press " + shortcut_text("Ctrl+D") + " or click the star to save a page.</p>")
         << "</div><footer>" << build_creator_arch_svg(pal.fg)

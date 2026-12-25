@@ -20,6 +20,7 @@
 #include "tools_pages.hpp"
 #include "ui_data.hpp"  // [data] pure helpers of the data-page wiring
 #include "browser_ui.hpp"
+#include "bookmarks_bulk.hpp"
 
 #include "builtin_pages.hpp"
 #include "js_payloads.hpp"
@@ -12402,6 +12403,15 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->show_status_toast("That keyword cannot be used: it needs 1-" + std::to_string(BookmarkManager::kMaxKeywordChars) +
                                    " letters, digits or hyphens, and another bookmark may already have it.", 6000);
         }
+    } else if (trusted && msg.rfind("bookmarks-bulk:", 0) == 0 && source_uri.rfind("horeyeus://bookmarks", 0) == 0) {
+        // Many bookmarks or a whole folder at once (bookmarks_bulk.hpp): one message, one save, one reload.
+        const auto request = bookmarks_bulk::parse(msg.substr(15));
+        if (!request) return;
+        const bookmarks_bulk::Outcome done = bookmarks_bulk::apply(app->bookmarks_, *request);
+        for (const auto& url : done.removed) app->forget_bookmark_icon(url);
+        app->bookmarks_changed();
+        for (const auto& t : app->tabs_) if (t->web_view && t->uri.rfind("horeyeus://bookmarks", 0) == 0) app->load_uri_in_tab(t.get(), "horeyeus://bookmarks/");
+        if (!done.message.empty()) app->show_status_toast(done.message, 4000);
     } else if (trusted && (msg.rfind("bookmark-edit:", 0) == 0 || msg.rfind("bookmark-move:", 0) == 0) &&
                source_uri.rfind("horeyeus://bookmarks", 0) == 0) {
         std::map<std::string, std::string> f;
