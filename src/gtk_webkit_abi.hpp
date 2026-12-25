@@ -334,6 +334,9 @@ void gtk_file_filter_set_name(GtkFileFilter* filter, const gchar* name);
 void gtk_file_filter_add_pattern(GtkFileFilter* filter, const gchar* pattern);
 void gtk_file_chooser_add_filter(GtkFileChooser* chooser, GtkFileFilter* filter);
 gchar* gtk_file_chooser_get_filename(GtkFileChooser* chooser);
+gboolean gtk_file_chooser_set_current_folder(GtkFileChooser* chooser, const gchar* filename);
+void gtk_file_chooser_set_current_name(GtkFileChooser* chooser, const gchar* name);
+void gtk_file_chooser_set_do_overwrite_confirmation(GtkFileChooser* chooser, gboolean do_overwrite_confirmation);
 void gtk_entry_set_max_length(GtkEntry* entry, gint max);
 void gtk_entry_set_width_chars(GtkEntry* entry, gint n_chars);
 void gtk_entry_set_max_width_chars(GtkEntry* entry, gint n_chars);
@@ -619,6 +622,8 @@ void webkit_web_context_set_cache_model(WebKitWebContext* context, WebKitCacheMo
 void webkit_web_context_clear_cache(WebKitWebContext* context);
 struct WebKitFaviconDatabase;
 void webkit_web_context_set_favicon_database_directory(WebKitWebContext* context, const gchar* path);
+void webkit_web_context_set_spell_checking_enabled(WebKitWebContext* context, gboolean enabled);
+void webkit_web_context_set_spell_checking_languages(WebKitWebContext* context, const gchar* const* languages);
 WebKitFaviconDatabase* webkit_web_context_get_favicon_database(WebKitWebContext* context);
 void webkit_favicon_database_clear(WebKitFaviconDatabase* database);
 WebKitCookieManager* webkit_web_context_get_cookie_manager(WebKitWebContext* context);
@@ -676,6 +681,19 @@ WebKitUserScript* webkit_user_script_new(const gchar* source,
 void webkit_user_script_unref(WebKitUserScript* user_script);
 void webkit_user_content_manager_add_script(WebKitUserContentManager* manager, WebKitUserScript* script);
 void webkit_user_content_manager_remove_all_scripts(WebKitUserContentManager* manager);
+struct GBytes;
+GBytes* g_bytes_new(const void* data, gsize size);
+void g_bytes_unref(GBytes* bytes);
+struct WebKitUserContentFilterStore;
+struct WebKitUserContentFilter;
+WebKitUserContentFilterStore* webkit_user_content_filter_store_new(const gchar* storage_path);
+void webkit_user_content_filter_store_save(WebKitUserContentFilterStore* store, const gchar* identifier, GBytes* source,
+                                           GCancellable* cancellable, GAsyncReadyCallback callback, gpointer user_data);
+WebKitUserContentFilter* webkit_user_content_filter_store_save_finish(WebKitUserContentFilterStore* store, GAsyncResult* result,
+                                                                      GError** error);
+void webkit_user_content_manager_add_filter(WebKitUserContentManager* manager, WebKitUserContentFilter* filter);
+void webkit_user_content_manager_remove_all_filters(WebKitUserContentManager* manager);
+void webkit_user_content_filter_unref(WebKitUserContentFilter* filter);
 gboolean webkit_user_content_manager_register_script_message_handler(WebKitUserContentManager* manager,
                                                                      const gchar* name);
 void webkit_user_content_manager_unregister_script_message_handler(WebKitUserContentManager* manager, const gchar* name);

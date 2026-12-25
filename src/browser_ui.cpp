@@ -36,6 +36,7 @@
 #include "page_finish.hpp"
 #include "page_actions.hpp"
 #include "page_messages.hpp"
+#include "filter_list.hpp"
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "port_common.hpp"
@@ -891,6 +892,87 @@ bool cookie_domain_under(const std::string& key, const std::string& site) {
                            key[key.size() - site.size() - 1] == '.');
 }
 
+// Spell checking follows Settings -> Writing on the shared and on every private context.
+void apply_spell_to_context(WebKitWebContext* ctx, const UserConfig& cfg) {
+    if (!ctx) return;
+    webkit_web_context_set_spell_checking_enabled(ctx, cfg.spell_check ? 1 : 0);
+    if (!cfg.spell_check) return;
+    const std::vector<std::string> langs = cfg.spell_check_language_list();
+    std::vector<const gchar*> list;
+    for (const auto& l : langs) list.push_back(l.c_str());
+    list.push_back(nullptr);
+    webkit_web_context_set_spell_checking_languages(ctx, list.data());
+}
+
+// Filter list (Settings -> Privacy): the user's own EasyList-format file, turned into WebKit content rules and kept
+// in <data_root>/filters. Nothing is downloaded. g_filter is added to every tab's content manager by rebuild_user_scripts.
+WebKitUserContentFilter* g_filter = nullptr;
+std::function<void(bool changed, const std::string& message)> g_filter_loaded;  // set by init_ui (private access)
+uint64_t g_filter_generation = 0;
+
+void filter_list_reload(const UserConfig& cfg) {
+    const uint64_t gen = ++g_filter_generation;
+    if (!cfg.adblock_enabled || !cfg.filter_list_file_exists()) {
+        const bool had = g_filter != nullptr;
+        if (g_filter) { webkit_user_content_filter_unref(g_filter); g_filter = nullptr; }
+        if (g_filter_loaded && had) g_filter_loaded(true, cfg.adblock_enabled ? "Filter list: file not found, blocking is off." : "");
+        else if (g_filter_loaded && cfg.adblock_enabled) g_filter_loaded(false, "Filter list: choose a file that exists in Settings -> Privacy.");
+        return;
+    }
+    const std::string path = cfg.filter_list_path;
+    const std::string store_dir = (std::filesystem::path(UserConfig::data_root_dir()) / "filters").string();
+    std::thread([path, store_dir, gen]() {
+        struct Done { std::string json, store_dir, error; size_t rules = 0, skipped = 0; uint64_t gen = 0; std::shared_ptr<std::atomic<bool>> alive; };
+        auto* done = new Done;
+        done->gen = gen;
+        done->store_dir = store_dir;
+        done->alive = app_alive_flag();
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(path, ec);
+        if (ec || size > 20u * 1024u * 1024u) {
+            done->error = ec ? "The filter list could not be read." : "The filter list is larger than 20 MB.";
+        } else {
+            std::ifstream in(path, std::ios::binary);
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            done->json = abp_to_content_rules_json(text, 50000, &done->skipped);
+            done->rules = count_rules(done->json);
+            if (done->rules == 0) done->error = "The filter list holds no rules this browser can use.";
+        }
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<Done> dn(static_cast<Done*>(d));
+            if (!dn->alive || !dn->alive->load() || dn->gen != g_filter_generation) return 0;
+            if (!dn->error.empty()) { if (g_filter_loaded) g_filter_loaded(false, dn->error); return 0; }
+            std::error_code mk;
+            std::filesystem::create_directories(dn->store_dir, mk);
+            WebKitUserContentFilterStore* store = webkit_user_content_filter_store_new(dn->store_dir.c_str());
+            GBytes* bytes = g_bytes_new(dn->json.data(), dn->json.size());
+            struct Save { WebKitUserContentFilterStore* store; size_t rules, skipped; uint64_t gen; std::shared_ptr<std::atomic<bool>> alive; };
+            webkit_user_content_filter_store_save(store, "prowseir-list", bytes, nullptr, +[](GObject*, GAsyncResult* res, gpointer sd) {
+                std::unique_ptr<Save> sv(static_cast<Save*>(sd));
+                GError* err = nullptr;
+                WebKitUserContentFilter* f = webkit_user_content_filter_store_save_finish(sv->store, res, &err);
+                const std::string msg = err && err->message ? err->message : "";
+                if (err) g_error_free(err);
+                if (!sv->alive || !sv->alive->load() || sv->gen != g_filter_generation) {
+                    if (f) webkit_user_content_filter_unref(f);
+                    return;
+                }
+                if (!f) {
+                    if (g_filter_loaded) g_filter_loaded(false, "The filter list was refused: " + (msg.empty() ? std::string("unknown error") : msg));
+                    return;
+                }
+                if (g_filter) webkit_user_content_filter_unref(g_filter);
+                g_filter = f;
+                if (g_filter_loaded)
+                    g_filter_loaded(true, "Filter list loaded: " + std::to_string(sv->rules) + " rules" +
+                                              (sv->skipped ? ", " + std::to_string(sv->skipped) + " not supported" : std::string()));
+            }, new Save{store, dn->rules, dn->skipped, dn->gen, dn->alive});
+            g_bytes_unref(bytes);
+            return 0;
+        }, done);
+    }).detach();
+}
+
 // Set around the reader started by a stored per-site choice: no CSS fallback (a page without an article stays as it is).
 bool g_reader_auto = false;
 
@@ -1055,6 +1137,8 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
 
 BrowserApp::~BrowserApp() {
     g_downloads_push = nullptr;
+    g_filter_loaded = nullptr;
+    ++g_filter_generation;
     if (app_alive_flag()) app_alive_flag()->store(false);
     passkeys_.reset();  // cancels open passkey ceremonies and joins their worker threads
     ai_bridge_.reset();
@@ -1964,6 +2048,8 @@ void BrowserApp::rebuild_user_scripts() {
     // A goudp:// app holds the chat identity: no extension or other script may run beside it.
     if (std::any_of(tabs_.begin(), tabs_.end(), [manager](const auto& t) { return t->udp && t->content_manager == manager; }))
         continue;
+    webkit_user_content_manager_remove_all_filters(manager);
+    if (g_filter) webkit_user_content_manager_add_filter(manager, g_filter);
 
     WebKitUserScript* boot = webkit_user_script_new(
         kBootUserScript, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
@@ -3406,6 +3492,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     apply_tor_proxy_to_wdm(wdm_, config_.tor_whole_browser, active_tor_proxy_uri_);
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
     webkit_web_context_set_favicon_database_directory(web_ctx_, privacy_.favicon_dir().c_str());
+    apply_spell_to_context(web_ctx_, config_);
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
     webkit_web_context_register_uri_scheme(web_ctx_, "horeyeus", on_horeyeus_scheme, this, nullptr);
     webkit_security_manager_register_uri_scheme_as_secure(webkit_web_context_get_security_manager(web_ctx_), "goudp");
@@ -3533,7 +3620,9 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         show_status_toast("RESTORED SESSION (" + std::to_string(privacy_.restored_tabs().size()) +
                           " tabs) — " + std::to_string(extensions_.all().size()) + " extension(s) auto-imported.");
     } else if (!first_run) {
-        open_tab(config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
+        // Settings -> General "Open this page at start-up" replaces the home page (reopened tabs still win above).
+        open_tab(!config_.startup_url.empty() && UserConfig::valid_startup_url(config_.startup_url) ? config_.startup_url
+                 : config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
     }
     // At most ONE tab opens by itself next to the tabs the user asked for. First run (fresh install, or first
     // launch after updating from a build without reskins): only the onboarding page, so a fresh start is not busy
@@ -3545,6 +3634,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                !port::opens_page(privacy_.restored_tabs(), "horeyeus://ai")) {
         open_tab("horeyeus://ai/", false);
     }
+    g_filter_loaded = [this](bool changed, const std::string& message) {
+        if (changed) rebuild_user_scripts();
+        if (!message.empty()) show_status_toast(message, 6000);
+    };
+    filter_list_reload(config_);
     update_privacy_badge();
     update_privacy_control_buttons();
     ui_ready_ = true;
@@ -4194,6 +4288,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         }
         tab->own_ctx = webkit_web_context_new_with_website_data_manager(tab->own_wdm);
         webkit_web_context_set_favicon_database_directory(tab->own_ctx, privacy_.private_favicon_dir().c_str());
+        apply_spell_to_context(tab->own_ctx, config_);
         webkit_web_context_set_cache_model(tab->own_ctx, WEBKIT_CACHE_MODEL_WEB_BROWSER);
         webkit_web_context_register_uri_scheme(tab->own_ctx, "horeyeus", on_horeyeus_scheme, this, nullptr);
         webkit_security_manager_register_uri_scheme_as_secure(webkit_web_context_get_security_manager(tab->own_ctx), "goudp");
@@ -7511,7 +7606,27 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
         reinterpret_cast<GCallback>(+[](WebKitDownload* dl, const gchar* suggested, gpointer d) -> gboolean {
             auto* c = static_cast<DlCtx*>(d);
             if (!c || !c->alive || !c->alive->load()) return 0;
-            const fs::path dest = port::unique_download_path(c->app->config_.download_folder(platform::downloads_dir()), suggested ? suggested : "");
+            fs::path dest = port::unique_download_path(c->app->config_.download_folder(platform::downloads_dir()), suggested ? suggested : "");
+            if (c->app->config_.ask_download_location) {
+                // Ask where to save: a modal save dialog, started in the download folder with the suggested name.
+                GtkFileChooserNative* dlg = gtk_file_chooser_native_new("Save download", reinterpret_cast<GtkWindow*>(c->app->window_),
+                                                                        1 /* GTK_FILE_CHOOSER_ACTION_SAVE */, "_Save", "_Cancel");
+                auto* chooser = reinterpret_cast<GtkFileChooser*>(dlg);
+                gtk_file_chooser_set_do_overwrite_confirmation(chooser, 1);
+                gtk_file_chooser_set_current_folder(chooser, dest.parent_path().string().c_str());
+                gtk_file_chooser_set_current_name(chooser, dest.filename().string().c_str());
+                std::string picked;
+                if (gtk_native_dialog_run(reinterpret_cast<GtkNativeDialog*>(dlg)) == -3 /* GTK_RESPONSE_ACCEPT */) {
+                    if (gchar* n = gtk_file_chooser_get_filename(chooser)) { picked = n; g_free(n); }
+                }
+                g_object_unref(dlg);
+                if (picked.empty()) {
+                    for (auto& entry : c->app->downloads_) if (entry.id == c->id) { entry.status = "canceled"; break; }
+                    webkit_download_cancel(dl);
+                    return 1;
+                }
+                dest = fs::path(picked);
+            }
             for (auto& entry : c->app->downloads_) {
                 if (entry.id == c->id) {
                     entry.filename = dest.filename().string();
@@ -9025,6 +9140,45 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->config_.confirm_close_tabs = (msg.substr(18) == "1");
         app->config_.save();
         app->show_status_toast(std::string("CONFIRM CLOSING MANY TABS -> ") + (app->config_.confirm_close_tabs ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_ask_download:", 0) == 0) {
+        const std::string v = msg.substr(17);
+        if (v != "1" && v != "0") return;
+        app->config_.ask_download_location = (v == "1");
+        app->config_.save();
+        app->show_status_toast(std::string("ASK WHERE TO SAVE DOWNLOADS -> ") + (app->config_.ask_download_location ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_startup_url:", 0) == 0) {
+        const std::string v = msg.substr(16);
+        if (!v.empty() && !UserConfig::valid_startup_url(v)) { app->show_status_toast("That start-up address is not accepted: use http://, https:// or horeyeus://", 6000); return; }
+        app->config_.startup_url = v;
+        app->config_.save();
+        app->show_status_toast(v.empty() ? "START-UP PAGE: the usual start" : "START-UP PAGE SAVED");
+    } else if (msg.rfind("cfg_spell:", 0) == 0 || msg.rfind("cfg_spell_langs:", 0) == 0) {
+        if (msg.rfind("cfg_spell:", 0) == 0) {
+            const std::string v = msg.substr(10);
+            if (v != "1" && v != "0") return;
+            app->config_.spell_check = (v == "1");
+        } else {
+            if (msg.size() > 200) return;
+            app->config_.spell_check_languages = UserConfig::sanitize_spell_languages(msg.substr(16));
+        }
+        app->config_.save();
+        apply_spell_to_context(app->web_ctx_, app->config_);
+        for (const auto& t : app->tabs_) if (t->own_ctx) apply_spell_to_context(t->own_ctx, app->config_);
+        app->show_status_toast(std::string("SPELL CHECK -> ") + (app->config_.spell_check ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_adblock:", 0) == 0) {
+        const std::string v = msg.substr(12);
+        if (v != "1" && v != "0") return;
+        app->config_.adblock_enabled = (v == "1");
+        app->config_.save();
+        if (app->config_.adblock_enabled && app->config_.filter_list_path.empty()) app->show_status_toast("Blocking is on: now choose your filter list file below.", 6000);
+        filter_list_reload(app->config_);
+    } else if (msg.rfind("cfg_filter_list:", 0) == 0) {
+        const std::string v = msg.substr(16);
+        if (!v.empty() && !UserConfig::valid_filter_list_path(v)) { app->show_status_toast("The filter list needs a full file path (starting with /).", 6000); return; }
+        app->config_.filter_list_path = v;
+        app->config_.save();
+        if (!v.empty() && !app->config_.filter_list_file_exists()) app->show_status_toast("That file does not exist or is not a regular file.", 6000);
+        filter_list_reload(app->config_);
     } else if (msg.rfind("cfg_force_dark:", 0) == 0) {
         app->config_.force_dark_web = (msg.substr(15) == "1");
         app->config_.save();

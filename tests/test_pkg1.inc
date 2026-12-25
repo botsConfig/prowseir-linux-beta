@@ -154,5 +154,16 @@ static int run_pkg1_tests() {
             CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
         }
     }
+
+    // Wiring item 12: settings messages
+    {
+        for (const char* name : {"cfg_startup_url:", "cfg_spell_langs:", "cfg_filter_list:", "cfg_ask_download:", "cfg_adblock:", "cfg_spell:"}) {
+            const auto* m = horeyeus::page_messages::find(name);
+            CHECK(m && (m->ports & horeyeus::page_messages::kLinux), std::string(name) + " is handled on Linux");
+        }
+        CHECK(horeyeus::UserConfig::valid_startup_url("https://example.org/start"), "a web start-up address is valid");
+        CHECK(!horeyeus::UserConfig::valid_startup_url("javascript:alert(1)"), "a script start-up address is refused");
+        CHECK(horeyeus::UserConfig::sanitize_spell_languages("en_us, DE-de") == "en_US,de_DE", "spell languages are cleaned");
+    }
     return 0;
 }
