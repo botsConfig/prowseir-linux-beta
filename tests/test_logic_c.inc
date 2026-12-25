@@ -3,6 +3,7 @@
 #include <cctype>
 #include "../src/filter_list.hpp"
 #include "../src/tab_groups.hpp"
+#include "../src/web_suggest.hpp"
 
 namespace logic_c_test {
 
@@ -604,6 +605,100 @@ static int run_logic_c_tests() {
         J root;
         CHECK(parse_json(json, root) && root.arr.size() == 3 && horeyeus::count_rules(json) == 3,
               "filter list: CRLF and trailing spaces are handled");
+    }
+
+    // ==================== B64: should_query_web_suggest ====================
+    {
+        using horeyeus::should_query_web_suggest;
+        const char* yes[] = {"rust async await", "How to bake bread", "weather prague", "ab", "c++ templates",
+                             "best laptop 2026", "python 3.12 release notes", "node.js tutorial for beginners",
+                             "example.com review", "what is 3:1 ratio", "data: structures explained",
+                             "\xe6\x97\xa5\xe6\x9c\xac", "caf\xc3\xa9 near me", "pneumonoultramicroscopicsilicovolcanoconiosis meaning",
+                             "iphone15 pro max case", "3.14", "v1.5", "e.g", "  spaced   out   query  "};
+        for (const char* q : yes)
+            CHECK(should_query_web_suggest(q, false), std::string("suggest gate: ordinary search is asked: ") + q);
+        const char* no[] = {"",
+                            "a",
+                            " a ",
+                            "\xe6\x97",  // a lone... (one CJK char cut short, not 2 characters)
+                            "https://example.com",
+                            "HTTP://Example.com/Path",
+                            "http:",
+                            "mailto:me",
+                            "javascript:alert(1)",
+                            "data:text/html,hi",
+                            "ftp://files.example",
+                            "example.com",
+                            "www.exam",
+                            "www.",
+                            "github.com/user/repo",
+                            "sub.domain.example.co.uk/path?x=1#frag",
+                            "example.com:8080/x",
+                            "xn--bcher-kva.example",
+                            "b\xc3\xbc" "cher.de",
+                            "192.168.1.1",
+                            "192.168.1",
+                            "10.0.0.1:3000/admin",
+                            "127.0.0.1",
+                            "[::1]:8080",
+                            "::1",
+                            "fe80::1",
+                            "localhost",
+                            "localhost:3000",
+                            "localhost/admin",
+                            "app.localhost",
+                            "intranet:8080",
+                            "me@example.com",
+                            "user:pass@host",
+                            "reset password for bob@mail",
+                            "@handle",
+                            "abcdefghij1234567890",
+                            "my key sk1234567890abcdefghij",
+                            "0123456789abcdef0123456789abcdef",
+                            "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/==",
+                            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1",
+                            "horeyeus://settings",
+                            "goudp://host/room",
+                            "go://x",
+                            "file:///etc/hosts",
+                            "about:blank",
+                            "?w cats",
+                            "?s cats",
+                            "?b cats"};
+        for (const char* q : no)
+            CHECK(!should_query_web_suggest(q, false), std::string("suggest gate: not asked: ") + q);
+        CHECK(!should_query_web_suggest("rust async await", true), "suggest gate: private or Tor tab never asks");
+        std::string w200;
+        for (int i = 0; i < 40; ++i) w200 += "word ";
+        w200.pop_back();  // 199 bytes
+        w200 += "xx";     // 201 bytes
+        CHECK(!should_query_web_suggest(w200, false), "suggest gate: more than 200 bytes is never sent");
+        w200.pop_back();
+        CHECK(should_query_web_suggest(w200, false), "suggest gate: exactly 200 bytes is still fine");
+        CHECK(!should_query_web_suggest(std::string(300, 'x'), false), "suggest gate: 300 bytes is never sent");
+    }
+
+    // ==================== B84: SuggestSequencer ====================
+    {
+        horeyeus::SuggestSequencer q;
+        CHECK(!q.accept(0), "sequencer: nothing issued yet, id 0 is not accepted");
+        uint64_t a = q.next_id();
+        CHECK(a != 0 && q.accept(a), "sequencer: the first id is accepted");
+        uint64_t b = q.next_id();
+        CHECK(b != a && b != 0, "sequencer: ids are distinct and never 0");
+        CHECK(q.accept(b) && !q.accept(a), "sequencer: only the newest id is accepted");
+        CHECK(q.accept(b), "sequencer: accept does not consume the id");
+        uint64_t c = q.next_id();
+        CHECK(q.accept(c) && !q.accept(b) && !q.accept(a), "sequencer: a newer request retires older ones");
+        q.cancel_all();
+        CHECK(!q.accept(a) && !q.accept(b) && !q.accept(c) && !q.accept(0), "sequencer: cancel_all rejects every id");
+        uint64_t d = q.next_id();
+        CHECK(q.accept(d) && !q.accept(c) && d != a && d != b && d != c, "sequencer: ids keep growing after cancel_all");
+        q.cancel_all();
+        q.cancel_all();
+        CHECK(!q.accept(d), "sequencer: cancel_all twice is fine");
+        CHECK(!q.accept(12345), "sequencer: unknown id is rejected");
+        CHECK(horeyeus::kWebSuggestTimeoutMs == 800, "sequencer: timeout constant is 800 ms");
     }
     return 0;
 }
