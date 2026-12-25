@@ -1688,4 +1688,146 @@ try{
 )JS" + content_scripts_detail::markdown_js_part();
 }
 
+// ==================== A100: STRONG PASSWORD OFFER ====================
+// When a password input with autocomplete="new-password" (or the second of two password fields in
+// one form) gets focus, a small "Use a strong password" button appears under it (closed shadow root,
+// neutral styling, removed again on blur, scroll-synced while shown). A click posts
+//   password-generate:{"length":20,"symbols":true}
+// and defines the one-shot receiver  window.__horeyeusPasswordReceiver(password)  which the browser
+// calls with the generated password, e.g. by evaluating
+//   window.__horeyeusPasswordReceiver && window.__horeyeusPasswordReceiver("<escaped password>");
+// The receiver (valid for 60 s, one call, then deleted) fills the password fields of the same form
+// (or the focused field when it has no form) with the native value setter and input/change events;
+// fields with autocomplete="current-password" are skipped. It returns true when something was filled.
+// The script never reads the value of any field, never submits and never focuses anything. Top frame only.
+inline std::string new_password_offer_js() {
+    return R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.top!==W) return;
+  if(W.__horeyeusPwOffer) return;
+  W.__horeyeusPwOffer=true;
+  var host=null,field=null,timer=0;
+  function post(m){
+    try{
+      var h=W.webkit&&W.webkit.messageHandlers&&W.webkit.messageHandlers.horeyeus;
+      if(h) h.postMessage(String(m));
+    }catch(_){}
+  }
+  function isPw(el){
+    return el&&el.nodeType===1&&el.localName==='input'&&(el.getAttribute('type')||'').toLowerCase()==='password';
+  }
+  function qualifies(el){
+    if(!isPw(el)||el.disabled||el.readOnly) return false;
+    var ac=(el.getAttribute('autocomplete')||'').toLowerCase();
+    if(ac.indexOf('new-password')>=0) return true;
+    if(ac.indexOf('current-password')>=0) return false;
+    var form=el.form;
+    if(!form) return false;
+    var pws=form.querySelectorAll('input[type="password" i]');
+    return pws.length===2&&pws[1]===el;
+  }
+  function removeOffer(){
+    try{ if(host&&host.parentNode) host.parentNode.removeChild(host); }catch(_){}
+    host=null; field=null;
+  }
+  function place(){
+    try{
+      if(!host||!field||!field.isConnected){ removeOffer(); return; }
+      var r=field.getBoundingClientRect();
+      if(!r.width&&!r.height){ removeOffer(); return; }
+      host.style.setProperty('top',Math.round(r.bottom+4)+'px','important');
+      host.style.setProperty('left',Math.round(Math.max(4,r.left))+'px','important');
+    }catch(_){}
+  }
+  function fillAll(pw,target){
+    var scope=target.form||null,list=[],fields;
+    fields=scope?scope.querySelectorAll('input'):[target];
+    for(var i=0;i<fields.length;i++){
+      var f=fields[i];
+      if(!isPw(f)||f.disabled||f.readOnly) continue;
+      var ac=(f.getAttribute('autocomplete')||'').toLowerCase();
+      if(ac.indexOf('current-password')>=0&&f!==target) continue;
+      list.push(f);
+    }
+    if(list.indexOf(target)<0) list.push(target);
+    var n=0,d=Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype,'value');
+    for(var j=0;j<list.length&&j<4;j++){
+      var el=list[j];
+      try{
+        if(d&&d.set) d.set.call(el,pw); else el.value=pw;
+        var ev;
+        try{ ev=new InputEvent('input',{bubbles:true,composed:true,inputType:'insertReplacementText',data:null}); }
+        catch(_){ ev=new Event('input',{bubbles:true}); }
+        el.dispatchEvent(ev);
+        el.dispatchEvent(new Event('change',{bubbles:true}));
+        n++;
+      }catch(_){}
+    }
+    return n>0;
+  }
+  function arm(target){
+    try{ delete W.__horeyeusPasswordReceiver; }catch(_){}
+    if(timer){ W.clearTimeout(timer); timer=0; }
+    var used=false;
+    var receiver=function(pw){
+      try{
+        if(used||typeof pw!=='string'||pw.length<8||pw.length>256) return false;
+        used=true;
+        try{ delete W.__horeyeusPasswordReceiver; }catch(_){ W.__horeyeusPasswordReceiver=undefined; }
+        if(timer){ W.clearTimeout(timer); timer=0; }
+        return fillAll(pw,target);
+      }catch(_){ return false; }
+    };
+    W.__horeyeusPasswordReceiver=receiver;
+    timer=W.setTimeout(function(){
+      timer=0; used=true;
+      try{ if(W.__horeyeusPasswordReceiver===receiver) delete W.__horeyeusPasswordReceiver; }catch(_){}
+    },60000);
+  }
+  function show(el){
+    removeOffer();
+    field=el;
+    host=D.createElement('div');
+    host.setAttribute('style','all:initial!important;position:fixed!important;top:0!important;left:0!important;z-index:2147483647!important;display:block!important;');
+    var sr=host.attachShadow({mode:'closed'});
+    var st=D.createElement('style');
+    st.textContent='button{font:12px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#1d1d1f;background:#f5f5f7;'+
+      'border:1px solid #8a8a8f;border-radius:6px;padding:5px 9px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.25)}'+
+      'button:hover,button:focus-visible{background:#e8e8ec}'+
+      '@media (prefers-color-scheme:dark){button{color:#f2f2f4;background:#2c2c30;border-color:#6a6a70}button:hover,button:focus-visible{background:#3a3a40}}';
+    var b=D.createElement('button');
+    b.type='button';
+    b.textContent='Use a strong password';
+    b.setAttribute('aria-label','Use a strong password');
+    // keep focus in the field, so that clicking does not blur it (which would remove this button)
+    b.addEventListener('mousedown',function(e){ e.preventDefault(); },false);
+    b.addEventListener('click',function(e){
+      e.preventDefault();
+      var target=field;
+      if(!target) return;
+      arm(target);
+      post('password-generate:'+JSON.stringify({length:20,symbols:true}));
+      removeOffer();
+    },false);
+    sr.appendChild(st);
+    sr.appendChild(b);
+    D.documentElement.appendChild(host);
+    place();
+  }
+  D.addEventListener('focusin',function(e){
+    try{
+      var t=e.target;
+      if(qualifies(t)) show(t); else if(host&&t!==field) removeOffer();
+    }catch(_){}
+  },true);
+  D.addEventListener('focusout',function(e){
+    try{ if(field&&e.target===field) removeOffer(); }catch(_){}
+  },true);
+  W.addEventListener('scroll',place,{capture:true,passive:true});
+  W.addEventListener('resize',place,{passive:true});
+}catch(_){}
+})();)JS";
+}
+
 }  // namespace horeyeus

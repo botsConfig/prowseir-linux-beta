@@ -221,5 +221,17 @@ static int run_scripts_tests() {
         CHECK(m.find("innerHTML") == std::string::npos && m.find("fetch(") == std::string::npos && m.find("postMessage") == std::string::npos, "markdown sends and shows nothing");
         for (unsigned char c : m) CHECK(c < 0x80, "markdown script is ASCII only");
     }
+    // ---- A100 strong password offer ----
+    {
+        const std::string o = new_password_offer_js();
+        CHECK(o.rfind("(function(){", 0) == 0 && o.find("__horeyeusPwOffer") != std::string::npos, "password offer: IIFE with guard");
+        for (const char* x : {"new-password", "current-password", "pws.length===2&&pws[1]===el", "Use a strong password", "attachShadow({mode:'closed'})",
+                              "password-generate:'+JSON.stringify({length:20,symbols:true})", "__horeyeusPasswordReceiver", "'focusin'", "'focusout'", "getOwnPropertyDescriptor",
+                              "new Event('change'", "e.preventDefault()", "setTimeout(function(){", "60000"})
+            CHECK(o.find(x) != std::string::npos, std::string("password offer has ") + x);
+        CHECK(o.find(".value") == std::string::npos || o.find(".value;") == std::string::npos, "password offer never reads a field value");
+        CHECK(o.find(".submit(") == std::string::npos && o.find("requestSubmit") == std::string::npos && o.find(".focus(") == std::string::npos, "password offer never submits or focuses");
+        for (unsigned char c : o) CHECK(c < 0x80, "password offer script is ASCII only");
+    }
     return 0;
 }
