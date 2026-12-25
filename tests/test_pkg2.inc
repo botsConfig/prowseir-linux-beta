@@ -324,6 +324,21 @@ static int run_pkg2_round2_tests() {
         CHECK(pkg2_has(html2, "<option value=\"120\" selected>120%</option>"), "B66: a hand-set zoom stays selectable");
     }
 
+    // ---- B38: ask where to save downloads ----
+    {
+        horeyeus::UserConfig fresh;
+        CHECK(!fresh.ask_download_location, "B38: ask_download_location defaults to false");
+        horeyeus::UserConfig a;
+        a.ask_download_location = true;
+        horeyeus::UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.ask_download_location, "B38: ask_download_location round-trips");
+        const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+        CHECK(pkg2_has(html, "Ask where to save each file") && pkg2_has(html, "data-post=\"cfg_ask_download\" onchange"), "B38: the toggle is in General, off by default");
+        const std::string html2 = horeyeus::build_settings_page_html(a, em, "general", &pm);
+        CHECK(pkg2_has(html2, "data-post=\"cfg_ask_download\" checked"), "B38: the toggle follows the saved value");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

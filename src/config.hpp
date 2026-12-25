@@ -246,6 +246,7 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool ask_download_location = false; // ask where to save each download (Settings -> General)
 
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
@@ -995,6 +996,8 @@ struct UserConfig {
             } else if (k == "search_keywords") {
                 std::string text = unescape_config_line(v);
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
+            } else if (k == "ask_download_location") {
+                ask_download_location = (v == "1" || v == "true" || v == "on");
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1072,6 +1075,7 @@ struct UserConfig {
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
+            << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1160,6 +1164,7 @@ struct UserConfig {
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
+            << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << beta.export_text();
     }
 };
