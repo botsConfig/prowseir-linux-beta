@@ -1484,4 +1484,90 @@ try{
 })();)JS";
 }
 
+// ==================== A92: PRINT ONLY THE SELECTION ====================
+// Prints the selected content alone. Evaluates to false when nothing is selected, else to true once the
+// print has been started. The selection is cloned into a hidden, sandboxed same-origin iframe
+// (allow-same-origin and allow-modals only, so no script can run in it); scripts, frames, plugins,
+// form controls, event-handler attributes, srcdoc, javascript: URLs and style/link/base/meta elements
+// are removed from the clone first. The iframe is removed after printing (afterprint, with a 2 minute
+// fallback). Top frame only.
+inline std::string print_selection_js() {
+    return R"JS((function(){
+try{
+  var W=window,D=document;
+  if(W.top!==W) return false;
+  var sel=W.getSelection&&W.getSelection();
+  if(!sel||sel.rangeCount<1||sel.isCollapsed||!String(sel.toString()).trim()) return false;
+  if(W.__horeyeusPrintSel) return true;
+  var frags=[];
+  for(var i=0;i<sel.rangeCount&&i<20;i++){ try{ frags.push(sel.getRangeAt(i).cloneContents()); }catch(_){} }
+  if(!frags.length) return false;
+  W.__horeyeusPrintSel=true;
+  var DROP={script:1,style:1,link:1,base:1,meta:1,iframe:1,frame:1,frameset:1,object:1,embed:1,applet:1,noscript:1,template:1,
+    form:1,input:1,button:1,select:1,textarea:1,audio:1,video:1,canvas:1,svg:1,math:1,dialog:1,title:1,head:1};
+  var URLATTR={href:1,src:1,action:1,formaction:1,poster:1,data:1,background:1,'xlink:href':1};
+  function clean(root){
+    var all=root.querySelectorAll('*');
+    for(var i=all.length-1;i>=0;i--){
+      var el=all[i];
+      if(!el.parentNode) continue;
+      if(DROP[el.localName]===1){ el.parentNode.removeChild(el); continue; }
+      var attrs=el.attributes;
+      for(var a=attrs.length-1;a>=0;a--){
+        var name=attrs[a].name.toLowerCase(),val=String(attrs[a].value);
+        if(name.indexOf('on')===0||name==='srcdoc'||name==='ping'){ el.removeAttribute(attrs[a].name); continue; }
+        if(URLATTR[name]===1&&/^\s*(javascript|vbscript|data:text)/i.test(val.replace(/[\u0000-\u0020]+/g,''))) el.removeAttribute(attrs[a].name);
+      }
+    }
+  }
+  var ifr=D.createElement('iframe');
+  ifr.setAttribute('sandbox','allow-same-origin allow-modals');
+  ifr.setAttribute('aria-hidden','true');
+  ifr.setAttribute('tabindex','-1');
+  ifr.setAttribute('style','position:fixed!important;right:0!important;bottom:0!important;width:0!important;height:0!important;border:0!important;visibility:hidden!important;');
+  var finished=false;
+  function cleanup(){
+    if(finished) return;
+    finished=true;
+    try{ if(ifr.parentNode) ifr.parentNode.removeChild(ifr); }catch(_){}
+    W.__horeyeusPrintSel=false;
+  }
+  ifr.addEventListener('load',function(){
+    try{
+      var idoc=ifr.contentDocument,iw=ifr.contentWindow;
+      if(!idoc||!iw||!idoc.body){ cleanup(); return; }
+      var base=idoc.createElement('base');
+      base.setAttribute('href',D.baseURI);
+      idoc.head.appendChild(base);
+      var st=idoc.createElement('style');
+      st.textContent='body{margin:0;font:12pt/1.5 Georgia,"Times New Roman",serif;color:#000;background:#fff}'+
+        'img{max-width:100%;height:auto}pre{white-space:pre-wrap}a{color:inherit}';
+      idoc.head.appendChild(st);
+      for(var f=0;f<frags.length;f++){
+        var wrap=idoc.createElement('div');
+        wrap.appendChild(idoc.importNode(frags[f],true));
+        clean(wrap);
+        idoc.body.appendChild(wrap);
+      }
+      iw.addEventListener('afterprint',cleanup);
+      W.setTimeout(cleanup,120000);
+      var imgs=idoc.images,pending=0,fired=false;
+      function go(){
+        if(fired) return;
+        fired=true;
+        try{ iw.focus(); iw.print(); }catch(_){ cleanup(); }
+      }
+      for(var k=0;k<imgs.length;k++){
+        if(!imgs[k].complete){ pending++; imgs[k].addEventListener('load',function(){ if(--pending<=0) go(); }); imgs[k].addEventListener('error',function(){ if(--pending<=0) go(); }); }
+      }
+      if(!pending) go(); else W.setTimeout(go,2000);
+    }catch(_){ cleanup(); }
+  });
+  ifr.srcdoc='<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>';
+  D.documentElement.appendChild(ifr);
+  return true;
+}catch(_){ return false; }
+})();)JS";
+}
+
 }  // namespace horeyeus

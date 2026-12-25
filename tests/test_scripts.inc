@@ -196,5 +196,15 @@ static int run_scripts_tests() {
         CHECK(s.find("innerHTML") == std::string::npos && u.find("innerHTML") == std::string::npos, "text fragment scripts use no innerHTML");
         for (unsigned char c : u + s) CHECK(c < 0x80, "text fragment scripts are ASCII only");
     }
+    // ---- A92 print only the selection ----
+    {
+        const std::string p = print_selection_js();
+        for (const char* x : {"sel.isCollapsed", "return false", "cloneContents", "sandbox", "allow-same-origin allow-modals", "script:1", "iframe:1", "name.indexOf('on')===0", "srcdoc",
+                              "javascript|vbscript", "afterprint", "removeChild(ifr)", "iw.print()", "__horeyeusPrintSel"})
+            CHECK(p.find(x) != std::string::npos, std::string("print selection has ") + x);
+        CHECK(p.find("allow-scripts") == std::string::npos, "print selection frame cannot run scripts");
+        CHECK(p.find("innerHTML") == std::string::npos && p.find("document.write") == std::string::npos, "print selection uses no innerHTML or document.write");
+        for (unsigned char c : p) CHECK(c < 0x80, "print selection script is ASCII only");
+    }
     return 0;
 }
