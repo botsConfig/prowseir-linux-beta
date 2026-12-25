@@ -2256,6 +2256,10 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Check spelling while I type", "Uses dictionaries installed on this computer. Nothing is sent anywhere.",
                         "spell check spelling dictionary typo language writing",
                         settings_switch("cfg_spell", cfg.spell_check, "Check spelling while I type"))
+        << settings_row("Offer to fill address forms", "Adds Fill address to the page menu. The address you save stays on this computer and is filled only when you choose it.",
+                        "autofill address forms fill name street phone email",
+                        settings_switch("cfg_autofill", cfg.autofill_enabled, "Offer to fill address forms") +
+                            "<a class=\"btn btn-sm\" href=\"horeyeus://passwords/\">Edit address&hellip;</a>")
         << settings_row("Spelling languages", "Language codes separated by commas, like en_US, de_DE. Empty uses the language of Prowseir.",
                         "spell check spelling languages dictionary codes en_US de_DE",
                         "<input id=\"cfg-spell-langs\" class=\"ctl-mid\" type=\"text\" spellcheck=\"false\" placeholder=\"en_US\" value=\"" +

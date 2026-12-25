@@ -555,6 +555,28 @@ static int run_pkg2_round2_tests() {
         CHECK(n == 1, "B50: one Open all control per folder (not for the top level)");
     }
 
+    // ---- A53: autofill setting ----
+    {
+        using horeyeus::UserConfig;
+        UserConfig fresh;
+        CHECK(!fresh.autofill_enabled && fresh.autofill_profile.empty(), "A53: autofill is off with no address by default");
+        CHECK(UserConfig::valid_autofill_profile("") && UserConfig::valid_autofill_profile("{\"name\":\"A B\",\"city\":\"Oslo\"}") && !UserConfig::valid_autofill_profile("name=x") &&
+                  !UserConfig::valid_autofill_profile("{\"a\":\"b\nc\"}") && !UserConfig::valid_autofill_profile("{" + std::string(9000, 'x') + "}"),
+              "A53: only a one-line JSON object is accepted");
+        UserConfig a;
+        a.autofill_enabled = true;
+        a.autofill_profile = "{\"name\":\"Ann\",\"street\":\"1 Main St\"}";
+        UserConfig b;
+        b.import_config_text(a.export_config_text());
+        CHECK(b.autofill_enabled && b.autofill_profile == a.autofill_profile, "A53: both fields round-trip");
+        UserConfig c;
+        c.import_config_text("autofill_profile=not json\nautofill_enabled=1\n");
+        CHECK(c.autofill_enabled && c.autofill_profile.empty(), "A53: a bad profile in the file is dropped");
+        const std::string html = horeyeus::build_settings_page_html(a, em, "browsing", &pm);
+        { UserConfig r = a; r.reset_to_defaults(); CHECK(!r.autofill_enabled && r.autofill_profile == a.autofill_profile, "A53: Reset settings turns autofill off but keeps the saved address"); }
+        CHECK(pkg2_has(html, "Offer to fill address forms") && pkg2_has(html, "data-post=\"cfg_autofill\" checked") && pkg2_has(html, "horeyeus://passwords/"), "A53: the toggle is in the settings");
+    }
+
     fs::remove_all(dir, ec);
     return 0;
 }

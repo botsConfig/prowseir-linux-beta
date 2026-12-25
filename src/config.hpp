@@ -248,6 +248,8 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool autofill_enabled = false;    // offer "Fill address" on forms (Settings -> Writing); off by default
+    std::string autofill_profile;     // the saved address as one JSON object (the passwords page, Addresses); "" = none
     bool adblock_enabled = false;     // block ads and trackers with the filter list below (never downloads a list itself)
     std::string filter_list_path;     // "" or the absolute path of an EasyList-format file the user downloaded
     bool spell_check = true;                  // check spelling in text fields with dictionaries installed on this computer
@@ -336,6 +338,15 @@ struct UserConfig {
         return valid_filter_list_path(filter_list_path) && std::filesystem::is_regular_file(path_from_utf8(filter_list_path), ec);
     }
 
+    static constexpr size_t kMaxAutofillProfile = 8192;
+    // "" (no address) or a one-line JSON object text. Only the shape is checked here; the page and the filler read the fields.
+    static bool valid_autofill_profile(const std::string& s) {
+        if (s.empty()) return true;
+        if (s.size() > kMaxAutofillProfile || s.front() != '{' || s.back() != '}') return false;
+        for (unsigned char c : s) if (c < 0x20 || c == 0x7F) return false;
+        return true;
+    }
+
     // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
     // Kept: the per-run bridge token, the first-run flag, the installed reskins and the reskin vote bookkeeping (these are
     // not settings). Bookmarks, history, passwords and extensions live in other files and are not touched. The caller
@@ -348,6 +359,7 @@ struct UserConfig {
         fresh.beta.vote_consent = beta.vote_consent;
         fresh.beta.vote_id = beta.vote_id;
         fresh.beta.voted = beta.voted;
+        fresh.autofill_profile = autofill_profile;  // the saved address is data, not a setting
         *this = fresh;
     }
 
@@ -1085,6 +1097,11 @@ struct UserConfig {
                 adblock_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "filter_list_path") {
                 filter_list_path = valid_filter_list_path(v) ? v : "";
+            } else if (k == "autofill_enabled") {
+                autofill_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "autofill_profile") {
+                const std::string text = unescape_config_line(v);
+                autofill_profile = valid_autofill_profile(text) ? text : "";
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1168,6 +1185,8 @@ struct UserConfig {
             << "spell_check_languages=" << spell_check_languages << "\n"
             << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
             << "filter_list_path=" << filter_list_path << "\n"
+            << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
+            << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1262,6 +1281,8 @@ struct UserConfig {
             << "spell_check_languages=" << spell_check_languages << "\n"
             << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
             << "filter_list_path=" << filter_list_path << "\n"
+            << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
+            << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
             << beta.export_text();
     }
 };
