@@ -733,6 +733,7 @@ struct FindUi {
     bool from_selection = false;  // the text came from the page selection: the label shows the number only
     bool seeding = false;         // the field is being filled from the selection, not typed into
     unsigned searches = 0;        // counts find_in_page calls, so a late selection never replaces a newer search
+    GtkWidget* select_on_count = nullptr;  // the field, when its new text has to be selected again after the count
 };
 FindUi g_find;
 
@@ -742,6 +743,12 @@ void find_ui_refresh() {
         : g_find.from_selection ? find_seed::count_only_text(g_find.counted, g_find.total)
         : find_label_text(g_find.counted, g_find.current, g_find.total);
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_find.count_label), label.c_str());
+}
+
+// Selects the whole find text, so that typing replaces it. WebKit takes this selection away when it selects a match.
+void find_select_text(GtkWidget* entry) {
+    if (gtk_window_get_focus(reinterpret_cast<GtkWindow*>(gtk_widget_get_toplevel(entry))) == entry)
+        gtk_editable_select_region(reinterpret_cast<GtkEditable*>(entry), 0, -1);
 }
 
 void ensure_find_signals(WebKitFindController* fc) {
@@ -759,6 +766,7 @@ void ensure_find_signals(WebKitFindController* fc) {
         else if (g_find.current < 1) g_find.current = 1;
         else if (g_find.current > total) g_find.current = total;
         find_ui_refresh();
+        if (GtkWidget* entry = std::exchange(g_find.select_on_count, nullptr)) find_select_text(entry);
     };
     horeyeus_signal_connect(fc, "found-text", reinterpret_cast<GCallback>(on_count), nullptr);
     horeyeus_signal_connect(fc, "counted-matches", reinterpret_cast<GCallback>(on_count), nullptr);
@@ -8198,11 +8206,14 @@ void BrowserApp::answer_site_mode_bar(const std::string& mode) {
 // ==================== FIND IN PAGE BAR (Ctrl+F) ====================
 
 void BrowserApp::open_find_bar() {
-    gtk_widget_show_all(find_bar_);
-    gtk_widget_grab_focus(find_entry_);
-    gtk_editable_select_region(reinterpret_cast<GtkEditable*>(find_entry_), 0, -1);
-    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;  // goudp:// apps get no page scripts
-    // The words selected on the page become the search text. The bar is open already; the selection arrives later.
+    auto show = [this]() {
+        gtk_widget_show_all(find_bar_);
+        gtk_widget_grab_focus(find_entry_);
+        gtk_editable_select_region(reinterpret_cast<GtkEditable*>(find_entry_), 0, -1);
+    };
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return show();  // goudp:// apps get no page scripts
+    // The words selected on the page become the search text. They are asked for before the field takes the focus: selecting
+    // the old text in the field makes WebKit drop the page's selection. The answer arrives after the bar is open.
     BrowserTab* tab = current_tab_;
     WebKitWebView* view = tab->web_view;
     const gchar* shown = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(find_entry_));
@@ -8221,9 +8232,10 @@ void BrowserApp::open_find_bar() {
         g_find.from_selection = true;
         g_find.last_text.clear();  // a new search, also when the field already held these words
         find_in_page(seed, true, false);
-        if (gtk_window_get_focus(reinterpret_cast<GtkWindow*>(window_)) == find_entry_)
-            gtk_editable_select_region(reinterpret_cast<GtkEditable*>(find_entry_), 0, -1);
+        g_find.select_on_count = find_entry_;
+        find_select_text(find_entry_);
     });
+    show();
 }
 
 void BrowserApp::close_find_bar() {
@@ -8245,6 +8257,7 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
     if (!fc) return;
     ensure_find_signals(fc);
     ++g_find.searches;
+    g_find.select_on_count = nullptr;
     if (g_find.case_btn) g_find.opts.match_case = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(g_find.case_btn)) != 0;
     if (text.empty()) {
         webkit_find_controller_search_finish(fc);
