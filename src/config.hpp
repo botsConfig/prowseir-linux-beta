@@ -272,6 +272,7 @@ struct UserConfig {
     bool spell_check = true;                  // check spelling in text fields with dictionaries installed on this computer
     std::string spell_check_languages;        // "" = the interface language; else a comma list like "en_US,de_DE" (see sanitize_spell_languages)
     std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
+    std::string startup_pages;        // pages opened at start-up, one address per line (startup_pages.hpp); "" = startup_url
     bool ask_download_location = false; // ask where to save each download (Settings -> General)
     bool remember_downloads = false;    // keep the downloads list after closing (download_log.hpp)
     mutable bool remember_downloads_synced = false;  // its value at the last read or write of config.ini (see save)
@@ -1279,6 +1280,9 @@ struct UserConfig {
                 remember_downloads = (v == "1" || v == "true" || v == "on");
             } else if (k == "startup_url") {
                 startup_url = valid_startup_url(v) ? v : "";
+            } else if (k == "startup_pages") {
+                const std::string text = unescape_config_line(v);
+                startup_pages = text.size() <= 32768 ? text : "";  // each line is checked when it is read
             } else if (k == "spell_check") {
                 spell_check = !(v == "0" || v == "false" || v == "off");
             } else if (k == "spell_check_languages") {
@@ -1397,6 +1401,7 @@ struct UserConfig {
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "remember_downloads=" << (remember_downloads ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
+            << "startup_pages=" << escape_config_line(startup_pages) << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
             << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
@@ -1527,6 +1532,7 @@ struct UserConfig {
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "remember_downloads=" << (keep_downloads ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
+            << "startup_pages=" << escape_config_line(startup_pages) << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
             << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"

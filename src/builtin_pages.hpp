@@ -19,6 +19,7 @@
 #include "page_art.hpp"
 #include "privacy_checkup.hpp"
 #include "start_tiles.hpp"
+#include "startup_pages.hpp"
 #include "engagement.hpp"
 #include "search_presets.hpp"
 #include "gtk_icons.hpp"
@@ -2357,13 +2358,6 @@ document.addEventListener('DOMContentLoaded',()=>{
                                                 : UserConfig::custom_search_problem(cfg.custom_search_url)) + "</p>")
             << settings_row("New tabs open", "What a new tab shows", "new tab page blank start homepage",
                             settings_choice("cfg_newtab", cfg.new_tab_page, {{"home", "Start page"}, {"homepage", "Home page"}, {"blank", "Blank page"}}, "New tabs open"))
-            << settings_row("Reopen tabs from last time", "Opens the tabs you had when you closed Prowseir. Isolated and Tor tabs are never reopened.",
-                            "restore reopen session tabs startup continue last time", settings_switch("cfg_restore_tabs", cfg.restore_tabs, "Reopen tabs from last time"))
-            << settings_row("Open a specific page at start-up", "Leave empty for the usual start. Only http, https and horeyeus:// addresses work.",
-                            "startup start up launch open page specific address url",
-                            "<input id=\"cfg-startup\" class=\"ctl-wide\" type=\"url\" spellcheck=\"false\" placeholder=\"https://example.com/\" value=\"" +
-                                html_escape(UserConfig::valid_startup_url(cfg.startup_url) ? cfg.startup_url : std::string()) + "\" aria-label=\"Start-up page address\">"
-                                "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_startup_url:'+document.getElementById('cfg-startup').value.trim());flashSaved()\">Save</button>")
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>")
             << settings_row("Make Prowseir the default browser", "Links from other programs open in Prowseir. Prowseir asks your system, which may ask you to confirm.",
@@ -2377,7 +2371,8 @@ document.addEventListener('DOMContentLoaded',()=>{
                             "setup set up welcome onboarding first run again wizard tour walkthrough guide",
                             "<a class=\"btn\" href=\"horeyeus://onboarding/\">Set up Prowseir</a>");
     }
-    out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
+    out << "</div>" << startup_pages::card_html(cfg, card_title("power", "When Prowseir starts"), settings_row, settings_switch)
+        << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
         << settings_row("Downloads", "See saved files and progress (" + shortcut_text("Ctrl+J") + ")", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
         << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
                         "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +

@@ -14,6 +14,7 @@
 #include "search_presets.hpp"
 #include "site_modes.hpp"
 #include "start_tiles.hpp"
+#include "startup_pages.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -251,6 +252,14 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
     } else if (is("cfg_newtab:")) {
         const std::string v = msg.substr(11);
         cfg.new_tab_page = (v == "blank" || v == "homepage") ? v : "home";
+        cfg.save();
+    } else if (is("cfg_startup_pages:")) {
+        std::string list;
+        if (msg.size() > 65536 || !startup_pages::read_list(msg.substr(18), list)) {
+            r.toast = "Not saved: an address cannot be used";
+            return r;
+        }
+        startup_pages::store(cfg, list);
         cfg.save();
     } else if (is("cfg_search_custom:")) {
         const std::string u = trimmed(msg.substr(18));
