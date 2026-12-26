@@ -5,6 +5,7 @@
 #include "ai_tiers.hpp"
 #include "config.hpp"
 #include "data_import.hpp"
+#include "did_you_mean.hpp"
 #include "horeyeus_logo_data.hpp"
 #include "horeyeus_mark_data.hpp"
 #include "page_art.hpp"
@@ -229,6 +230,7 @@ inline std::string load_error_page_css() {
 inline std::string build_load_error_page_html(const UserConfig& cfg, const std::string& url, const std::string& reason,
                                               const std::string& typed_text = "", const std::string& engine_name = "",
                                               const std::string& search_url = "") {
+    if (is_pages_request(url)) return pages_html(cfg);  // horeyeus://pages/ reaches this builder like any unknown page
     const auto pal = cfg.palette();
     const LoadErrorInfo err = classify_load_error(reason);
     const bool no_retry = err.cause == "missing-page";
@@ -245,14 +247,16 @@ inline std::string build_load_error_page_html(const UserConfig& cfg, const std::
         << "</style></head><body>"
         << "<main class=\"err\" data-cause=\"" << err.cause << "\">" << art::img(err.art, pal.is_light, 280, 168)
         << "<h1>" << err.heading << "</h1><p>" << err.text << "</p><p class=\"hint\">" << err.hint << "</p>"
-        << "<p class=\"url\">" << esc_url << "</p>"
+        << guess_offer_html(err.cause, url) << "<p class=\"url\">" << esc_url << "</p>"
         << "<div class=\"actions\">";
     // Certificate problems: leaving is the safe action, so "Go back" comes first and is the highlighted one.
     if (cert)
         out << "<button type=\"button\" class=\"btn btn-primary\" id=\"err-back\" "
             << "onclick=\"if(history.length>1)history.back();else location.href='horeyeus://home/'\">Go back</button>";
     if (retry_ok) out << "<a class=\"" << (cert ? "btn" : "btn btn-primary") << "\" id=\"err-retry\" href=\"" << esc_url << "\">Try again</a>";
-    out << "<a class=\"" << (no_retry ? "btn btn-primary" : "btn") << "\" href=\"horeyeus://home/\">Start page</a></div>";
+    out << "<a class=\"" << (no_retry ? "btn btn-primary" : "btn") << "\" href=\"horeyeus://home/\">Start page</a>";
+    if (no_retry) out << "<a class=\"btn\" id=\"err-pages\" href=\"horeyeus://pages/\">All Prowseir pages</a>";
+    out << "</div>";
     if (err.cause == "not-found" && !typed_text.empty() && (search_url.rfind("https://", 0) == 0 || search_url.rfind("http://", 0) == 0))
         out << "<p><a id=\"err-search\" href=\"" << extra_html_escape(search_url) << "\">Search for " << extra_html_escape(typed_text)
             << (engine_name.empty() ? std::string() : " with " + extra_html_escape(engine_name)) << "</a></p>";
