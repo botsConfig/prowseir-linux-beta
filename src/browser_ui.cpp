@@ -20,6 +20,7 @@
 #include "permission_defaults.hpp"
 #include "tools_pages.hpp"
 #include "about_page.hpp"
+#include "tabs_page.hpp"
 #include "ui_data.hpp"  // [data] pure helpers of the data-page wiring
 #include "browser_ui.hpp"
 #include "bookmarks_bulk.hpp"
@@ -920,6 +921,46 @@ std::string life_session_address(BrowserTab* t) {
     const bool lazy = t->web_view && tab_extra(t->web_view).lazy;
     const gchar* vu = t->web_view ? webkit_web_view_get_uri(t->web_view) : nullptr;
     return ui_life::session_address(t->uri, lazy ? t->uri : std::string(), lazy, vu ? vu : "");
+}
+
+// ==================== ALL OPEN TABS (horeyeus://tabs/) ====================
+// The tab the page was last opened from: while the page is read, the shown tab is the page itself.
+uint64_t g_tabs_page_from = 0;
+
+// The rows of the page: the tabs of this window in strip order, without `self`, the tab that shows the page.
+std::vector<tabs_page::TabRow> tabs_page_rows(const std::vector<std::unique_ptr<BrowserTab>>& tabs, const BrowserTab* current,
+                                              const BrowserTab* self, bool whole_tor) {
+    std::vector<tabs_page::TabRow> rows;
+    for (const auto& t : tabs) {
+        if (t.get() == self) continue;
+        tabs_page::TabRow r;
+        r.id = t->tab_id;
+        r.url = life_session_address(t.get());
+        r.kind = tabs_page::classify(r.url, t->isolated, t->tor_enabled || whole_tor, t->udp != nullptr);
+        r.title = !t->custom_title.empty() ? t->custom_title
+                  : r.kind == tabs_page::Kind::Page ? tabs_page::page_name(r.url) : t->title;
+        r.pinned = t->pinned;
+        r.muted = t->muted;
+        r.unloaded = t->web_view && tab_extra(t->web_view).sleeping;
+        r.playing = t->web_view && webkit_web_view_is_playing_audio(t->web_view) != 0;
+        r.current = current == self ? t->tab_id == g_tabs_page_from : t.get() == current;
+        rows.push_back(tabs_page::private_row(std::move(r)));
+    }
+    return rows;
+}
+
+// "All open tabs": selects the tab that already shows the page and builds its list again, else opens one.
+void show_tabs_page(BrowserApp* app, const std::vector<std::unique_ptr<BrowserTab>>& tabs) {
+    const auto shows_page = [](const BrowserTab* t) { return t && t->uri.rfind("horeyeus://tabs", 0) == 0; };
+    const BrowserTab* from = app->active_tab();
+    if (from && !shows_page(from)) g_tabs_page_from = from->tab_id;
+    for (const auto& t : tabs) {
+        if (!shows_page(t.get())) continue;
+        app->select_tab(t.get());
+        app->load_uri_in_tab(t.get(), "horeyeus://tabs/");
+        return;
+    }
+    app->open_tab("horeyeus://tabs/", true);
 }
 // A page with typed-in text (fields changed from their defaults, editable areas) stays loaded.
 const char* memory_saver_unsaved_js() {
@@ -3503,6 +3544,7 @@ void BrowserApp::rebuild_three_dots_menu() {
 
     cat("Tabs");
     add(menu_entry("Tab switcher", key("tab_switcher"), "layout-grid"), false, [this]() { open_tab_switcher(); });
+    add(menu_entry("All open tabs", "", "layout-grid"), false, [this]() { show_tabs_page(this, tabs_); });
     add(menu_entry("Duplicate tab", "", "copy"), false, [this]() { duplicate_current_tab(); });
     add(menu_entry("Split screen", key("split"), "layout-grid", "s"), split_tab_ != nullptr, [this]() { toggle_split_screen(); });
     const bool is_muted = current_tab_ && current_tab_->muted;
@@ -10626,6 +10668,7 @@ void BrowserApp::palette_refill() {
             if (std::find(std::begin(kFirst), std::end(kFirst), id) != std::end(kFirst)) continue;
             bound(id);
         }
+        extra("All open tabs", "layout-grid", [this]() { show_tabs_page(this, tabs_); });
         extra("Duplicate tab", "copy", [this]() { duplicate_current_tab(); });
         extra("Share page", "share", [this]() { share_current_url(); });
         extra("Prowseir AI", "sparkles", [this]() { open_ai_page(); });
@@ -11523,6 +11566,40 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                 app->life_lazy_open_ = false;
                 app->show_status_toast(opened ? "Opened session \"" + name + "\" (" + std::to_string(opened) + " tabs)" : std::string("That session has no tabs to open."), 4000);
             }
+        }
+    } else if (trusted && (msg.rfind("tabs-select:", 0) == 0 || msg.rfind("tabs-close:", 0) == 0 || msg.rfind("tabs-bookmark:", 0) == 0) &&
+               source_uri.rfind("horeyeus://tabs", 0) == 0) {
+        // All open tabs: the numbers only select among this window's tabs; the tab showing the page is never one of them.
+        const auto tab_of = [app, sender](uint64_t id) -> BrowserTab* {
+            for (const auto& t : app->tabs_) if (t->tab_id == id && t.get() != sender) return t.get();
+            return nullptr;
+        };
+        if (msg.rfind("tabs-select:", 0) == 0) {
+            const std::vector<uint64_t> ids = tabs_page::parse_ids(msg.substr(12), 1);
+            if (ids.empty()) return;
+            if (BrowserTab* t = tab_of(ids[0])) app->select_tab(t);
+            else app->load_uri_in_tab(sender, "horeyeus://tabs/");  // that tab is gone: a new list drops its row
+        } else if (msg.rfind("tabs-close:", 0) == 0) {
+            std::vector<BrowserTab*> doomed;  // collect first: closing changes tabs_
+            for (const uint64_t id : tabs_page::parse_ids(msg.substr(11))) if (BrowserTab* t = tab_of(id)) doomed.push_back(t);
+            for (BrowserTab* t : doomed) if (app->tab_alive(t)) app->close_tab(t);
+        } else {
+            const tabs_page::SavePayload save = tabs_page::parse_save_payload(msg.substr(14));
+            if (!save.ok) return;
+            size_t saved = 0, already = 0;
+            for (auto id = save.ids.rbegin(); id != save.ids.rend(); ++id) {  // new bookmarks go first: keeps the list order
+                BrowserTab* t = tab_of(*id);
+                if (!t || t->isolated || t->tor_enabled || t->udp || app->config_.tor_whole_browser) continue;
+                const std::string url = life_session_address(t);
+                if (!is_web_uri(url)) continue;
+                if (app->bookmarks_.find_equivalent(url)) { ++already; continue; }
+                const std::string& title = !t->custom_title.empty() ? t->custom_title : t->title;
+                app->bookmarks_.add_or_update_page(url, title == "New Tab" ? std::string() : title);
+                app->bookmarks_.move_to_folder(url, save.folder);
+                ++saved;
+            }
+            if (saved) app->bookmarks_changed();
+            app->show_status_toast(tabs_page::saved_message(saved, already), 4000);
         }
     } else if (trusted && msg.rfind("cookie-delete:", 0) == 0 && source_uri.rfind("horeyeus://cookies", 0) == 0) {
         // Cookie manager: the site and name only select among the cookies the manager itself lists.
@@ -12998,6 +13075,13 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "sessions") {
         send_html(sessions_html(list_sessions(sessions_dir()), &app->config_));
+        return;
+    }
+    if (host == "tabs") {
+        const BrowserTab* self = nullptr;
+        WebKitWebView* view = webkit_uri_scheme_request_get_web_view(request);
+        for (const auto& t : app->tabs_) if (t->web_view == view) { self = t.get(); break; }
+        send_html(tabs_page::tabs_page_html(tabs_page_rows(app->tabs_, app->current_tab_, self, app->config_.tor_whole_browser), &app->config_));
         return;
     }
     if (host == "shortcuts") {

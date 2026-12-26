@@ -106,7 +106,8 @@ inline const std::vector<std::string>& live_page_messages() {
         "cfg_search_custom:",
         "cfg_clear_cookies_exit:", "cfg_restore_tabs:", "cfg_debuglogs:",
         "site-pref-",
-        "cfg_perm_default:"};
+        "cfg_perm_default:",
+        "tabs-"};
     return k;
 }
 
