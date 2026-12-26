@@ -192,14 +192,14 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         const std::string v = msg.substr(15);
         if (!top_sites::valid_source(v)) return r;  // unknown value: nothing changes
         cfg.home_sites = v;
-        cfg.home_sites_synced.clear();  // chosen here: save() writes it
+        cfg.chosen("home_sites");  // save() writes it
         cfg.save();
         r.pages_changed = true;
     } else if (is("cfg_home_sites_count:")) {
         const std::string v = msg.substr(21);
         if (!top_sites::valid_count(v)) return r;
         cfg.home_sites_count = std::stoi(v);
-        cfg.home_sites_count_synced = 0;
+        cfg.chosen("home_sites_count");
         cfg.save();
         r.pages_changed = true;
     } else if (is("cfg_home_bg:")) {
@@ -312,7 +312,7 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         r.toast = d.empty() ? "Downloads go to the Downloads folder" : "Downloads go to " + d;
     } else if (is("cfg_remember_downloads:")) {
         cfg.remember_downloads = msg.substr(23) == "1";
-        cfg.remember_downloads_synced = !cfg.remember_downloads;  // chosen here, so save() writes it
+        cfg.chosen("remember_downloads");  // so save() writes it
         cfg.save();
         if (download_log::on_switched()) download_log::on_switched()(cfg.remember_downloads);
         if (!cfg.remember_downloads) download_log::forget(data_root);
@@ -321,7 +321,7 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         const std::string v = msg.substr(17);
         if (!history_keep::valid(v)) return r;
         cfg.history_keep = v;
-        cfg.history_keep_synced.clear();  // chosen here, so save() writes it
+        cfg.chosen("history_keep");  // so save() writes it
         cfg.save();
         history_keep::apply(std::filesystem::path(data_root) / "saved_data", v, static_cast<int64_t>(std::time(nullptr)));
     } else if (is("cfg_store_url:") || is("cfg_forum_url:")) {

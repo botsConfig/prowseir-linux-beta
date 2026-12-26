@@ -367,7 +367,8 @@ inline void changed(Window& w, UserConfig& cfg, const std::string& data_root, co
     if (cfg.tor_whole_browser)
         for (const auto& d : list)
             if (!w.keys.count(d.id)) w.never.insert(d.id);
-    cfg.remember_downloads = cfg.remember_downloads_synced = stored_setting(data_root);  // the switch shows the truth
+    cfg.remember_downloads = stored_setting(data_root);  // the switch shows the truth
+    cfg.adopt("remember_downloads");
     std::set<uint64_t> skip = private_ids;
     skip.insert(w.never.begin(), w.never.end());
     save(data_root, list, skip, w, may_write(cfg));
