@@ -143,9 +143,9 @@ static int run_b2_08_tests() {
     fs::remove(older, ec);
 
     {
-        const fs::path own = horeyeus::UserConfig::config_path();  // in the throwaway profile of the test run
-        const bool had = fs::exists(own, ec);
         horeyeus::UserConfig cfg;
+        const fs::path own = cfg.config_path();  // in the throwaway profile of the test run
+        const bool had = fs::exists(own, ec);
         cfg.release_seen = "9.9.9-1";
         horeyeus::keybinds::Keymap keys;
         horeyeus::site_modes::Rules rules;
