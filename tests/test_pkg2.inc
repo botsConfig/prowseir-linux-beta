@@ -443,7 +443,12 @@ static int run_pkg2_round2_tests() {
         using horeyeus::UserConfig;
         UserConfig fresh;
         CHECK(!fresh.adblock_enabled && fresh.filter_list_path.empty(), "A40: blocking is off and no list is set by default");
-        CHECK(UserConfig::valid_filter_list_path("/home/me/easylist.txt") && !UserConfig::valid_filter_list_path("") && !UserConfig::valid_filter_list_path("relative/list.txt") &&
+#if defined(_WIN32)
+        const std::string abs_list = "C:\\Users\\me\\easylist.txt";
+#else
+        const std::string abs_list = "/home/me/easylist.txt";
+#endif
+        CHECK(UserConfig::valid_filter_list_path(abs_list) && !UserConfig::valid_filter_list_path("") && !UserConfig::valid_filter_list_path("relative/list.txt") &&
                   !UserConfig::valid_filter_list_path("/a\nb") && !UserConfig::valid_filter_list_path(std::string(1100, '/')),
               "A40: only an absolute one-line path is accepted");
         const fs::path list = dir / "easylist.txt";
