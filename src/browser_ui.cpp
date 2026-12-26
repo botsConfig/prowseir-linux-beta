@@ -14,6 +14,7 @@
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
+#include "find_seed.hpp"
 #include "ui_keys.hpp"
 #include "ui_sugg.hpp"
 #include "site_prefs.hpp"
@@ -729,13 +730,25 @@ struct FindUi {
     WebKitWebView* last_view = nullptr;
     unsigned current = 0, total = 0;
     bool counted = false;  // [keys] find fix: false until WebKit has reported the number of matches for the last search
+    bool from_selection = false;  // the text came from the page selection: the label shows the number only
+    bool seeding = false;         // the field is being filled from the selection, not typed into
+    unsigned searches = 0;        // counts find_in_page calls, so a late selection never replaces a newer search
+    GtkWidget* select_on_count = nullptr;  // the field, when its new text has to be selected again after the count
 };
 FindUi g_find;
 
 void find_ui_refresh() {
     if (!g_find.count_label) return;
-    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_find.count_label),
-                       g_find.last_text.empty() ? "" : find_label_text(g_find.counted, g_find.current, g_find.total).c_str());
+    const std::string label = g_find.last_text.empty() ? std::string()
+        : g_find.from_selection ? find_seed::count_only_text(g_find.counted, g_find.total)
+        : find_label_text(g_find.counted, g_find.current, g_find.total);
+    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_find.count_label), label.c_str());
+}
+
+// Selects the whole find text, so that typing replaces it. WebKit takes this selection away when it selects a match.
+void find_select_text(GtkWidget* entry) {
+    if (gtk_window_get_focus(reinterpret_cast<GtkWindow*>(gtk_widget_get_toplevel(entry))) == entry)
+        gtk_editable_select_region(reinterpret_cast<GtkEditable*>(entry), 0, -1);
 }
 
 void ensure_find_signals(WebKitFindController* fc) {
@@ -753,6 +766,7 @@ void ensure_find_signals(WebKitFindController* fc) {
         else if (g_find.current < 1) g_find.current = 1;
         else if (g_find.current > total) g_find.current = total;
         find_ui_refresh();
+        if (GtkWidget* entry = std::exchange(g_find.select_on_count, nullptr)) find_select_text(entry);
     };
     horeyeus_signal_connect(fc, "found-text", reinterpret_cast<GCallback>(on_count), nullptr);
     horeyeus_signal_connect(fc, "counted-matches", reinterpret_cast<GCallback>(on_count), nullptr);
@@ -8192,9 +8206,36 @@ void BrowserApp::answer_site_mode_bar(const std::string& mode) {
 // ==================== FIND IN PAGE BAR (Ctrl+F) ====================
 
 void BrowserApp::open_find_bar() {
-    gtk_widget_show_all(find_bar_);
-    gtk_widget_grab_focus(find_entry_);
-    gtk_editable_select_region(reinterpret_cast<GtkEditable*>(find_entry_), 0, -1);
+    auto show = [this]() {
+        gtk_widget_show_all(find_bar_);
+        gtk_widget_grab_focus(find_entry_);
+        gtk_editable_select_region(reinterpret_cast<GtkEditable*>(find_entry_), 0, -1);
+    };
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return show();  // goudp:// apps get no page scripts
+    // The words selected on the page become the search text. They are asked for before the field takes the focus: selecting
+    // the old text in the field makes WebKit drop the page's selection. The answer arrives after the bar is open.
+    BrowserTab* tab = current_tab_;
+    WebKitWebView* view = tab->web_view;
+    const gchar* shown = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(find_entry_));
+    const std::string opened_with = shown ? shown : "";
+    const unsigned searches = g_find.searches;
+    eval_js_text(view, ui_fix4::selection_js(), [this, tab, view, opened_with, searches](WebKitWebView*, bool has, std::string raw) {
+        const std::string seed = has ? find_seed::seed_from_selection(raw) : std::string();
+        if (seed.empty() || current_tab_ != tab || tab->web_view != view || !gtk_widget_is_visible(find_bar_)) return;
+        const gchar* now = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(find_entry_));
+        if (searches != g_find.searches || !now || opened_with != now) return;  // typed or searched meanwhile: that stays
+        // The selection is the match this open bar has just highlighted: nothing new to search for.
+        if (view == g_find.last_view && find_seed::same_search(seed, g_find.last_text, g_find.opts.match_case)) return;
+        g_find.seeding = true;
+        gtk_entry_set_text(reinterpret_cast<GtkEntry*>(find_entry_), seed.c_str());
+        g_find.seeding = false;
+        g_find.from_selection = true;
+        g_find.last_text.clear();  // a new search, also when the field already held these words
+        find_in_page(seed, true, false);
+        g_find.select_on_count = find_entry_;
+        find_select_text(find_entry_);
+    });
+    show();
 }
 
 void BrowserApp::close_find_bar() {
@@ -8215,6 +8256,8 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
     WebKitFindController* fc = webkit_web_view_get_find_controller(current_tab_->web_view);
     if (!fc) return;
     ensure_find_signals(fc);
+    ++g_find.searches;
+    g_find.select_on_count = nullptr;
     if (g_find.case_btn) g_find.opts.match_case = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(g_find.case_btn)) != 0;
     if (text.empty()) {
         webkit_find_controller_search_finish(fc);
@@ -8233,11 +8276,12 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
         webkit_find_controller_search_next(fc);
         g_find.current = find_step_index(g_find.current, g_find.total, true);
     } else if (next || prev) {
-        webkit_find_controller_search(fc, text.c_str(), flags, 1000);
+        // A fresh "previous" (closed bar, other tab) searches backwards; next / previous set the direction themselves later.
+        webkit_find_controller_search(fc, text.c_str(), prev ? flags | kFindBackwards : flags, 1000);
         g_find.last_text = text;
         g_find.last_flags = flags;
         g_find.last_view = current_tab_->web_view;
-        g_find.current = 1;
+        g_find.current = prev ? static_cast<unsigned>(-1) : 1;  // -1: "found-text" clamps it to the last match
         g_find.total = 0;  // "found-text" fills it in
         g_find.counted = false;
     }
@@ -9575,6 +9619,12 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "back") { if (wv) { go_step_view_ = wv; webkit_web_view_go_back(wv); } }
     else if (id == "forward") { if (wv) { go_step_view_ = wv; webkit_web_view_go_forward(wv); } }
     else if (id == "find") open_find_bar();
+    else if (id == "find_next" || id == "find_prev") {  // F3 / Shift+F3: the focus stays where it is
+        const gchar* t = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(find_entry_));
+        const find_seed::Step step = find_seed::step_for(id, t && *t);
+        if (step == find_seed::Step::OpenBar) open_find_bar();
+        else { gtk_widget_show_all(find_bar_); find_in_page(t, step == find_seed::Step::Next, step == find_seed::Step::Previous); }
+    }
     else if (id == "palette") toggle_palette();
     else if (id == "bookmark") toggle_bookmark_current_page();
     else if (id == "downloads") open_downloads_page();
@@ -10499,7 +10549,7 @@ const char* palette_action_icon(const std::string& id) {
         {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
         {"reopen_tab", "rotate-cw"}, {"reopen_window", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
         {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
-        {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"clear_data", "trash"}, {"view_source", "code"}, {"history", "clock"},
+        {"find", "search"}, {"find_next", "search"}, {"find_prev", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"clear_data", "trash"}, {"view_source", "code"}, {"history", "clock"},
         {"mute", "volume-x"}, {"print", "printer"}, {"settings", "sliders"}, {"menu", "ellipsis-vertical"},
         {"split", "layout-grid"}, {"ai_panel", "sparkles"}, {"zoom_in", "zoom-in"}, {"zoom_out", "zoom-in"}, {"zoom_reset", "zoom-in"},
         {"fullscreen", "layout-grid"}, {"devtools", "terminal"}};
@@ -11105,6 +11155,8 @@ gboolean BrowserApp::on_cmd_key_press(GtkWidget*, GdkEvent* event, gpointer data
 }
 
 void BrowserApp::on_find_changed(GtkEntry* entry, gpointer data) {
+    if (g_find.seeding) return;  // filled from the selection: open_find_bar searches
+    g_find.from_selection = false;
     const gchar* t = gtk_entry_get_text(entry);
     static_cast<BrowserApp*>(data)->find_in_page(t ? t : "", true, false);
 }
