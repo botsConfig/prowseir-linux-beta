@@ -12,6 +12,7 @@ namespace horeyeus {
 inline bool close_anyway(GtkWidget* window, const std::string& heading, const std::string& detail) {
     GtkWidget* dlg = window ? gtk_dialog_new() : nullptr;
     if (!dlg) return true;
+    gtk_widget_set_name(dlg, "ext-dialog");  // the theme's panel colors: the heading is unreadable on a plain dialog
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "Downloads still running");
     gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window));
     gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
