@@ -711,7 +711,6 @@ inline std::string build_history_page_dated_html(const std::vector<HistoryEntry>
 .hist-menu{position:relative}.hist-menu>summary{list-style:none}.hist-menu>summary::-webkit-details-marker{display:none}.hist-menu>summary::after{content:"";width:6px;height:6px;margin-top:-3px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg)}
 .hist-list{position:absolute;right:0;top:calc(100% + 4px);z-index:6;display:grid;gap:4px;min-width:176px;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--e2)}.hist-list .btn{justify-content:flex-start}
 .hist-tips{margin:0 0 12px}.hist-tips>summary{cursor:pointer;width:max-content}.hist-tips>div{margin-top:4px}
-#hist-clear:disabled:hover{background:transparent;color:var(--danger);border-color:var(--border)}
 )HCSS"
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"

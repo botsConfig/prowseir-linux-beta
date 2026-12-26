@@ -135,6 +135,8 @@ static int run_b1_11_tests() {
         const std::string none = hy::build_history_page_html({}, cfg);
         CHECK(has(none, "id=\"hist-exp\" hidden>") && has(none, "id=\"hist-exp-off\" disabled>Export</button>"), "empty history: Export is disabled");
         CHECK(has(none, "aria-controls=\"hist-ask\" disabled onclick="), "empty history: Clear history is disabled");
+        const size_t del_hover = none.find(".btn-del:hover,"), del_off = none.find(".btn-del:disabled,.btn-danger:disabled{background:transparent;color:var(--fg)");
+        CHECK(del_hover != std::string::npos && del_off != std::string::npos && del_off > del_hover, "a disabled danger button is not red, also under the pointer");
         CHECK(has(none, "Pages you visit show up here. Isolated and Tor tabs are never recorded.") && has(none, ">0 pages</span>"), "empty state text");
     }
     return 0;
