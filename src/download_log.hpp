@@ -1,7 +1,8 @@
 #pragma once
 // The downloads list kept across restarts (Settings -> General, off by default): <data root>/downloads.tsv, one
 // download per line, readable by its owner only. Downloads of isolated and Tor tabs are never written. Every window
-// is its own process with its own list: a save reads the file again and keeps the lines other windows wrote.
+// is its own process with its own list: a save reads the setting and the file again, keeps the lines other windows
+// wrote and never brings back a row another window removed.
 
 #include "config.hpp"
 #include "platform.hpp"
@@ -145,13 +146,17 @@ inline std::vector<Entry> parse(const std::string& text) {
     return out;
 }
 
+inline std::string line_of(const Entry& e) {
+    return e.key + "\t" + escape(e.item.status) + "\t" + std::to_string(e.pid) + "\t" + std::to_string(e.item.bytes) + "\t" +
+           escape(e.item.filename) + "\t" + escape(clean_address(e.item.url)) + "\t" + escape(e.item.dest_path) + "\n";
+}
+
 // The file contents; at most kMaxEntries lines and kMaxFileBytes, the oldest (first) go first.
 inline std::string serialize(const std::vector<Entry>& entries) {
     std::vector<std::string> lines;
     size_t size = 0;
     for (auto it = entries.rbegin(); it != entries.rend() && lines.size() < kMaxEntries; ++it) {
-        std::string line = it->key + "\t" + escape(it->item.status) + "\t" + std::to_string(it->pid) + "\t" + std::to_string(it->item.bytes) +
-                           "\t" + escape(it->item.filename) + "\t" + escape(clean_address(it->item.url)) + "\t" + escape(it->item.dest_path) + "\n";
+        std::string line = line_of(*it);
         if (size + line.size() > kMaxFileBytes) break;
         size += line.size();
         lines.push_back(std::move(line));
@@ -261,9 +266,35 @@ struct FolderLock {
     FolderLock& operator=(const FolderLock&) = delete;
 };
 
+struct Window {
+    Keys keys;                                // every key this window has loaded or written
+    std::map<std::string, std::string> seen;  // key -> its line as this window last read or wrote it
+    std::set<std::string> gone;               // rows another window removed: maybe still on this screen, not written again
+    std::set<uint64_t> never;                 // downloads first seen while whole-browser Tor was on: not written later either
+};
+
+// The setting as config.ini says now: every window is a process, and another one may have switched it.
+inline bool stored_setting(const std::string& data_root) {
+    UserConfig on_disk;
+    on_disk.load((std::filesystem::path(data_root) / "config.ini").string());
+    return on_disk.remember_downloads;
+}
+
+inline void remove_files(const std::string& data_root) {
+    std::error_code ec;
+    std::filesystem::remove(path(data_root), ec);
+    std::filesystem::remove(std::filesystem::path(path(data_root).string() + ".tmp"), ec);
+}
+
+inline void forget(const std::string& data_root) {
+    const FolderLock lock(data_root);  // not between another window's read of the setting and its write
+    remove_files(data_root);
+}
+
 struct Loaded {
     std::vector<DownloadItemInfo> items;
     Keys keys;
+    std::map<std::string, std::string> seen;
 };
 
 inline Loaded load(const std::string& data_root, uint64_t first_id) {
@@ -273,49 +304,53 @@ inline Loaded load(const std::string& data_root, uint64_t first_id) {
     Loaded out;
     for (Entry& e : from_text(read_file(path(data_root)), first_id, alive)) {
         out.keys[e.item.id] = e.key;
+        out.seen[e.key] = line_of(e);
         out.items.push_back(std::move(e.item));
     }
     return out;
 }
 
-// known_keys holds every key this window has loaded or written. With add_new false nothing new or changed is written
-// (whole-browser Tor): only the lines this window cleared are taken out.
+// Writes this window's list. With the setting off in config.ini nothing is written and the file goes. Else a row is
+// kept when the file still has it, or this window added or changed it since it last read or wrote the file; a row
+// this window removed is taken out. With add_new false (whole-browser Tor) rows are only ever taken out.
 inline bool save(const std::string& data_root, const std::vector<DownloadItemInfo>& items, const std::set<uint64_t>& private_ids,
-                 Keys& known_keys, bool add_new = true) {
+                 Window& w, bool add_new = true) {
     std::error_code ec;
     std::filesystem::create_directories(data_root, ec);
     const FolderLock lock(data_root);
     const std::filesystem::path file = path(data_root);
+    const std::vector<Entry> rows = entries_of(items, private_ids, w.keys, platform::current_pid());
+    if (!stored_setting(data_root)) {
+        for (const auto& e : rows) w.seen[e.key] = line_of(e);  // on screen only: not written if it comes back on
+        remove_files(data_root);
+        return true;
+    }
     const std::vector<Entry> before = parse(read_file(file));
-    const std::vector<Entry> own = entries_of(items, private_ids, known_keys, platform::current_pid());
-    std::set<std::string> known;
-    for (const auto& k : known_keys) known.insert(k.second);
+    std::set<std::string> stored, listed, removed;
+    for (const auto& e : before) stored.insert(e.key);
+    std::vector<Entry> own;
+    for (const auto& e : rows) {
+        listed.insert(e.key);
+        const auto last = w.seen.find(e.key);
+        if (last != w.seen.end() && last->second == line_of(e) && !stored.count(e.key)) w.gone.insert(e.key);
+        else own.push_back(e);
+    }
+    for (const auto& k : w.keys)
+        if (!listed.count(k.second)) removed.insert(k.second);
     std::vector<Entry> after;
     if (add_new) {
-        after = merge(before, own, known);
+        after = merge(before, own, removed);
+        for (const auto& e : own) { w.seen[e.key] = line_of(e); w.gone.erase(e.key); }
     } else {
-        std::set<std::string> listed;
-        for (const auto& e : own) listed.insert(e.key);
         for (const auto& e : before)
-            if (!known.count(e.key) || listed.count(e.key)) after.push_back(e);
+            if (!removed.count(e.key)) after.push_back(e);
         if (after.size() == before.size()) return true;
     }
     if (after.empty() && !std::filesystem::exists(file, ec)) return true;
     return platform::write_private_file(file, serialize(after));
 }
 
-inline void forget(const std::string& data_root) {
-    std::error_code ec;
-    std::filesystem::remove(path(data_root), ec);
-    std::filesystem::remove(std::filesystem::path(path(data_root).string() + ".tmp"), ec);
-}
-
 // ==================== ONE WINDOW ====================
-struct Window {
-    Keys keys;
-    std::set<uint64_t> never;  // downloads first seen while whole-browser Tor was on: not written later either
-};
-
 // At the start of a window: the saved list comes back, or (setting off) any leftover file goes.
 inline void open(Window& w, const UserConfig& cfg, const std::string& data_root, std::vector<DownloadItemInfo>& list, uint64_t& next_id) {
     if (!cfg.remember_downloads) { forget(data_root); return; }
@@ -323,24 +358,42 @@ inline void open(Window& w, const UserConfig& cfg, const std::string& data_root,
     next_id += l.items.size();
     list = std::move(l.items);
     w.keys = std::move(l.keys);
+    w.seen = std::move(l.seen);
 }
 
 // After every change of the list's state (not the progress ticks).
-inline void changed(Window& w, const UserConfig& cfg, const std::string& data_root, const std::vector<DownloadItemInfo>& list,
+inline void changed(Window& w, UserConfig& cfg, const std::string& data_root, const std::vector<DownloadItemInfo>& list,
                     const std::set<uint64_t>& private_ids) {
     if (cfg.tor_whole_browser)
         for (const auto& d : list)
             if (!w.keys.count(d.id)) w.never.insert(d.id);
-    if (!cfg.remember_downloads) return;
+    cfg.remember_downloads = cfg.remember_downloads_synced = stored_setting(data_root);  // the switch shows the truth
     std::set<uint64_t> skip = private_ids;
     skip.insert(w.never.begin(), w.never.end());
-    save(data_root, list, skip, w.keys, may_write(cfg));
+    save(data_root, list, skip, w, may_write(cfg));
 }
 
-// Set by the window: called when the setting is switched on, so the list on screen is saved without waiting for the
+// The switch was used in this window. Off (called before the file goes): note what other windows had removed. On:
+// the rows on this screen are saved again, except those.
+inline void switched(Window& w, bool on, const std::string& data_root) {
+    if (on) {
+        for (auto it = w.seen.begin(); it != w.seen.end();)
+            it = w.gone.count(it->first) ? std::next(it) : w.seen.erase(it);
+        return;
+    }
+    const FolderLock lock(data_root);
+    std::error_code ec;
+    if (!std::filesystem::exists(path(data_root), ec)) return;
+    std::set<std::string> stored;
+    for (const auto& e : parse(read_file(path(data_root)))) stored.insert(e.key);
+    for (const auto& s : w.seen)
+        if (!stored.count(s.first)) w.gone.insert(s.first);
+}
+
+// Set by the window: called when the switch is used, so switching on saves the list on screen without waiting for the
 // next download.
-inline std::function<void()>& on_turned_on() {
-    static std::function<void()> f;
+inline std::function<void(bool)>& on_switched() {
+    static std::function<void(bool)> f;
     return f;
 }
 

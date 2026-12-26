@@ -121,15 +121,20 @@ static int run_b1_08_tests() {
         CHECK(upd.size() == 1 && upd[0].item.status == "completed", "the own state replaces the saved one");
     }
 
-    // ---- file: two windows, clearing, permissions ----
+    // ---- file: clearing, permissions ----
+    const std::string config = (root_path / "config.ini").string();
+    const auto set_stored = [&config](bool on) {
+        horeyeus::UserConfig cfg;
+        cfg.load(config);
+        cfg.remember_downloads = on;
+        cfg.remember_downloads_synced = !on;  // a choice, as apply_setting makes it
+        cfg.save(config);
+    };
+    set_stored(true);
     {
-        dl::Keys a, b;
+        dl::Window a, c;
         CHECK(dl::save(root, {}, {}, a) && !fs::exists(dl::path(root)), "nothing to keep, no file");
-        CHECK(dl::save(root, {item(1, "completed", "from-a")}, {}, a), "window A saves");
-        CHECK(dl::save(root, {item(2, "completed", "from-b")}, {}, b), "window B saves");  // its own id: one test process, one pid
-        const std::string other = dl::read_file(dl::path(root));
-        CHECK(other.find("from-a") != std::string::npos && other.find("from-b") != std::string::npos && dl::parse(other).size() == 2,
-              "saving in one window keeps what another wrote");
+        CHECK(dl::save(root, {item(1, "completed", "mine")}, {}, a), "saves");
 #if !defined(_WIN32)
         struct stat sb{};
         CHECK(::stat(dl::path(root).c_str(), &sb) == 0 && (sb.st_mode & 0777) == 0600, "only the user can read the file");
@@ -139,7 +144,6 @@ static int run_b1_08_tests() {
 
         // Another window's line has a key this one does not know.
         std::ofstream(dl::path(root), std::ios::binary) << "999999-1\tcompleted\t0\t5\ttheirs\thttps://x.example/\t/p\n";
-        dl::Keys c;
         CHECK(dl::save(root, {item(1, "completed", "mine")}, {}, c) && dl::parse(dl::read_file(dl::path(root))).size() == 2, "both are kept");
         CHECK(dl::save(root, {}, {}, c), "clear");
         const auto left = dl::parse(dl::read_file(dl::path(root)));
@@ -154,11 +158,98 @@ static int run_b1_08_tests() {
         CHECK(made.size() == 2 && made[0].key != made[1].key, "keys stay unique");
     }
 
+    // ---- two windows on one file ----
+    {
+        const auto names = [&root] {
+            std::string out;
+            for (const auto& e : dl::parse(dl::read_file(dl::path(root)))) out += e.item.filename + " ";
+            return out;
+        };
+        struct Win { dl::Window w; Items list; uint64_t next = 1; };
+        horeyeus::UserConfig cfg;
+        cfg.remember_downloads = true;
+        const auto seed = [&](Win& a, Win& b) {
+            set_stored(true);
+            dl::forget(root);
+            dl::Window first;
+            dl::save(root, {item(1, "completed", "r1"), item(2, "completed", "r2"), item(3, "failed: x", "r3")}, {}, first);
+            dl::open(a.w, cfg, root, a.list, a.next);
+            b.next = 100;  // one test process: ids keep the two windows' new keys apart
+            dl::open(b.w, cfg, root, b.list, b.next);
+        };
+        {
+            Win a, b;
+            seed(a, b);
+            set_stored(false);
+            dl::switched(a.w, false, root);
+            dl::forget(root);
+            CHECK(dl::save(root, b.list, {}, b.w) && !fs::exists(dl::path(root)), "off means off in every window");
+            b.list.push_back(item(b.next++, "completed", "later"));
+            horeyeus::UserConfig stale = cfg;
+            dl::changed(b.w, stale, root, b.list, {});
+            CHECK(!fs::exists(dl::path(root)) && !stale.remember_downloads, "also for a new download there, and its switch follows");
+            set_stored(true);
+            CHECK(dl::save(root, b.list, {}, b.w) && !fs::exists(dl::path(root)), "old rows do not return when it is switched on elsewhere");
+        }
+        {
+            Win a, b;
+            seed(a, b);
+            a.list.erase(a.list.begin() + 1);
+            dl::save(root, a.list, {}, a.w);
+            b.list.push_back(item(b.next++, "completed", "r4"));
+            dl::save(root, b.list, {}, b.w);
+            CHECK(names() == "r1 r3 r4 ", "a row removed in one window stays removed");
+            dl::save(root, b.list, {}, b.w);
+            CHECK(names() == "r1 r3 r4 ", "and still does at the next save");
+            dl::switched(b.w, false, root);
+            dl::forget(root);
+            dl::switched(b.w, true, root);
+            dl::save(root, b.list, {}, b.w);
+            CHECK(names() == "r1 r3 r4 ", "switching off and on there does not bring it back");
+        }
+        {
+            Win a, b;
+            seed(a, b);
+            a.list.clear();
+            dl::save(root, a.list, {}, a.w);
+            CHECK(dl::save(root, b.list, {}, b.w) && fs::exists(dl::path(root)) && names().empty(), "cleared in one window stays cleared");
+        }
+        {
+            Win a, b;
+            seed(a, b);
+            a.list.erase(a.list.begin());
+            dl::save(root, a.list, {}, a.w);
+            b.list[2].status = "completed";
+            dl::save(root, b.list, {}, b.w);
+            const auto left = dl::parse(dl::read_file(dl::path(root)));
+            CHECK(left.size() == 2 && names() == "r2 r3 " && left[1].item.status == "completed", "a change is written, a removed row is not");
+        }
+    }
+
+    // ---- config.ini: a window with an old value does not switch it back ----
+    {
+        set_stored(true);
+        horeyeus::UserConfig old_window;
+        old_window.load(config);
+        set_stored(false);
+        old_window.default_zoom = 1.25;
+        old_window.save(config);
+        CHECK(!dl::stored_setting(root), "an unrelated save keeps the newer choice");
+        set_stored(true);
+        horeyeus::UserConfig reset;
+        reset.load(config);
+        reset.reset_to_defaults();
+        reset.save(config);
+        CHECK(!dl::stored_setting(root), "Reset settings to defaults switches it off");
+    }
+
     // ---- one window: start, changes, whole-browser Tor, switching off ----
     {
         dl::forget(root);
+        set_stored(true);
         horeyeus::UserConfig cfg;
-        cfg.remember_downloads = true;
+        cfg.load(config);
+        cfg.tor_whole_browser = false;  // left on in the file by the may_write cases above
         dl::Window w;
         Items list{item(1, "completed", "kept"), item(2, "failed: x", "broke"), item(3, "completed", "secret")};
         dl::changed(w, cfg, root, list, {3});
@@ -183,15 +274,15 @@ static int run_b1_08_tests() {
 
         horeyeus::keybinds::Keymap km;
         horeyeus::site_modes::Rules sr;
-        int saved_now = 0;
-        dl::on_turned_on() = [&saved_now] { ++saved_now; };
+        int ons = 0, offs = 0;
+        dl::on_switched() = [&ons, &offs](bool now) { ++(now ? ons : offs); };
         const auto on = horeyeus::port::apply_setting("cfg_remember_downloads:1", cfg, km, sr, root);
-        CHECK(on.handled && cfg.remember_downloads && on.toast == "Downloads will be remembered" && saved_now == 1,
-              "switching on saves the list at once");
+        CHECK(on.handled && cfg.remember_downloads && on.toast == "Downloads will be remembered" && ons == 1 && offs == 0,
+              "switching on tells the window at once");
         const auto off = horeyeus::port::apply_setting("cfg_remember_downloads:0", cfg, km, sr, root);
         CHECK(off.handled && !cfg.remember_downloads && off.toast == "Downloads will not be remembered" && !fs::exists(dl::path(root)),
               "switching off deletes the saved list");
-        dl::on_turned_on() = nullptr;
+        dl::on_switched() = nullptr;
 
         std::ofstream(dl::path(root), std::ios::binary) << "1-1\tcompleted\t0\t5\tn\t\t/p\n";
         dl::Window idle;

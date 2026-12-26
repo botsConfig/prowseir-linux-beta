@@ -271,6 +271,7 @@ struct UserConfig {
     std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
     bool ask_download_location = false; // ask where to save each download (Settings -> General)
     bool remember_downloads = false;    // keep the downloads list after closing (download_log.hpp)
+    mutable bool remember_downloads_synced = false;  // its value at the last read or write of config.ini (see save)
 
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
@@ -429,6 +430,7 @@ struct UserConfig {
         fresh.beta.voted = beta.voted;
         fresh.autofill_profile = autofill_profile;  // the saved address is data, not a setting
         *this = fresh;
+        remember_downloads_synced = true;  // a reset is a choice made here: save() writes it
     }
 
     // ---- Start page: removed top sites (hidden_top_sites) ----
@@ -1421,12 +1423,22 @@ struct UserConfig {
         std::ostringstream ss;
         ss << in.rdbuf();
         import_config_text(ss.str());
+        remember_downloads_synced = remember_downloads;
     }
 
     void save(const std::string& override_path = "") const {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
+        // Every window is a process and writes the whole file: a downloads switch used in another window stays unless
+        // it was changed here, or a window would turn remembering back on with its old value.
+        bool keep_downloads = remember_downloads;
+        if (remember_downloads == remember_downloads_synced && std::filesystem::exists(p, ec)) {
+            UserConfig on_disk;
+            on_disk.load(p);
+            keep_downloads = on_disk.remember_downloads;
+        }
+        remember_downloads_synced = remember_downloads;
         // The file holds a postal address, search keywords and start-up address: write it privately.
         // On Linux/macOS the content goes to a sibling file created owner-only (0600), then replaces
         // config.ini by rename, so it is never readable by others, even briefly, and an old 0644 file
@@ -1500,7 +1512,7 @@ struct UserConfig {
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
-            << "remember_downloads=" << (remember_downloads ? "1" : "0") << "\n"
+            << "remember_downloads=" << (keep_downloads ? "1" : "0") << "\n"
             << "startup_url=" << startup_url << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
