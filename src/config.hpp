@@ -254,6 +254,7 @@ struct UserConfig {
     bool confirm_close_tabs = true;   // ask before closing a window that has several tabs
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
+    std::string home_pins;            // the user's own start page tiles, one per line: address TAB name (start_tiles.hpp)
     bool show_tips = true;            // one short tip under the start page search box; "Hide tips" turns it off
     std::string hidden_home_cards;    // start page cards the user hid with "Hide this card": ids tools, driftline, progress, extensions; comma list
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
@@ -429,6 +430,7 @@ struct UserConfig {
         fresh.beta.vote_id = beta.vote_id;
         fresh.beta.voted = beta.voted;
         fresh.autofill_profile = autofill_profile;  // the saved address is data, not a setting
+        fresh.home_pins = home_pins;  // so are the own sites on the start page
         *this = fresh;
     }
 
@@ -1254,6 +1256,9 @@ struct UserConfig {
                 force_dark_web = (v == "1" || v == "true" || v == "on");
             } else if (k == "hidden_top_sites") {
                 hidden_top_sites = sanitize_hidden_top_sites(unescape_config_line(v));
+            } else if (k == "home_pins") {
+                const std::string text = unescape_config_line(v);
+                home_pins = text.size() <= 32768 ? text : "";  // each line is checked when it is read (start_tiles::parse)
             } else if (k == "show_tips") {
                 show_tips = !(v == "0" || v == "false" || v == "off");
             } else if (k == "hidden_home_cards") {
@@ -1380,6 +1385,7 @@ struct UserConfig {
             << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "home_pins=" << escape_config_line(home_pins) << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
@@ -1498,6 +1504,7 @@ struct UserConfig {
             << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "home_pins=" << escape_config_line(home_pins) << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"

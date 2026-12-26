@@ -107,7 +107,8 @@ inline const std::vector<std::string>& live_page_messages() {
         "cfg_clear_cookies_exit:", "cfg_restore_tabs:", "cfg_debuglogs:",
         "site-pref-",
         "cfg_perm_default:",
-        "tabs-"};
+        "tabs-",
+        "top-site-hide:"};  // the tile is hidden in the page; a reload would take its 5 second Undo away
     return k;
 }
 

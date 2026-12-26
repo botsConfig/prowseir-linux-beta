@@ -18,6 +18,7 @@
 #include "page_style.hpp"
 #include "page_art.hpp"
 #include "privacy_checkup.hpp"
+#include "start_tiles.hpp"
 #include "engagement.hpp"
 #include "search_presets.hpp"
 #include "gtk_icons.hpp"
@@ -1303,6 +1304,16 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 .tile-x{position:absolute;top:-6px;right:6px;display:grid;place-items:center;width:20px;height:20px;border-radius:999px;background:var(--panel);border:1px solid var(--border);color:var(--muted);font-size:14px;line-height:1;cursor:pointer;opacity:0}
 .tile:hover .tile-x,.tile:focus-within .tile-x{opacity:1}.tile-x:hover,.tile-x:focus-visible{color:var(--fg);border-color:var(--accent)}
 .layout-board .tile-x{top:50%;right:12px;margin-top:-10px}
+.tile-btn{position:absolute;top:-8px;left:0;display:grid;place-items:center;width:24px;height:24px;border-radius:999px;background:var(--panel);border:1px solid var(--border);color:var(--muted);cursor:pointer;opacity:0}
+.tile-btn .ni{width:14px;height:14px}.tile-own .tile-btn{left:auto;right:0}
+.tile-x{top:-8px;right:0;width:24px;height:24px}
+.tile:hover .tile-btn,.tile:focus-within .tile-btn{opacity:1}.tile-btn:hover,.tile-btn:focus-visible{color:var(--fg);border-color:var(--accent)}
+@media(hover:none){.tile-x,.tile-btn{opacity:1}}
+.layout-board .tile-x{margin-top:-12px}.layout-board .tile-btn{top:50%;left:auto;right:40px;margin-top:-12px}.layout-board .tile-own .tile-btn{right:12px}
+.tile-add{padding:0;border:0;background:transparent;font:400 12px/1.5 var(--font);cursor:pointer}.tile-add .tile-icon{border-style:dashed;color:var(--muted)}
+.sites-none{margin-top:24px;text-align:center}.hl .sites-none{margin-top:0;text-align:left}.sites-none .btn{margin-top:12px}
+.site-form{flex:0 0 100%;grid-column:1/-1;width:100%;margin-top:8px;text-align:left}.site-form .card{max-width:480px;margin:0 auto}.hl .site-form .card{margin:0}
+.site-form label{display:block;margin:12px 0 4px}.site-form p{margin:4px 0 0}.site-form .actions{margin-top:16px}.site-err{color:var(--danger);font-size:13px}.site-err:empty{display:none}
 .toast a{color:var(--accent);font-weight:600;cursor:pointer}
 .home-cards{display:grid;grid-template-columns:1fr;gap:16px;margin-top:40px;align-items:start}
 @media(min-width:960px){.home-cards{grid-template-columns:1fr 1fr}}
@@ -1344,6 +1355,9 @@ function tsHide(x){const tile=x.closest('.tile'),host=x.dataset.host||'';if(!til
  if(msg)msg.textContent=host;if(bar)bar.hidden=false;
  clearTimeout(tsTimer);tsTimer=setTimeout(()=>{if(bar)bar.hidden=true;if(tsLast){tsLast.tile.remove();tsLast=null;}},5000);}
 function tsUndo(){if(!tsLast)return;clearTimeout(tsTimer);tsLast.tile.hidden=false;tsPost(tsLast.host,true);tsLast=null;const bar=document.getElementById('tile-undo');if(bar)bar.hidden=true;}
+)HOME"
+        << start_tiles::script()
+        << R"HOME(
 document.addEventListener('click',e=>{const x=e.target&&e.target.closest?e.target.closest('.tile-x'):null;if(x){e.preventDefault();e.stopPropagation();tsHide(x);return;}
  const u=e.target&&e.target.closest?e.target.closest('#tile-undo-btn'):null;if(u){e.preventDefault();tsUndo();}},true);
 // Keyboard use of the start page: Tab reaches every top site and tool row, the arrow keys, Home and End move between them, Enter opens one.
@@ -1412,20 +1426,43 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         std::ostringstream tiles;
         size_t n = 0;
         std::vector<std::string> seen;
-        auto add_tile = [&](const std::string& url, const std::string& label, bool bookmarked = false) {
+        const std::vector<start_tiles::Tile> own = start_tiles::parse(cfg.home_pins);  // the user's own sites come first
+        std::set<std::string> own_hosts;  // no automatic tile for a site the user already keeps
+        for (const auto& t : own) own_hosts.insert(UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(t.url)));
+        own_hosts.erase(std::string());
+        auto is_own = [&](const std::string& url) {
+            return own_hosts.count(UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(url))) > 0;
+        };
+        // `pin` is the place of an own site in its list, -1 for an automatic tile.
+        auto add_tile = [&](const std::string& url, const std::string& label, bool bookmarked = false, int pin = -1) {
             const bool ico = bookmarked && bookmark_has_icon(icon_hosts, url);
             // Bookmarks and history are user data: never turn executable schemes into links.
             const std::string target = normalize_browser_input(url, cfg);
             const std::string host = UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(url));
-            tiles << "<a class=\"tile\" tabindex=\"0\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"><span class=\"tile-icon" << (ico ? " has-ico" : "") << "\" aria-hidden=\"true\">"
-                  << html_escape(favicon_letter(label)) << (ico ? bookmark_icon_img(url) : std::string()) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span>"
-                  << (host.empty() ? std::string() : "<span class=\"tile-x\" role=\"button\" tabindex=\"0\" data-host=\"" + html_escape(host) + "\" aria-label=\"Remove from top sites\" title=\"Remove from top sites\">&times;</span>")
-                  << "</a>";
+            tiles << "<a class=\"tile" << (pin >= 0 ? " tile-own" : "") << "\" tabindex=\"0\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"";
+            if (pin >= 0)
+                tiles << " data-pin-url=\"" << html_escape(url) << "\" data-pin-name=\"" << html_escape(label) << "\" data-pin-i=\"" << pin << "\" data-pin-n=\"" << own.size() << "\"";
+            tiles << "><span class=\"tile-icon" << (ico ? " has-ico" : "") << "\" aria-hidden=\"true\">"
+                  << html_escape(favicon_letter(label)) << (ico ? bookmark_icon_img(url) : std::string()) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span>";
+            if (pin >= 0) {
+                tiles << "<span class=\"tile-btn\" data-pin-act=\"edit\" role=\"button\" tabindex=\"0\" aria-label=\"Edit site: " << html_escape(label)
+                      << "\" title=\"Edit site\">" << page_icon("ellipsis-vertical") << "</span>";
+            } else {
+                const std::string keep = start_tiles::clean_url(url);  // "" for anything that is not a web address
+                if (!keep.empty())
+                    tiles << "<span class=\"tile-btn\" data-pin-act=\"keep\" data-pin-url=\"" << html_escape(keep) << "\" data-pin-name=\"" << html_escape(label)
+                          << "\" role=\"button\" tabindex=\"0\" aria-label=\"Always show this site: " << html_escape(label) << "\" title=\"Always show this site\">"
+                          << page_icon("pin") << "</span>";
+                if (!host.empty())
+                    tiles << "<span class=\"tile-x\" role=\"button\" tabindex=\"0\" data-host=\"" << html_escape(host) << "\" aria-label=\"Remove from top sites\" title=\"Remove from top sites\">&times;</span>";
+            }
+            tiles << "</a>";
             ++n;
         };
+        for (size_t i = 0; i < own.size(); ++i) add_tile(own[i].url, own[i].title, true, static_cast<int>(i));
         for (const auto& page : bm.page_bookmarks()) {
             if (n >= 8) break;
-            if (cfg.is_top_site_hidden(page.url)) continue;  // removed with the x on its tile
+            if (cfg.is_top_site_hidden(page.url) || is_own(page.url)) continue;  // removed with the x on its tile, or an own site
             const std::string label = page.title.empty() ? page.url : page.title;
             seen.push_back(PrivacyManager::extract_site_host(page.url));
             add_tile(page.url, label, true);
@@ -1435,15 +1472,17 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
             for (auto it = hist.rbegin(); it != hist.rend() && n < 8; ++it) {
                 const std::string host = PrivacyManager::extract_site_host(*it);
                 if (host.empty() || std::find(seen.begin(), seen.end(), host) != seen.end()) continue;
-                if (cfg.is_top_site_hidden(host)) continue;
+                if (cfg.is_top_site_hidden(host) || is_own(*it)) continue;
                 seen.push_back(host);
                 add_tile(*it, host);
             }
         }
-        if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << "</nav>"
+        const std::string add_site = own.size() < start_tiles::kMaxTiles ? start_tiles::add_button_html(n > 0, page_icon("plus")) : std::string();
+        // The form is a child of the tile row: a sibling would take a grid cell of its own in the reskin layouts.
+        if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << add_site << start_tiles::form_html() << "</nav>"
                        << "<div id=\"tile-undo\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden><span>Removed</span> <b id=\"tile-undo-msg\"></b> "
                           "<a href=\"#\" id=\"tile-undo-btn\">Undo</a></div>";
-        else out << "<p class=\"hint tiles-empty\">Sites you visit often will show up here.</p>";
+        else out << "<div class=\"sites-none\"><p class=\"hint tiles-empty\">Sites you visit often will show up here.</p>" << add_site << start_tiles::form_html() << "</div>";
     }
 
     const std::string progress = ((eng && cfg.engagement_badges_enabled && !cfg.is_home_card_hidden("progress")) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
