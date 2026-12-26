@@ -256,6 +256,10 @@ struct UserConfig {
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
     std::string home_pins;            // the user's own start page tiles, one per line: address TAB name (start_tiles.hpp)
+    std::string home_sites = "bookmarks";  // what fills the other tiles: bookmarks | visited | own (top_sites.hpp)
+    int home_sites_count = 8;              // how many tiles: 4, 8, 12 or 16
+    mutable std::string home_sites_synced = "bookmarks";  // both at the last read or write of config.ini (see save)
+    mutable int home_sites_count_synced = 8;
     bool show_tips = true;            // one short tip under the start page search box; "Hide tips" turns it off
     std::string hidden_home_cards;    // start page cards the user hid with "Hide this card": ids tools, driftline, progress, extensions; comma list
     std::string release_seen;         // the beta release whose news the user has seen (whats_new.hpp); "" = none
@@ -441,6 +445,8 @@ struct UserConfig {
         fresh.release_seen = release_seen;  // a reset does not announce the same release again
         *this = fresh;
         remember_downloads_synced = true;  // a reset is a choice made here: save() writes it
+        home_sites_synced.clear();         // the same for the start page tiles
+        home_sites_count_synced = 0;
     }
 
     // ---- Start page: removed top sites (hidden_top_sites) ----
@@ -1268,6 +1274,10 @@ struct UserConfig {
             } else if (k == "home_pins") {
                 const std::string text = unescape_config_line(v);
                 home_pins = text.size() <= 32768 ? text : "";  // each line is checked when it is read (start_tiles::parse)
+            } else if (k == "home_sites") {
+                home_sites = (v == "visited" || v == "own") ? v : "bookmarks";
+            } else if (k == "home_sites_count") {
+                home_sites_count = v == "4" ? 4 : v == "12" ? 12 : v == "16" ? 16 : 8;
             } else if (k == "show_tips") {
                 show_tips = !(v == "0" || v == "false" || v == "off");
             } else if (k == "hidden_home_cards") {
@@ -1406,6 +1416,8 @@ struct UserConfig {
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "home_pins=" << escape_config_line(home_pins) << "\n"
+            << "home_sites=" << home_sites << "\n"
+            << "home_sites_count=" << home_sites_count << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "release_seen=" << release_seen << "\n"
@@ -1455,6 +1467,8 @@ struct UserConfig {
         ss << in.rdbuf();
         import_config_text(ss.str());
         remember_downloads_synced = remember_downloads;
+        home_sites_synced = home_sites;
+        home_sites_count_synced = home_sites_count;
     }
 
     void save(const std::string& override_path = "") const {
@@ -1470,6 +1484,17 @@ struct UserConfig {
             keep_downloads = on_disk.remember_downloads;
         }
         remember_downloads_synced = remember_downloads;
+        // The same for the two start page tile settings.
+        std::string keep_sites = home_sites;
+        int keep_sites_count = home_sites_count;
+        if ((home_sites == home_sites_synced || home_sites_count == home_sites_count_synced) && std::filesystem::exists(p, ec)) {
+            UserConfig on_disk;
+            on_disk.load(p);
+            if (home_sites == home_sites_synced) keep_sites = on_disk.home_sites;
+            if (home_sites_count == home_sites_count_synced) keep_sites_count = on_disk.home_sites_count;
+        }
+        home_sites_synced = home_sites;
+        home_sites_count_synced = home_sites_count;
         // The file holds a postal address, search keywords and start-up address: write it privately.
         // On Linux/macOS the content goes to a sibling file created owner-only (0600), then replaces
         // config.ini by rename, so it is never readable by others, even briefly, and an old 0644 file
@@ -1541,6 +1566,8 @@ struct UserConfig {
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
             << "home_pins=" << escape_config_line(home_pins) << "\n"
+            << "home_sites=" << keep_sites << "\n"
+            << "home_sites_count=" << keep_sites_count << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
             << "release_seen=" << release_seen << "\n"

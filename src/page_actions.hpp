@@ -113,7 +113,8 @@ inline const std::vector<std::string>& live_page_messages() {
         "cfg_remember_downloads:",
         "cfg_startup_pages:", "startup-from-tabs",
         "cfg_email_links:",
-        "cfg_release_seen:"};
+        "cfg_release_seen:",
+        "cfg_home_sites"};  // both start page tile rows: the settings page keeps the chosen value
     return k;
 }
 

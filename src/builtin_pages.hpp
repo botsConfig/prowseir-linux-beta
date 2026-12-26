@@ -22,6 +22,7 @@
 #include "start_tiles.hpp"
 #include "startup_pages.hpp"
 #include "whats_new.hpp"
+#include "top_sites.hpp"
 #include "engagement.hpp"
 #include "search_presets.hpp"
 #include "gtk_icons.hpp"
@@ -1424,11 +1425,10 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p>"
         << home_tip_html(cfg, home_next_tip_index()) << "</section>";
 
-    // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
+    // Top sites: the user's own tiles, then bookmarks and visited sites as chosen in Settings (top_sites.hpp).
     if (cfg.home_show_sites) {
         std::ostringstream tiles;
         size_t n = 0;
-        std::vector<std::string> seen;
         const std::vector<start_tiles::Tile> own = start_tiles::parse(cfg.home_pins);  // the user's own sites come first
         std::set<std::string> own_hosts;  // no automatic tile for a site the user already keeps
         for (const auto& t : own) own_hosts.insert(UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(t.url)));
@@ -1463,29 +1463,19 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
             ++n;
         };
         for (size_t i = 0; i < own.size(); ++i) add_tile(own[i].url, own[i].title, true, static_cast<int>(i));
-        for (const auto& page : bm.page_bookmarks()) {
-            if (n >= 8) break;
-            if (cfg.is_top_site_hidden(page.url) || is_own(page.url)) continue;  // removed with the x on its tile, or an own site
-            const std::string label = page.title.empty() ? page.url : page.title;
-            seen.push_back(PrivacyManager::extract_site_host(page.url));
-            add_tile(page.url, label, true);
-        }
-        if (pm) {
-            const auto& hist = pm->history();
-            for (auto it = hist.rbegin(); it != hist.rend() && n < 8; ++it) {
-                const std::string host = PrivacyManager::extract_site_host(*it);
-                if (host.empty() || std::find(seen.begin(), seen.end(), host) != seen.end()) continue;
-                if (cfg.is_top_site_hidden(host) || is_own(*it)) continue;
-                seen.push_back(host);
-                add_tile(*it, host);
-            }
-        }
+        std::vector<top_sites::Site> ranked;  // worked out from the history this window has; nothing is saved
+        if (pm && cfg.home_sites != "own")
+            ranked = top_sites::rank(pm->history(), pm->history_times(), static_cast<int64_t>(std::time(nullptr)), pm->history().size());
+        for (const auto& t : top_sites::choose(cfg.home_sites, static_cast<size_t>(cfg.home_sites_count), own.size(), bm.page_bookmarks(), ranked,
+                                               [&](const std::string& url) { return cfg.is_top_site_hidden(url) || is_own(url); }))
+            add_tile(t.url, t.label, t.bookmarked);
         const std::string add_site = own.size() < start_tiles::kMaxTiles ? start_tiles::add_button_html(n > 0, page_icon("plus")) : std::string();
         // The form is a child of the tile row: a sibling would take a grid cell of its own in the reskin layouts.
         if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << add_site << start_tiles::form_html() << "</nav>"
                        << "<div id=\"tile-undo\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden><span>Removed</span> <b id=\"tile-undo-msg\"></b> "
                           "<a href=\"#\" id=\"tile-undo-btn\">Undo</a></div>";
-        else out << "<div class=\"sites-none\"><p class=\"hint tiles-empty\">Sites you visit often will show up here.</p>" << add_site << start_tiles::form_html() << "</div>";
+        else out << "<div class=\"sites-none\"><p class=\"hint tiles-empty\">"
+                 << (cfg.home_sites == "own" ? "Add the sites you want to see here." : "Sites you visit often will show up here.") << "</p>" << add_site << start_tiles::form_html() << "</div>";
     }
 
     const std::string progress = ((eng && cfg.engagement_badges_enabled && !cfg.is_home_card_hidden("progress")) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
@@ -2028,6 +2018,34 @@ inline std::string logo_card_html(const UserConfig& cfg) {
            "<div class=\"art-grid logo-grid\">" + grid + "</div></div></div>";
 }
 
+// The two rows under "Top sites": what fills the start page tiles and how many there are. The messages do not load the
+// page again, so the script switches the number off and on itself.
+inline std::string home_sites_rows_html(const UserConfig& cfg) {
+    const bool on = cfg.home_show_sites;
+    const bool own = cfg.home_sites == "own";
+    const std::string first = "Turn on Top sites first.";
+    const std::string about_source = "Sites you added yourself always come first.";
+    const std::string about_count = "Sites you added are always all shown, even if there are more.";
+    const std::string unused_count = "Only used when Prowseir fills up the tiles.";
+    std::string source = settings_choice("cfg_home_sites", cfg.home_sites,
+                                         {{"bookmarks", "My bookmarks, then sites I visit most"}, {"visited", "Sites I visit most"}, {"own", "Only sites I added"}},
+                                         "Sites to show");
+    std::string count = settings_choice("cfg_home_sites_count", std::to_string(cfg.home_sites_count),
+                                        {{"4", "4"}, {"8", "8"}, {"12", "12"}, {"16", "16"}}, "Number of sites");
+    const size_t change = source.find("choose(this)");
+    if (change != std::string::npos) source.insert(change + 12, ";homeSitesSource(this)");
+    const size_t width = count.find("ctl-mid");
+    if (width != std::string::npos) count.replace(width, 7, "ctl-short");
+    source.insert(7, std::string(" style=\"width:300px;max-width:100%\"") + (on ? "" : " disabled"));  // 7: after "<select"
+    if (!on || own) count.insert(7, " disabled");
+    return settings_row("Sites to show", on ? about_source : first, "top sites tiles start page bookmarks visited most used own", source) +
+           settings_row("Number of sites", !on ? first : own ? unused_count : about_count, "top sites tiles number how many count start page", count) +
+           "<style>#start-page select:disabled{opacity:.6;cursor:default}</style>"
+           "<script>function homeSitesSource(el){const n=document.querySelector('#start-page [data-post=cfg_home_sites_count]');if(!n)return;"
+           "const own=el.value==='own',d=n.closest('.row').querySelector('.row-desc');n.disabled=own;"
+           "if(d)d.textContent=own?'" + unused_count + "':'" + about_count + "';}</script>";
+}
+
 inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << "<div class=\"card\" id=\"layout\" data-keywords=\"layout tabs toolbar tab position density new tab button\">" << card_title("display", "Layout") << ""
@@ -2042,8 +2060,11 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     o << "</div><div class=\"card\" id=\"start-page\" data-keywords=\"start page home greeting sites tools driftline background picture\">" << card_title("flag", "Start page") << ""
       << settings_row("Greeting", "", "greeting hello start page", settings_switch("cfg_home_show:greeting", cfg.home_show_greeting, "Show the greeting"))
       << settings_row("Tips", "One short tip under the search box", "tips hints start page", settings_switch("cfg_home_show:tips", cfg.show_tips, "Show tips on the start page"))
-      << settings_row("Top sites", "Your bookmarks and recent sites", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"))
-      << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
+      << settings_row("Top sites", "Tiles under the search box", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"));
+#if defined(__linux__) && !defined(__APPLE__)
+    o << home_sites_rows_html(cfg);
+#endif
+    o << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
       << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
       << settings_row("Hidden cards", "Cards you hid with Hide this card on the start page", "hidden cards show restore start page",
                       std::string("<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_show:cards:1');this.disabled=true;flashSaved()\"") +

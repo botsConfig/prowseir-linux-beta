@@ -17,6 +17,7 @@
 #include "site_modes.hpp"
 #include "start_tiles.hpp"
 #include "startup_pages.hpp"
+#include "top_sites.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -186,6 +187,20 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         }
         r.toast = a.message;
         r.pages_changed = true;  // also after a refusal: the form waits for the page to come back
+    } else if (is("cfg_home_sites:")) {
+        const std::string v = msg.substr(15);
+        if (!top_sites::valid_source(v)) return r;  // unknown value: nothing changes
+        cfg.home_sites = v;
+        cfg.home_sites_synced.clear();  // chosen here: save() writes it
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_sites_count:")) {
+        const std::string v = msg.substr(21);
+        if (!top_sites::valid_count(v)) return r;
+        cfg.home_sites_count = std::stoi(v);
+        cfg.home_sites_count_synced = 0;
+        cfg.save();
+        r.pages_changed = true;
     } else if (is("cfg_home_bg:")) {
         const std::string v = msg.substr(12);
         cfg.home_background = v.empty() ? "" : UserConfig::sanitize_hex_color(v, "");
