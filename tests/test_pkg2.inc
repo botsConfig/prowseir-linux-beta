@@ -224,9 +224,10 @@ static int run_pkg2_tests() {
         const std::string html2 = horeyeus::build_onboarding_page_html(on);
         CHECK(pkg2_has(html2, "name=\"restore\" value=\"1\" checked") && pkg2_has(html2, "START_RESTORE=true"), "B6: the box shows a saved choice");
         CHECK(!cfg.restore_tabs, "B6: restore_tabs stays off by default");
-        for (const char* s : {"<kbd>T</kbd></b><span>New tab", "<kbd>L</kbd></b><span>Address bar", "<kbd>K</kbd></b><span>Quick find",
-                              "<kbd>Shift</kbd>+<kbd>T</kbd></b><span>Reopen closed tab", "<kbd>D</kbd></b><span>Bookmark"})
-            CHECK(pkg2_has(html, s), std::string("B19: onboarding lists the shortcut ") + s);
+        const std::pair<const char*, const char*> keys[] = {{"Ctrl+T", "New tab"}, {"Ctrl+L", "Address bar"}, {"Ctrl+K", "Quick find"},
+                                                            {"Ctrl+Shift+T", "Reopen closed tab"}, {"Ctrl+D", "Bookmark"}};
+        for (const auto& k : keys)  // spelled as this platform writes shortcuts
+            CHECK(pkg2_has(html, "<b>" + horeyeus::shortcut_kbd(k.first) + "</b><span>" + k.second), std::string("B19: onboarding lists the shortcut ") + k.first);
         CHECK(pkg2_has(html, "href=\"horeyeus://settings/?tab=shortcuts\"") && pkg2_has(html, "See all shortcuts"), "B19: the link to all shortcuts is there");
     }
 
