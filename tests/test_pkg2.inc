@@ -501,7 +501,7 @@ static int run_pkg2_round2_tests() {
                   pkg2_has(html, "<option value=\"new\">New folder&hellip;</option>") && pkg2_has(html, "<label class=\"muted\" for=\"bm-folder\">Folder</label>"),
               "A29: the Folder field offers the existing folders and a new one");
         CHECK(pkg2_has(html, "const BM_MOVE_MSG='bookmark-move'") && pkg2_has(html, "JSON.stringify({url:at,folder:folder})"), "A29: the move message carries url and folder");
-        CHECK(pkg2_has(html, "onclick=\"bmEdit(this)\">Edit</button>") && pkg2_has(html, "id=\"bm-name\"") && pkg2_has(html, "id=\"bm-url\"") &&
+        CHECK(pkg2_has(html, "onclick=\"bmEdit(this)\">Edit</button>") == horeyeus::bookmarks_bulk::kDrawn && pkg2_has(html, "id=\"bm-name\"") && pkg2_has(html, "id=\"bm-url\"") &&
                   pkg2_has(html, "class=\"btn btn-primary\">Save</button>") && pkg2_has(html, "data-act=\"cancel\">Cancel</button>"),
               "B31: every row has Edit, and the form has name and address fields and Save / Cancel");
         CHECK(pkg2_has(html, "BM_EDIT_MSG='bookmark-edit'") && pkg2_has(html, "JSON.stringify({old_url:d.url,title:"), "B31: the edit message carries old_url, title and url");

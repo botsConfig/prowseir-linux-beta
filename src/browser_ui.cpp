@@ -1998,6 +1998,20 @@ std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
     return out;
 }
 
+// The width a toolbar button needs. GTK says 0 for a hidden widget, which made the bar look wide enough for the buttons
+// it had just hidden: they came back, did not fit, and so on. A hidden button counts with its last visible width.
+int BrowserApp::homebar_fit_width(GtkWidget* w) {
+    constexpr const char* kKey = "homebar-fit-width";
+    if (gtk_widget_get_visible(w)) {
+        gint min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(w, &min_w, &nat_w);
+        g_object_set_data(w, kKey, reinterpret_cast<gpointer>(static_cast<intptr_t>(min_w)));
+        return min_w;
+    }
+    const int last = static_cast<int>(reinterpret_cast<intptr_t>(g_object_get_data(w, kKey)));
+    return last > 0 ? last : 38;
+}
+
 // Hides the buttons of the current tier and brings back the ones a wider window has room for again. Only buttons
 // this function hid itself come back, so a button that is off for another reason (setting, toolbar style) stays off.
 void BrowserApp::apply_homebar_fit() {
@@ -2008,6 +2022,7 @@ void BrowserApp::apply_homebar_fit() {
         const auto took = std::find(homebar_fit_took_.begin(), homebar_fit_took_.end(), w);
         if (rank <= homebar_fit_tier_) {
             if (gtk_widget_get_visible(w)) {
+                homebar_fit_width(w);  // remembers it
                 gtk_widget_hide(w);
                 if (took == homebar_fit_took_.end()) homebar_fit_took_.push_back(w);
             }
@@ -2036,15 +2051,15 @@ void BrowserApp::fit_homebar_to_window() {
     for (GList* k = kids; k; k = k->next) {
         auto* w = static_cast<GtkWidget*>(k->data);
         const bool visible = gtk_widget_get_visible(w);
-        gint min_w = 0, nat_w = 0;
-        gtk_widget_get_preferred_width(w, &min_w, &nat_w);
         const int rank = homebar_fit_rank(w);
         if (rank > 0) {
             const bool taken = std::find(homebar_fit_took_.begin(), homebar_fit_took_.end(), w) != homebar_fit_took_.end();
-            if (visible || taken) extra[rank] += min_w + gap;
+            if (visible || taken) extra[rank] += homebar_fit_width(w) + gap;
             continue;
         }
         if (!visible) continue;
+        gint min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(w, &min_w, &nat_w);
         // The address bar keeps a width one can still read and type in; tabs in the toolbar keep their smallest share.
         if (w == url_entry_) min_w = std::max(static_cast<int>(min_w), px(240)) + 4;
         else if (w == tab_bar_) min_w = px(140);
@@ -3583,7 +3598,7 @@ void BrowserApp::rebuild_three_dots_menu() {
         }
     }
     const bool bm_on = current_tab_ && bookmarks_.find_equivalent(current_tab_->uri) != nullptr;
-    add(menu_entry("Bookmark this page", key("bookmark"), "bookmark", "s"), bm_on, [this]() { toggle_bookmark_current_page(); });
+    add(menu_entry(bm_on ? "Edit bookmark" : "Bookmark this page", key("bookmark"), "bookmark"), false, [this]() { toggle_bookmark_current_page(); });
     const bool site_saved = !cur_host.empty() && privacy_.is_site_saved(cur_host);
     add(menu_entry(cur_host.empty() ? "Save site data (open a site first)" : ("Always save data for " + cur_host), "", "lock", "s"),
         site_saved, [this]() { toggle_save_current_site(); });
@@ -4827,18 +4842,15 @@ void BrowserApp::build_window() {
         static bool asking = false;
         if (asking) return 1;  // a question is already open: a second close request must not close the window
         // Running downloads are asked about first, and that question replaces the one about tabs.
-        if (const auto dl = close_guard::running(app->downloads_, g_download_private); close_guard::must_ask(dl)) {
-            asking = true;
-            const bool closing = close_anyway(app->window_, close_guard::heading(dl), close_guard::detail(dl));
-            asking = false;
-            return closing ? 0 : 1;  // `app` is not used after the dialog: it may be gone by now
-        }
-        if (asking || !app->config_.confirm_close_tabs || app->config_.restore_tabs || app->tabs_.size() < 2) return 0;
+        if (close_guard::must_ask(close_guard::running(app->downloads_, g_download_private)))
+            return app->may_stop_downloads() ? 0 : 1;  // `app` is not used after the dialog: it may be gone by now
+        if (!app->config_.confirm_close_tabs || app->config_.restore_tabs || app->tabs_.size() < 2) return 0;
         asking = true;
         GtkWidget* dlg = gtk_dialog_new();
         gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "Close tabs");
         gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(app->window_));
         gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
+        gtk_window_set_destroy_with_parent(reinterpret_cast<GtkWindow*>(dlg), 1);  // or it keeps the program running after a signal
         gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
         GtkWidget* box = gtk_dialog_get_content_area(reinterpret_cast<GtkDialog*>(dlg));
         GtkWidget* lbl = gtk_label_new(("Close " + std::to_string(app->tabs_.size()) + " tabs?").c_str());
@@ -4849,9 +4861,12 @@ void BrowserApp::build_window() {
         gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), "Close tabs", 2);
         gtk_dialog_set_default_response(reinterpret_cast<GtkDialog*>(dlg), 1);
         gtk_widget_show_all(box);
+        g_object_ref(dlg);  // still valid to destroy below if it went with its window
         const gint answer = gtk_dialog_run(reinterpret_cast<GtkDialog*>(dlg));
-        const bool never_ask = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(again)) != 0;
+        // Without the answer 2 the dialog may be gone together with its check box.
+        const bool never_ask = answer == 2 && gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(again)) != 0;
         gtk_widget_destroy(dlg);
+        g_object_unref(dlg);
         asking = false;
         if (answer != 2) return 1;  // cancelled or the dialog was dismissed: keep the window
         if (never_ask) { app->config_.confirm_close_tabs = false; app->config_.save(); }
@@ -6191,8 +6206,24 @@ void BrowserApp::on_web_process_terminated(WebKitWebView* view, gint, gpointer d
     }
 }
 
+// The question before running downloads are stopped by closing the window, however it is closed. True without asking
+// when none is running. False also when the question is already open or the window went away meanwhile.
+bool BrowserApp::may_stop_downloads() {
+    static bool asking = false;
+    if (asking) return false;
+    const auto running = close_guard::running(downloads_, g_download_private);
+    if (!close_guard::must_ask(running)) return true;
+    const auto alive = app_alive_flag();
+    asking = true;
+    const bool closing = close_anyway(window_, close_guard::heading(running), close_guard::detail(running));
+    asking = false;
+    return closing && alive && alive->load();
+}
+
 void BrowserApp::close_tab(BrowserTab* tab) {
     if (!tab) return;
+    // Closing the only tab closes the window, and that stops the downloads. The tab can be gone after the question.
+    if (tabs_.size() == 1 && tabs_.front().get() == tab && (!may_stop_downloads() || !tab_alive(tab))) return;
     if (tab_drag_.tab == tab) tab_drag_end(false);
     if (tab_dnd_.tab == tab) tab_dnd_reset();
     if (hover_tab_ == tab) hover_card_hide();  // [tabs] A75
@@ -8531,7 +8562,7 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
     } else if (verb == "updates" || verb == "update") {
         check_for_updates_now();
     } else if (verb == "q" || verb == "quit" || verb == "exit") {
-        gtk_widget_destroy(window_);
+        if (may_stop_downloads()) gtk_widget_destroy(window_);
     } else if (verb == "help" || verb == "?") {
         show_status_toast(":fs | :autofs | :smoothmedia | :settings | :ext | :split | :popups | :isolate | :tiso | :tor | :tortab | :js | :scale | :s | :rt | :rc | :c | :theme | :q", 12000);
     } else {
@@ -10181,12 +10212,14 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 // Tor tab only flags the window; so does a missing notification service. A click presents the window.
                 BrowserApp* app = c->app;
                 auto flag = [app]() { notice_window_if_unfocused(app->window_); };
+                std::vector<NoticeAction> actions;
+                if (!dest.empty()) {
+                    actions.push_back({"open", "Open", [app, dest]() { gaps_open_download(app, dest, false); }});  // [gaps] B91
+                    actions.push_back({"folder", "Show in folder", [app, dest]() { gaps_open_download(app, dest, true); }});
+                }
                 if (g_download_private.count(c->id)) flag();
                 else desktop_notify(download_notice_text(name),
-                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag,
-                                    dest.empty() ? std::vector<NoticeAction>() : std::vector<NoticeAction>{
-                                        {"open", "Open", [app, dest]() { gaps_open_download(app, dest, false); }},  // [gaps] B91
-                                        {"folder", "Show in folder", [app, dest]() { gaps_open_download(app, dest, true); }}});
+                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag, actions);
             }
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -11669,6 +11702,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                 tabs.push_back({t->uri, t->title.size() > 300 ? t->title.substr(0, 300) : t->title, t->pinned});
             }
             if (tabs.empty()) { app->show_status_toast("There are no web tabs to save yet.", 4000); return; }
+            // The page asks from the list it loaded; a session saved by another window since then is not in it.
+            if (!f.count("replace") && session_edit::stored(dir, name)) {
+                app->show_status_toast("Not saved: another window has just saved a session named \"" + name + "\". Save again to replace it.", 6000);
+                return;
+            }
             app->show_status_toast(save_named_session(dir, name, tabs) ? "Saved session \"" + name + "\" (" + std::to_string(tabs.size()) + " tabs)"
                                                                       : std::string("The session could not be saved."), 4000);
         } else {

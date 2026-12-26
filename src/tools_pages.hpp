@@ -613,7 +613,7 @@ if(have){const q=document.getElementById('s-over');q.dataset.name=have.dataset.n
 q.hidden=false;document.getElementById('s-over-no').focus();return;}
 post('session-save:'+JSON.stringify({name:name}));i.value='';updateSave();}
 function overwriteSession(){const name=document.getElementById('s-over').dataset.name;setShow(name);
-post('session-save:'+JSON.stringify({name:name}));document.getElementById('s-name').value='';updateSave();}
+post('session-save:'+JSON.stringify({name:name,replace:'1'}));document.getElementById('s-name').value='';updateSave();}
 function cancelOverwrite(){document.getElementById('s-over').hidden=true;document.getElementById('s-name').focus();}
 function openSession(b){post('session-open:'+JSON.stringify({name:rowOf(b).dataset.name}));}
 function askDelete(b){const r=rowOf(b);b.hidden=true;r.querySelector('.confirm').classList.add('show');}
@@ -639,7 +639,7 @@ function removeTab(b){const t=b.closest('[data-tab]');const name=rowOf(b).datase
 post('session-drop-tab:'+JSON.stringify({name:name,index:Number(t.dataset.i),url:t.dataset.url}));}
 function askReplace(b){b.hidden=true;const q=b.parentNode.querySelector('.s-ask');q.hidden=false;q.querySelector('[data-cancel]').focus();}
 function cancelReplace(b){const w=b.closest('.s-replace');w.querySelector('.s-ask').hidden=true;const a=w.querySelector('.s-repl');a.hidden=false;a.focus();}
-function replaceTabs(b){const name=rowOf(b).dataset.name;setShow(name);post('session-save:'+JSON.stringify({name:name}));}
+function replaceTabs(b){const name=rowOf(b).dataset.name;setShow(name);post('session-save:'+JSON.stringify({name:name,replace:'1'}));}
 document.addEventListener('DOMContentLoaded',function(){let n=null;
 try{n=new URLSearchParams(location.search||window.__pageQuery||'').get('show');}catch(_){}
 const r=n===null?null:findRow(n);if(!r||!r.querySelector('.s-box'))return;openTabs(r,true);r.scrollIntoView({block:'start'});});

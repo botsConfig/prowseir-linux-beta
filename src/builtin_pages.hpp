@@ -1580,7 +1580,7 @@ function updateLibrary(){const q=document.getElementById('library-search').value
  document.querySelectorAll('[data-group]').forEach(g=>{const rs=Array.from(g.querySelectorAll(':scope > [data-saved-page]'));rs.sort(cmp);let any=false;
   rs.forEach(row=>{g.appendChild(row);total++;const hit=row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);row.hidden=!hit;if(hit){shown++;any=true;}});
   const box=g.closest('details.folder');if(box){box.hidden=!any&&rs.length>0;if(q&&any)box.open=true;}});
- document.getElementById('library-status').textContent=shown+' of '+total+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
+ document.getElementById('library-status').textContent=shown+' of '+total+(total===1?' bookmark':' bookmarks');document.getElementById('library-empty').hidden=shown!==0;}
 function bmOpenAll(btn,go){const box=btn.closest('.folder-tools'),g=btn.closest('details.folder'),rows=g?Array.from(g.querySelectorAll('[data-saved-page]')).filter(r=>!r.hidden):[];
  const ask=box.querySelector('.open-ask'),b=box.querySelector('[data-open-all]');
  if(!go&&rows.length>10){ask.hidden=false;b.hidden=true;ask.querySelector('b').textContent=rows.length;return;}
@@ -1591,7 +1591,7 @@ function toggleDups(){const p=document.getElementById('dup-panel'),b=document.ge
 function bmRow(el){return el.closest('[data-saved-page]');}
 </script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button>)LIBRARY" << bookmarks_bulk::head_button_html(!rows.empty()) << R"LIBRARY(<button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
-        << rows.size() << " bookmarks</p></section>";
+        << bookmarks_bulk::count_text(rows.size()) << "</p></section>";
     // Duplicate groups (hidden until Find duplicates is pressed). Each address has its own Remove, the same message the list uses.
     {
         out << "<section id=\"dup-panel\" aria-label=\"Duplicate bookmarks\" hidden>";
@@ -1643,7 +1643,9 @@ function bmRow(el){return el.closest('[data-saved-page]');}
           << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
           << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span>"
           << " <span class=\"meta\" data-kw" << (page.keyword.empty() ? " hidden" : "") << ">" << (page.keyword.empty() ? std::string() : "<span>Keyword:</span> <span>" + html_escape(page.keyword) + "</span>") << "</span></div>"
-          << "<div class=\"acts\"><button type=\"button\" class=\"btn btn-ghost btn-sm\" data-edit aria-label=\"Edit bookmark: " << html_escape(shown) << "\" onclick=\"bmEdit(this)\">Edit</button>"
+          << "<div class=\"acts\">"
+          // Only where the browser handles the form's messages (page_messages.hpp: bookmark-edit is Linux only).
+          << (bookmarks_bulk::kDrawn ? "<button type=\"button\" class=\"btn btn-ghost btn-sm\" data-edit aria-label=\"Edit bookmark: " + html_escape(shown) + "\" onclick=\"bmEdit(this)\">Edit</button>" : std::string())
           << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark: " << html_escape(shown)
           << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></div></article>";
         return r.str();

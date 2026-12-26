@@ -140,6 +140,12 @@ inline std::filesystem::path file_of(const std::string& dir, const std::string& 
     return sessions_store_detail::session_path(dir, sanitize_session_name(name));
 }
 
+// True when a session with this name is stored now, whatever list a page still shows: another window may have saved it.
+inline bool stored(const std::string& dir, const std::string& name) {
+    std::error_code ec;
+    return !dir.empty() && !sanitize_session_name(name).empty() && std::filesystem::exists(file_of(dir, name), ec);
+}
+
 // ==================== RENAME ====================
 // Lower case for comparing names: ASCII, Latin, Greek and Cyrillic letters (two-byte UTF-8).
 inline std::string fold_name(const std::string& name) {

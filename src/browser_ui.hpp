@@ -94,6 +94,7 @@ public:
                          bool force_isolated = false,
                          bool force_tor = false);
     void close_tab(BrowserTab* tab);
+    bool may_stop_downloads();  // asks while downloads run; false = keep the window
     void reopen_closed_tab();
     // [life] A77 "Unload tab" (tab menu), A76 lazy session restore, B92 crash recovery offer.
     void unload_tab(BrowserTab* tab);
@@ -232,6 +233,7 @@ public:
     // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
     void fit_homebar_to_window();
     std::vector<GtkWidget*> homebar_fit_hidden() const;
+    static int homebar_fit_width(GtkWidget* w);
     int homebar_fit_rank(GtkWidget* w) const;
     void apply_homebar_fit();
     std::vector<GtkWidget*> homebar_fit_took_;  // buttons the fit hid itself (only these come back)

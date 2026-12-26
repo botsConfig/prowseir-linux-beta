@@ -83,7 +83,7 @@ static int run_b2_13_tests() {
         const size_t lists = horeyeus::bookmarks_bulk::kDrawn ? 2u : 1u;
         CHECK(count(html, "value=\"f:Work\"") == lists, "b2-13: the folder list is in the form and the selection bar, not in the rows");
         CHECK(count(html, "<template id=\"bm-form-t\">") == 1 && count(html, "id=\"bm-url\"") == 1 && count(html, "<div class=\"acts\">") == 100 &&
-                  count(html, "data-edit aria-label=\"Edit bookmark: Site ") == 100 && count(html, "aria-label=\"Remove bookmark: Site ") == 100,
+                  count(html, "data-edit aria-label=\"Edit bookmark: Site ") == (horeyeus::bookmarks_bulk::kDrawn ? 100u : 0u) && count(html, "aria-label=\"Remove bookmark: Site ") == 100,
               "b2-13: one form for the page, Edit and Remove per row");
         CHECK(!has(html, "class=\"newfolder\"") && !has(html, "class=\"editor\"") && !has(html, "bmMove(") && !has(html, ".editor"),
               "b2-13: the old row controls are gone");

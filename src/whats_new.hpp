@@ -112,7 +112,8 @@ inline std::string about_card_for(const std::string& id, const std::string& note
     size_t total = 0;
     for (const NoteGroup& g : groups) total += g.entries.size();
     std::ostringstream out;
-    out << "<style>.wn-list{list-style:none;margin:0;padding:0;gap:12px 24px}</style>"
+    out << "<style>.wn-list{list-style:none;margin:0;padding:0;gap:12px 24px;grid-template-columns:repeat(2,minmax(0,1fr))}"
+        << "@media(max-width:600px){.wn-list{grid-template-columns:minmax(0,1fr)}}</style>"
         << "<section class=\"card\" id=\"whats-new\"><h2>What is new in beta " << detail::esc(id) << "</h2>";
     size_t at = 0;
     for (const NoteGroup& g : groups) {
