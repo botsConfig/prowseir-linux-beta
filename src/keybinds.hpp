@@ -50,6 +50,10 @@ inline const std::vector<Action>& actions() {
         {"back", "Back", {"alt+left"}},
         {"forward", "Forward", {"alt+right"}},
         {"find", "Find in page", {"ctrl+f"}},
+#if defined(__linux__)  // only the Linux port runs these two
+        {"find_next", "Find next", {"f3", "ctrl+g"}},
+        {"find_prev", "Find previous", {"shift+f3", "ctrl+shift+g"}},
+#endif
         {"palette", "Quick find (tabs, actions, bookmarks, history)", {"ctrl+k", "ctrl+shift+a"}},
         {"bookmark", "Bookmark page", {"ctrl+d"}},
         {"read_later", "Save page to reading list", {"ctrl+shift+d"}},
