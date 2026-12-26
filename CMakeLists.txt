@@ -25,6 +25,8 @@ elseif(WIN32)
     add_executable(horeyeus-base WIN32 ${CORE_SOURCES} src/browser_ui_windows.cpp src/main.cpp ${PROWSEIR_MANIFEST})
     if(MSVC)
         target_link_options(horeyeus-base PRIVATE "/ENTRY:mainCRTStartup")
+        # browser_ui_windows.cpp includes every page header: past MSVC's default section limit (C1128).
+        target_compile_options(horeyeus-base PRIVATE /bigobj)
     endif()
     if(WEBVIEW2_DIR)
         target_include_directories(horeyeus-base PRIVATE "${WEBVIEW2_DIR}/build/native/include")
