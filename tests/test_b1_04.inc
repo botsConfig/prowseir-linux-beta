@@ -135,6 +135,7 @@ static int run_b1_04_tests() {
             CHECK(hosts.count(h) == 1, std::string("b1-04: listed everywhere: ") + h);
 #if defined(__linux__)
         CHECK(hosts.count("cookies") == 1 && hosts.count("site-settings") == 1 && hosts.count("clear-data") == 1, "b1-04: Linux pages listed");
+        CHECK(hosts.count("tabs") == 1 && hosts.count("about") == 1, "b1-04: the open tabs and About pages are listed");
         CHECK(hosts.count("ai") == (hy::kAiCompanionAvailable ? 1u : 0u), "b1-04: ai only with the companion");
 #endif
 

@@ -41,6 +41,7 @@ inline const std::vector<InternalPage>& internal_pages() {
 #if defined(__linux__)
             {"sessions", "Saved sessions", "Groups of tabs you saved to open again."},
             {"recently-closed", "Recently closed tabs", "Tabs you closed, ready to open again."},
+            {"tabs", "All open tabs", "Search, close and save the tabs of this window."},
 #endif
             {"settings", "Settings", "Everything you can change in Prowseir."},
 #if defined(__linux__)
@@ -64,6 +65,7 @@ inline const std::vector<InternalPage>& internal_pages() {
         };
 #if defined(__linux__)
         if (kAiCompanionAvailable) v.push_back({"ai", "Prowseir AI", "The assistant and its settings."});
+        v.push_back({"about", "About Prowseir", "Version and details for a bug report."});
 #endif
         return v;
     }();
