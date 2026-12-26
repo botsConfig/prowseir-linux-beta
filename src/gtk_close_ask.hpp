@@ -16,6 +16,9 @@ inline bool close_anyway(GtkWidget* window, const std::string& heading, const st
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "Downloads still running");
     gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window));
     gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
+    // The window can go while the question is open (a signal ends the program). The question goes with it:
+    // otherwise its own main loop would keep the program running.
+    gtk_window_set_destroy_with_parent(reinterpret_cast<GtkWindow*>(dlg), 1);
     gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
     GtkWidget* box = gtk_dialog_get_content_area(reinterpret_cast<GtkDialog*>(dlg));
     auto add_label = [box](const std::string& text, const char* css_class, guint padding) {
@@ -36,8 +39,10 @@ inline bool close_anyway(GtkWidget* window, const std::string& heading, const st
     gtk_dialog_set_default_response(reinterpret_cast<GtkDialog*>(dlg), 1);
     gtk_widget_grab_focus(keep);
     gtk_widget_show_all(box);
+    g_object_ref(dlg);  // still valid to destroy below if it went with its window
     const gint answer = gtk_dialog_run(reinterpret_cast<GtkDialog*>(dlg));
     gtk_widget_destroy(dlg);
+    g_object_unref(dlg);
     return answer == 2;
 }
 
