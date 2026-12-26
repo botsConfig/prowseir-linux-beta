@@ -16,6 +16,7 @@
 #include "builtin_extra_pages.hpp"
 #include "clear_data_form.hpp"
 #include "passkeys.hpp"
+#include "site_settings_cards.hpp"
 
 #include <algorithm>
 #include <array>
@@ -287,8 +288,9 @@ inline std::string page_info_html(const PageInfoData& info, const UserConfig* cf
 // prefs_json: array of {host, zoom (number or null; percent, values of 5 or less are read as a factor), camera, microphone,
 // location, notifications, popups, autoplay ("ask" | "allow" | "block"; missing or unknown shows Ask), user_agent (the full
 // user-agent string, "" = default), reader (bool), hidden (count of hidden elements)} as SitePrefs::to_json() gives it; an
-// object {host: {...}} is accepted too. The "Reader view" and "Hidden elements" columns appear when an entry has those keys.
-// ua_presets: {id, label, ua} choices for the user-agent select. The selected one is the preset whose ua equals the stored
+// object {host: {...}} is accepted too. One card per site (site_settings_cards.hpp); the reader switch and the hidden
+// elements line appear when an entry has those keys.
+// ua_presets: {id, label, ua} choices for the browser identity. The selected one is the preset whose ua equals the stored
 // string; a stored string that matches none shows an extra "Custom" entry that cannot be chosen again; with no preset that
 // has an empty ua, a leading "Default" entry with id "default" stands for the empty string. With no presets at all the
 // user agent is shown as read-only text.
@@ -297,114 +299,35 @@ inline std::string page_info_html(const PageInfoData& info, const UserConfig* cf
 // and site-pref-clear:{host}.
 inline std::string site_settings_html(const std::string& prefs_json, const std::vector<std::array<std::string, 3>>& ua_presets,
                                       const UserConfig* cfg = nullptr) {
-    namespace d = tools_pages_detail;
-    struct Entry { std::string host; passkeys::Json prefs; };
-    std::vector<Entry> entries;
-    passkeys::Json root;
-    if (d::parse(prefs_json, root)) {
-        if (root.is_object()) {
-            for (const auto& m : root.members) if (!m.first.empty()) entries.push_back({m.first, m.second});
-        } else if (root.is_array()) {
-            for (const auto& it : root.items) {
-                if (!it.is_object()) continue;
-                const std::string h = it.get_string("host");
-                if (!h.empty()) entries.push_back({h, it});
-            }
-        }
-    }
-    bool any_reader = false, any_hidden = false;
-    for (const auto& e : entries) {
-        if (e.prefs.is_object() && e.prefs.find("reader")) any_reader = true;
-        if (e.prefs.is_object() && e.prefs.find("hidden")) any_hidden = true;
-    }
-    static const char* const kPermKinds[] = {"camera", "microphone", "location", "notifications", "popups", "autoplay"};
-    static const char* const kPermLabels[] = {"Camera", "Microphone", "Location", "Notifications", "Pop-ups", "Autoplay"};
-    static const int kZooms[] = {50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300};
-
-    auto select_open = [&](const std::string& host, const char* kind, const std::string& label) {
-        return "<select data-host=\"" + d::esc(host) + "\" data-kind=\"" + kind + "\" aria-label=\"" + d::esc(label + " for " + host) +
-               "\" onchange=\"setPref(this)\">";
-    };
-    auto option = [](const std::string& value, const std::string& text, bool on) {
-        return "<option value=\"" + d::esc(value) + "\"" + (on ? " selected" : "") + ">" + d::esc(text) + "</option>";
-    };
-    bool has_default_preset = false;
-    for (const auto& p : ua_presets) if (p[2].empty()) has_default_preset = true;
+    const std::vector<site_cards::SiteView> sites = site_cards::read_sites(prefs_json, cfg ? cfg->default_zoom : 1.0);
+    const bool search = sites.size() >= site_cards::kSearchFrom;
 
     std::ostringstream body;
-    body << "<section class=\"card\">";
-    body << "<div class=\"empty\" id=\"no-sites\"" << (entries.empty() ? "" : " hidden")
-         << "><p class=\"empty-title\">No site-specific settings yet</p>"
-            "<p class=\"muted\">Zoom levels and permissions you choose for a single site are listed here.</p></div>";
-    body << "<div class=\"tablewrap\"" << (entries.empty() ? " hidden" : "") << " id=\"sites-wrap\"><table class=\"sitegrid\"><thead><tr><th>Site</th><th>Zoom</th>";
-    for (const char* l : kPermLabels) body << "<th>" << l << "</th>";
-    body << "<th>User agent</th>";
-    if (any_reader) body << "<th>Reader view</th>";
-    if (any_hidden) body << "<th>Hidden elements</th>";
-    body << "<th></th></tr></thead><tbody id=\"sites\">";
-    for (const auto& e : entries) {
-        const bool obj = e.prefs.is_object();
-        body << "<tr data-host=\"" << d::esc(e.host) << "\"><td><strong style=\"word-break:break-all\">" << d::esc(e.host) << "</strong></td>";
-        double z = obj ? e.prefs.get_number("zoom", 100.0) : 100.0;
-        if (z <= 5.0) z *= 100.0;
-        int zoom = static_cast<int>(z + 0.5);
-        if (zoom < 25 || zoom > 500) zoom = 100;
-        body << "<td>" << select_open(e.host, "zoom", "Zoom");
-        bool zoom_listed = false;
-        for (int zv : kZooms) if (zv == zoom) zoom_listed = true;
-        for (int zv : kZooms) {
-            if (!zoom_listed && zv > zoom) { body << option(std::to_string(zoom), std::to_string(zoom) + "%", true); zoom_listed = true; }
-            body << option(std::to_string(zv), std::to_string(zv) + "%", zv == zoom);
-        }
-        if (!zoom_listed) body << option(std::to_string(zoom), std::to_string(zoom) + "%", true);
-        body << "</select></td>";
-        for (size_t i = 0; i < 6; ++i) {
-            std::string v = obj ? e.prefs.get_string(kPermKinds[i]) : std::string();
-            if (v != "allow" && v != "block") v = "ask";
-            body << "<td>" << select_open(e.host, kPermKinds[i], kPermLabels[i])
-                 << option("ask", "Ask", v == "ask") << option("allow", "Allow", v == "allow") << option("block", "Block", v == "block")
-                 << "</select></td>";
-        }
-        const std::string ua = obj ? e.prefs.get_string("user_agent") : std::string();
-        body << "<td>";
-        if (ua_presets.empty()) {
-            body << "<span class=\"muted\" style=\"word-break:break-all\">" << (ua.empty() ? "Default" : d::esc(ua)) << "</span>";
+    body << site_cards::style_html();
+    body << "<div class=\"empty\" id=\"no-sites\"" << (sites.empty() ? "" : " hidden")
+         << "><p class=\"empty-title\">No site has its own settings yet</p>"
+            "<p class=\"muted\">Tick Remember for this site when a website asks for something, change the zoom on a page, "
+            "or choose Block autoplay on this site in the menu.</p></div>";
+    if (!sites.empty()) {
+        if (search) {
+            body << "<div class=\"searchrow\"><input id=\"site-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search sites\" "
+                    "aria-label=\"Search sites\" oninput=\"siteFilter()\"><span class=\"badge\" id=\"site-cnt\" role=\"status\" "
+                    "aria-live=\"polite\" style=\"flex:none;white-space:nowrap\">" << sites.size() << " sites</span></div>";
         } else {
-            body << select_open(e.host, "user_agent", "User agent");
-            bool matched = false;
-            if (!has_default_preset) { body << option("default", "Default", ua.empty()); matched = ua.empty(); }
-            for (const auto& p : ua_presets) {
-                const bool on = !matched && p[2] == ua;
-                if (on) matched = true;
-                body << option(p[0], p[1], on);
-            }
-            if (!matched) body << "<option value=\"\" selected disabled>Custom</option>";
-            body << "</select>";
+            body << "<p class=\"muted\" id=\"site-cnt\">" << sites.size() << (sites.size() == 1 ? " site" : " sites") << "</p>";
         }
-        body << "</td>";
-        if (any_reader) {
-            body << "<td><input type=\"checkbox\" data-host=\"" << d::esc(e.host) << "\" aria-label=\"Reader view for " << d::esc(e.host)
-                 << "\" onchange=\"setReader(this)\"" << (obj && e.prefs.get_bool("reader") ? " checked" : "") << "></td>";
+        body << "<div id=\"sites\">";
+        for (const auto& v : sites) body << site_cards::card_html(v, ua_presets);
+        body << "</div>";
+        if (search) {
+            body << "<div class=\"empty\" id=\"site-nomatch\" hidden><p class=\"empty-title\" id=\"site-nomatch-t\"></p>"
+                    "<p class=\"muted\"><a href=\"#\" onclick=\"siteClear();return false\">Clear search</a></p></div>"
+                 << slash_focus_script("site-q");
         }
-        if (any_hidden) {
-            const long long n = obj ? static_cast<long long>(e.prefs.get_number("hidden", 0)) : 0;
-            body << "<td><span class=\"h-n\">" << (n > 0 ? n : 0) << "</span>";
-            if (n > 0) body << " <button type=\"button\" class=\"btn btn-sm\" onclick=\"showHidden(this)\">Show all again</button>";
-            body << "</td>";
-        }
-        body << "<td><button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"resetSite(this)\">Reset</button></td></tr>";
     }
-    body << "</tbody></table></div></section>";
     const std::string actions = "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>";
-    const std::string script =
-        "function setPref(s){post('site-pref-set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}));}"
-        "function setReader(c){post('site-pref-set:'+JSON.stringify({host:c.dataset.host,kind:'reader',value:c.checked?'1':'0'}));}"
-        "function showHidden(b){const r=b.closest('tr');post('site-pref-set:'+JSON.stringify({host:r.dataset.host,kind:'hidden',value:'clear'}));"
-        "r.querySelector('.h-n').textContent='0';b.remove();}"
-        "function resetSite(b){const r=b.closest('tr');post('site-pref-clear:'+JSON.stringify({host:r.dataset.host}));r.remove();"
-        "if(!document.querySelector('#sites tr')){document.getElementById('sites-wrap').hidden=true;document.getElementById('no-sites').hidden=false;}}";
-    return d::page("Site settings", "Zoom, permissions and user agent for individual sites", actions, body.str(), script,
-                   "Site settings", cfg);
+    return tools_pages_detail::page("Site settings", "What you changed for single websites", actions, body.str(),
+                                    site_cards::script(), "Site settings", cfg);
 }
 inline std::string site_settings_html(const std::string& prefs_json, const UserConfig* cfg = nullptr,
                                       const std::vector<std::array<std::string, 3>>& ua_presets = {}) {

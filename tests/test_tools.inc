@@ -85,13 +85,13 @@ static int tools_test_page_info() {
 static int tools_test_site_settings() {
     using namespace horeyeus;
     const std::string empty = site_settings_html("{}");
-    CHECK(empty.find("No site-specific settings yet") != std::string::npos, "site settings: empty state text");
+    CHECK(empty.find("No site has its own settings yet") != std::string::npos, "site settings: empty state text");
     CHECK(empty.find("id=\"no-sites\" hidden") == std::string::npos, "site settings: empty state visible when no sites");
-    CHECK(tools_count(empty, "<tr data-host=") == 0, "site settings: no rows when empty");
+    CHECK(tools_count(empty, "<details class=\"card site\" data-host=") == 0, "site settings: no cards when empty");
     const std::string json = "{\"a.example\":{\"zoom\":125,\"camera\":\"block\",\"location\":\"allow\",\"user_agent\":\"mobile\"},"
                              "\"<b>x.example\":{\"zoom\":1.5,\"popups\":\"bogus\"}}";
     const std::string html = site_settings_html(json);
-    CHECK(tools_count(html, "<tr data-host=") == 2, "site settings: one row per host");
+    CHECK(tools_count(html, "<details class=\"card site\" data-host=") == 2, "site settings: one card per host");
     CHECK(html.find("<b>x.example") == std::string::npos && html.find("&lt;b&gt;x.example") != std::string::npos, "site settings: host escaped");
     CHECK(html.find("<option value=\"125\" selected>125%</option>") != std::string::npos, "site settings: zoom 125 selected");
     CHECK(html.find("<option value=\"150\" selected>150%</option>") != std::string::npos, "site settings: factor 1.5 read as 150%");
@@ -103,8 +103,9 @@ static int tools_test_site_settings() {
     CHECK(html.find("post('site-pref-set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}))") != std::string::npos, "site settings: posts site-pref-set");
     CHECK(html.find("post('site-pref-clear:'+JSON.stringify({host:") != std::string::npos && html.find(">Reset</button>") != std::string::npos, "site settings: reset posts site-pref-clear");
     const std::string arr = site_settings_html("[{\"host\":\"z.example\",\"autoplay\":\"block\"},{\"nohost\":1}]");
-    CHECK(tools_count(arr, "<tr data-host=") == 1 && arr.find("id=\"no-sites\" hidden") != std::string::npos, "site settings: array form");
-    CHECK(html.find("Reader view") == std::string::npos && html.find("Hidden elements") == std::string::npos, "site settings: no reader/hidden columns without the keys");
+    CHECK(tools_count(arr, "<details class=\"card site\" data-host=") == 1 && arr.find("id=\"no-sites\" hidden") != std::string::npos, "site settings: array form");
+    CHECK(html.find("Open in reader view") == std::string::npos && html.find("role=\"switch\" data-host=") == std::string::npos &&
+          html.find("Show them again") == std::string::npos, "site settings: no reader switch or hidden line without the keys");
 
     // SitePrefs::to_json shape, with user-agent presets, reader view and hidden elements
     const std::vector<std::array<std::string, 3>> presets = {{"default", "Default", ""}, {"mobile", "Mobile <phone>", "Mozilla/5.0 (Android)"}};
@@ -113,16 +114,16 @@ static int tools_test_site_settings() {
         "{\"host\":\"b.example\",\"zoom\":110,\"user_agent\":\"\",\"reader\":false,\"hidden\":0},"
         "{\"host\":\"c.example\",\"user_agent\":\"Weird/1.0 <x>\",\"reader\":false,\"hidden\":0}]";
     const std::string pr = site_settings_html(store, presets);
-    CHECK(tools_count(pr, "<tr data-host=") == 3, "site settings: three rows from the store shape");
+    CHECK(tools_count(pr, "<details class=\"card site\" data-host=") == 3, "site settings: three cards from the store shape");
     CHECK(pr.find("<option value=\"mobile\" selected>Mobile &lt;phone&gt;</option>") != std::string::npos, "site settings: preset with the stored ua is selected");
     CHECK(tools_count(pr, "<option value=\"default\" selected>Default</option>") == 1, "site settings: empty ua selects the default preset");
     CHECK(pr.find("<option value=\"\" selected disabled>Custom</option>") != std::string::npos, "site settings: unknown ua shows a Custom entry");
-    CHECK(tools_count(pr, "<option value=\"\" selected disabled>Custom</option>") == 1, "site settings: Custom only for the unmatched row");
+    CHECK(tools_count(pr, "<option value=\"\" selected disabled>Custom</option>") == 1, "site settings: Custom only for the unmatched site");
     CHECK(pr.find("Weird/1.0") == std::string::npos, "site settings: the custom ua string is not echoed into the page");
-    CHECK(pr.find("<th>Reader view</th>") != std::string::npos && pr.find("<th>Hidden elements</th>") != std::string::npos, "site settings: reader and hidden columns");
+    CHECK(tools_count(pr, "Open in reader view") == 3 && pr.find("<span>3 hidden elements") != std::string::npos, "site settings: reader and hidden controls");
     CHECK(tools_count(pr, "onchange=\"setReader(this)\" checked>") == 1 && tools_count(pr, "onchange=\"setReader(this)\">") == 2, "site settings: reader checkbox state");
     CHECK(pr.find("kind:'reader',value:c.checked?'1':'0'") != std::string::npos, "site settings: reader posts 1 or 0");
-    CHECK(pr.find("<span class=\"h-n\">3</span> <button") != std::string::npos && tools_count(pr, "Show all again</button>") == 1, "site settings: hidden count and button only when above 0");
+    CHECK(pr.find("3 hidden elements") != std::string::npos && tools_count(pr, "Show them again</button>") == 1, "site settings: hidden count and button only when above 0");
     CHECK(pr.find("kind:'hidden',value:'clear'") != std::string::npos, "site settings: hidden posts clear");
     // presets without a default entry get one
     const std::string nodef = site_settings_html("[{\"host\":\"d.example\",\"user_agent\":\"\"}]", std::vector<std::array<std::string, 3>>{{"m", "M", "UA-M"}});
