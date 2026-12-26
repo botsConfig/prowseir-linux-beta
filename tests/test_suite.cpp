@@ -154,6 +154,10 @@ static fs::path test_tmp_path(const std::string& name) {
 #include "test_b2_11.inc"
 #include "test_b2_12.inc"
 #include "test_b2_13.inc"
+#include "test_f01.inc"
+#include "test_f02.inc"
+#include "test_f03.inc"
+#include "test_f04.inc"
 
 // ==================== TEST MAIN ====================
 // Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
@@ -3112,6 +3116,10 @@ int main(int argc, char** argv) {
     if (run_b2_11_tests() != 0) return 1;
     if (run_b2_12_tests() != 0) return 1;
     if (run_b2_13_tests() != 0) return 1;
+    if (run_f01_tests() != 0) return 1;
+    if (run_f02_tests() != 0) return 1;
+    if (run_f03_tests() != 0) return 1;
+    if (run_f04_tests() != 0) return 1;
 
     std::cout << "[PASS] All " << g_passed << " Horeyeus Base (No-AI) tests passed!\n";
     return 0;
