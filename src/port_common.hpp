@@ -10,6 +10,7 @@
 #include "keybinds.hpp"
 #include "page_actions.hpp"
 #include "platform.hpp"
+#include "search_presets.hpp"
 #include "site_modes.hpp"
 #include "updater.hpp"
 
@@ -243,7 +244,8 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         cfg.custom_search_url = u;
         cfg.search_engine = "custom";
         cfg.save();
-        r.toast = "Custom search saved and selected";
+        const search_presets::Preset* preset = search_presets::find_by_url(u);
+        r.toast = preset ? "Search engine set to " + preset->name : "Custom search saved and selected";
         r.pages_changed = true;
     } else if (is("cfg_download_dir:")) {
         const std::string d = trimmed(msg.substr(17));
