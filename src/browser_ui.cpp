@@ -42,6 +42,8 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "gtk_icons.hpp"
+#include "close_guard.hpp"
+#include "gtk_close_ask.hpp"
 #include "corner_style.hpp"
 #include "tab_colors.hpp"
 #include "window_state.hpp"
@@ -4818,6 +4820,14 @@ void BrowserApp::build_window() {
     horeyeus_signal_connect(window_, "delete-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
         auto* app = static_cast<BrowserApp*>(d);
         static bool asking = false;
+        if (asking) return 1;  // a question is already open: a second close request must not close the window
+        // Running downloads are asked about first, and that question replaces the one about tabs.
+        if (const auto dl = close_guard::running(app->downloads_, g_download_private); close_guard::must_ask(dl)) {
+            asking = true;
+            const bool closing = close_anyway(app->window_, close_guard::heading(dl), close_guard::detail(dl));
+            asking = false;
+            return closing ? 0 : 1;  // `app` is not used after the dialog: it may be gone by now
+        }
         if (asking || !app->config_.confirm_close_tabs || app->config_.restore_tabs || app->tabs_.size() < 2) return 0;
         asking = true;
         GtkWidget* dlg = gtk_dialog_new();
