@@ -18,6 +18,7 @@
 #include "ui_sugg.hpp"
 #include "site_prefs.hpp"
 #include "tools_pages.hpp"
+#include "about_page.hpp"
 #include "ui_data.hpp"  // [data] pure helpers of the data-page wiring
 #include "browser_ui.hpp"
 
@@ -3656,7 +3657,10 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Contact and support"), false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
     add(menu_entry("Developer tools", key("devtools"), "terminal"), false, [this]() { execute_command("devtools"); });
     add(menu_entry(std::string("About Prowseir ") + updater::kHorEyeUsVersion), false, [this]() {
-        show_status_toast(std::string("Prowseir ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com", 7000);
+        for (const auto& t : tabs_) {
+            if (t->uri.rfind("horeyeus://about", 0) == 0) { select_tab(t.get()); return; }
+        }
+        open_tab("horeyeus://about/", true);
     });
 
     render_menu_items();
@@ -13041,6 +13045,26 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         return;
     }
     if (host == "clear-data") { send_html(clear_data_html(&app->config_)); return; }
+    if (host == "about") {
+        // Engine and toolkit versions are asked for at run time; a missing function leaves the detail out.
+        auto version = [](const std::string& name, const std::string& library) -> std::string {
+            std::string out;
+            for (const char* part : {"major", "minor", "micro"}) {
+                const auto f = reinterpret_cast<guint (*)()>(dlsym(RTLD_DEFAULT, (library + "_get_" + part + "_version").c_str()));
+                if (!f) return "";
+                out += (out.empty() ? name + " " : std::string(".")) + std::to_string(f());
+            }
+            return out;
+        };
+        int extensions_on = 0;
+        for (const auto& e : app->extensions_.all()) extensions_on += e.enabled ? 1 : 0;
+        GdkDisplay* display = gdk_display_get_default();
+        const char* dn = display ? gdk_display_get_name(display) : nullptr;
+        const std::string display_type = !dn ? "" : win_is_wayland() ? "Wayland" : std::strchr(dn, ':') ? "X11" : "";
+        send_html(about_page_html(collect(app->config_, extensions_on, version("WebKitGTK", "webkit"),
+                                          version("GTK", "gtk"), display_type), app->config_));
+        return;
+    }
     if (host == "recently-closed") { send_html(recently_closed_html(g_closed_tabs.to_json(), 0, &app->config_)); return; }
     if (host == "market") { send_html(build_market_page_html(app->config_)); return; }
     if (host == "forum") { send_html(build_forum_page_html(app->config_, app->account_)); return; }
