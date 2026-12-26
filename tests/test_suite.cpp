@@ -128,6 +128,7 @@ static fs::path test_tmp_path(const std::string& name) {
 #include "test_r2_pages.inc"
 #include "test_r2_import.inc"
 #include "test_r2_vault.inc"
+#include "test_b1_02.inc"
 #include "test_b1_04.inc"
 #include "test_b1_06.inc"
 
@@ -3062,6 +3063,7 @@ int main(int argc, char** argv) {
     if (run_r2_pages_tests() != 0) return 1;
     if (r2_import_tests() != 0) return 1;
     if (r2_vault_tests() != 0) return 1;
+    if (run_b1_02_tests() != 0) return 1;
     if (run_b1_04_tests() != 0) return 1;
     if (run_b1_06_tests() != 0) return 1;
 

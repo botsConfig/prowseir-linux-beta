@@ -916,22 +916,25 @@ function suggest(typed,max){
  for(let i=0;i<all.length&&used<max;i++)if(!pick[i]){pick[i]=true;used++;}
  return all.filter((x,i)=>pick[i]).map(x=>x[3]);
 }
-const LABEL={past:'Past search',page:'Page',bookmark:'Bookmark',rec:'Suggested'};
+const LABEL={past:'Past search',page:'Page',bookmark:'Bookmark',rec:'Suggested',calc:'Answer'};
 const ICON={
  past:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
  page:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
  bookmark:'<path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.3l1.1-6.2L3 9.7l6.2-.9z"/>',
- rec:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>'};
+ rec:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',
+ calc:'<path d="M5 9h14M5 15h14"/>'};
 function shown(e){const web=/^https?:\/\//i.test(e.v||'');if(e.t==='page'&&web)return e.v;if(e.t==='bookmark'&&web&&e.l!==e.v)return e.l+'  \u2014  '+e.v;return e.l;}
 let rows=[],active=-1;
 function close(){box.classList.remove('open');input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
 function mark(){box.querySelectorAll('.hy-sg').forEach((li,i)=>{const on=i===active;li.classList.toggle('active',on);li.setAttribute('aria-selected',String(on));if(on){input.setAttribute('aria-activedescendant',li.id);li.scrollIntoView({block:'nearest'});}});if(active<0)input.removeAttribute('aria-activedescendant');}
-function choose(i){const e=rows[i];if(!e)return;input.value=e.v;close();goSearch();}
+// A sum or a conversion (quickAnswer, quick_answers.hpp): choosing its row keeps the result in the box, selected.
+function answerFor(v){return typeof quickAnswer==='function'?quickAnswer(v):null;}
+function choose(i){const e=rows[i];if(!e)return;input.value=e.v;close();if(e.t==='calc'){input.focus();input.select();return;}goSearch();}
 // Live suggestions from the search provider (WEB_SUG: the setting is on and Tor mode is off). The page only
 // posts the typed text; the browser fetches and answers with hyWebSug(text,[...]). Same merge rule as
 // suggest_merge_web (web_suggest.hpp): local past/page/bookmark rows first (at most 4), then the web rows.
 function norm(s){return low(s).replace(WSE,'').replace(WS,' ');}
-function webWanted(v){const t=norm(v);if(t.length<2||t.length>256)return false;return !['horeyeus://','goudp://','go://','file:','about:','?w','?s','?b'].some(p=>t.startsWith(p));}
+function webWanted(v){const t=norm(v);if(t.length<2||t.length>256||answerFor(v))return false;return !['horeyeus://','goudp://','go://','file:','about:','?w','?s','?b'].some(p=>t.startsWith(p));}
 function mergeWeb(local,web,typed,max){
  const out=[],seen=[norm(typed)];let added=0;
  local.forEach(e=>{if(e.t==='rec'||out.length>=4||out.length>=max)return;out.push(e);seen.push(norm(e.l),norm(e.v));});
@@ -944,7 +947,8 @@ window.hyWebSug=function(q,list){
  if(merged.length)draw(merged,true);
 };
 function render(){
- const local=suggest(input.value,8);
+ const local=suggest(input.value,8),ans=answerFor(input.value);
+ if(ans){local.unshift({t:'calc',l:ans.label,v:ans.value});if(local.length>8)local.length=8;}
  if(typeof WEB_SUG!=='undefined'&&WEB_SUG&&webWanted(input.value))post('websug:'+input.value);
  draw(local,false);
 }
@@ -973,6 +977,9 @@ input.addEventListener('keydown',e=>{
  }else if(e.key==='Enter'){if(open&&active>=0){e.preventDefault();choose(active);}}
  else if(e.key==='Escape'){if(open){e.preventDefault();e.stopPropagation();close();}}
 });
+// horeyeus://home/?q=<text> fills the box and opens the list; it never searches by itself.
+let asked='';try{asked=new URLSearchParams(location.search||window.__pageQuery||'').get('q')||'';}catch(_){}
+if(asked){input.value=asked;input.focus();input.setSelectionRange(input.value.length,input.value.length);render();}
 });
 )SUGG";
 }
@@ -1313,7 +1320,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
         << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser && cfg.search_engine != "custom") ? "true" : "false") << ";"
-        << home_page_script_body() << home_suggest_script() << (layout.empty() ? "" : home_extensions_script())
+        << home_page_script_body() << quick_answers::script() << home_suggest_script() << (layout.empty() ? "" : home_extensions_script())
         << R"HOME(
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
 document.addEventListener('click',e=>{const d=document.getElementById('eng');if(d&&d.open&&!d.contains(e.target))d.open=false;});
