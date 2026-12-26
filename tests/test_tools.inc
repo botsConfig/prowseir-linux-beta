@@ -142,8 +142,8 @@ static int tools_test_clear_data() {
     CHECK(html.find("Last hour") != std::string::npos && html.find("Last 24 hours") != std::string::npos &&
           html.find("Last 7 days") != std::string::npos && html.find("All time") != std::string::npos, "clear data: range labels");
     CHECK(html.find("Cookies and site data") != std::string::npos && html.find("Download list") != std::string::npos, "clear data: item labels");
-    CHECK(html.find("id=\"clear-btn\" onclick=\"doClear()\" disabled>Clear</button>") != std::string::npos, "clear data: Clear starts disabled");
-    CHECK(html.find("disabled=picked().length===0") != std::string::npos, "clear data: button enabled only with a ticked box");
+    CHECK(html.find("id=\"clear-btn\">Delete data from the last hour</button>") != std::string::npos, "clear data: the button says what it does and is ready");
+    CHECK(html.find("b.disabled=items.length===0") != std::string::npos, "clear data: button enabled only with a ticked box");
     CHECK(html.find("post('clear-data:'+JSON.stringify({items:items,range:") != std::string::npos, "clear data: posts clear_data");
     CHECK(valid_clear_data_payload("{\"items\":[\"history\",\"cache\"],\"range\":\"day\"}"), "clear data: good payload accepted");
     CHECK(valid_clear_data_payload("{\"range\":\"all\",\"items\":[\"closed_tabs\",\"cookies\",\"downloads\"]}"), "clear data: key order does not matter");

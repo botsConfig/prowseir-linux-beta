@@ -2489,8 +2489,8 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
     out << "<div class=\"card\">" << card_title("archive", "Your data and tools") << ""
         << settings_row("Site settings", "Permissions and saved data for each website", "site settings permissions per site camera microphone location cookies",
                         "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")
-        << settings_row("Clear browsing data", "Delete history, cookies and the cache for a time range", "clear browsing data history cookies cache delete erase",
-                        "<a class=\"btn\" href=\"horeyeus://clear-data\">Clear browsing data&hellip;</a>")
+        << settings_row("Delete browsing data", "Remove history, cookies and the cache for a time range", "clear browsing data history cookies cache delete erase",
+                        "<a class=\"btn\" href=\"horeyeus://clear-data\">Delete browsing data&hellip;</a>")
         << settings_row("Delete cookies when I close Prowseir", "Sites listed below keep their cookies that have an expiry date after a normal close; cookies that end when the browser closes are always removed.",
                         "cookies delete exit close clear sign out session",
                         settings_switch("cfg_clear_cookies_exit", cfg.clear_cookies_on_exit, "Delete cookies when I close Prowseir"))
