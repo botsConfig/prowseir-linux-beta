@@ -400,8 +400,6 @@ void gtk_widget_hide(GtkWidget* widget);
 void gtk_widget_destroy(GtkWidget* widget);
 void gtk_widget_set_sensitive(GtkWidget* widget, gboolean sensitive);
 void gtk_widget_grab_focus(GtkWidget* widget);
-gboolean gtk_widget_child_focus(GtkWidget* widget, int direction);  // 0 GTK_DIR_TAB_FORWARD, 1 GTK_DIR_TAB_BACKWARD
-gboolean gtk_widget_is_ancestor(GtkWidget* widget, GtkWidget* ancestor);
 gboolean gtk_widget_has_focus(GtkWidget* widget);
 gboolean gtk_widget_is_visible(GtkWidget* widget);
 void gtk_widget_set_size_request(GtkWidget* widget, gint width, gint height);

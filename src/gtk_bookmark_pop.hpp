@@ -44,7 +44,7 @@ struct State {
     std::vector<bookmark_edit::Choice> choices;
     std::string initial_name, saved_folder;
     GtkWidget *window = nullptr, *pop = nullptr, *name = nullptr, *list = nullptr, *new_label = nullptr,
-              *new_name = nullptr, *error = nullptr, *remove_btn = nullptr, *done_btn = nullptr;
+              *new_name = nullptr, *error = nullptr;
     bool done = false;
 };
 
@@ -118,22 +118,6 @@ inline void remove(State* s) {
         }, new std::function<void()>(s->cb.remove));
     }
     dispose(s);
-}
-
-// Tab and Shift+Tab walk Name, Folder, New folder name, Remove, Done and round again. Done by hand: inside the
-// browser window GTK leaves the focus in the first field.
-inline void move_focus(const State* s, bool back) {
-    std::vector<GtkWidget*> order;
-    for (GtkWidget* w : {s->name, s->list, s->new_name, s->remove_btn, s->done_btn}) {
-        if (gtk_widget_get_visible(w)) order.push_back(w);
-    }
-    GtkWidget* focused = gtk_window_get_focus(reinterpret_cast<GtkWindow*>(s->window));
-    size_t at = back ? 0 : order.size() - 1;
-    for (size_t i = 0; focused && i < order.size(); ++i) {
-        if (focused == order[i] || gtk_widget_is_ancestor(focused, order[i])) at = i;
-    }
-    at = (at + (back ? order.size() - 1 : 1)) % order.size();
-    gtk_widget_child_focus(order[at], back ? 1 : 0);  // the list hands the focus to its own button
 }
 
 // "activate" and an explicit Return / KP_Enter press on a field are both "Done".
@@ -233,9 +217,9 @@ inline void open(GtkWidget* window, GtkWidget* anchor, const Spec& spec, Callbac
     }
 
     GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    GtkWidget* remove_btn = s->remove_btn = gtk_button_new_with_label("Remove");
+    GtkWidget* remove_btn = gtk_button_new_with_label("Remove");
     gtk_style_context_add_class(gtk_widget_get_style_context(remove_btn), "plain-btn");
-    GtkWidget* done_btn = s->done_btn = gtk_button_new_with_label("Done");
+    GtkWidget* done_btn = gtk_button_new_with_label("Done");
     gtk_style_context_add_class(gtk_widget_get_style_context(done_btn), "plain-btn");
     gtk_style_context_add_class(gtk_widget_get_style_context(done_btn), "bm-active");
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(buttons), remove_btn, 0, 0, 0);
@@ -264,14 +248,6 @@ inline void open(GtkWidget* window, GtkWidget* anchor, const Spec& spec, Callbac
     }), s, nullptr, 0);
     g_signal_connect_data(s->new_name, "changed", reinterpret_cast<GCallback>(+[](GtkEditable*, gpointer d) {
         gtk_widget_hide(static_cast<State*>(d)->error);
-    }), s, nullptr, 0);
-    g_signal_connect_data(s->pop, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
-        guint keyval = 0, state = 0;
-        gdk_event_get_keyval(ev, &keyval);
-        gdk_event_get_state(ev, &state);
-        if ((keyval != GDK_KEY_Tab && keyval != GDK_KEY_ISO_Left_Tab) || (state & (GDK_CONTROL_MASK | GDK_MOD1_MASK))) return 0;
-        detail::move_focus(static_cast<State*>(d), keyval == GDK_KEY_ISO_Left_Tab || (state & GDK_SHIFT_MASK));
-        return 1;
     }), s, nullptr, 0);
     // A released Shift or Ctrl stays inside the window: the browser would take it for a tap on a modifier shortcut,
     // because it never saw the letters typed in between.
