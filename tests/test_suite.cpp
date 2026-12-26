@@ -131,6 +131,7 @@ static fs::path test_tmp_path(const std::string& name) {
 #include "test_b1_02.inc"
 #include "test_b1_03.inc"
 #include "test_b1_04.inc"
+#include "test_b1_05.inc"
 #include "test_b1_06.inc"
 
 // ==================== TEST MAIN ====================
@@ -3067,6 +3068,7 @@ int main(int argc, char** argv) {
     if (run_b1_02_tests() != 0) return 1;
     if (run_b1_03_tests() != 0) return 1;
     if (run_b1_04_tests() != 0) return 1;
+    if (run_b1_05_tests() != 0) return 1;
     if (run_b1_06_tests() != 0) return 1;
 
     std::cout << "[PASS] All " << g_passed << " Horeyeus Base (No-AI) tests passed!\n";
