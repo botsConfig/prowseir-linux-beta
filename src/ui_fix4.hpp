@@ -4,14 +4,17 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "search_presets.hpp"
 #include "ui_life.hpp"
 
 namespace horeyeus::ui_fix4 {
 
 // The entry is added while the menu is built, when the selected text is not known yet (asking the page would need a nested
 // main loop inside WebKit's "context-menu" handler). So the label has no phrase; the text is fetched when the entry is used.
-inline std::string search_selection_generic_label(const std::string& engine) {
-    return "Search " + ui_life::search_engine_label(engine) + " for selection";
+// `custom_url` is the saved search address: a preset (Google, Bing, ...) is stored as "custom" and named by its address.
+inline std::string search_selection_generic_label(const std::string& engine, const std::string& custom_url = "") {
+    const std::string name = ui_life::search_engine_label(engine);
+    return "Search " + (engine == "custom" ? search_presets::label_for(custom_url, name) : name) + " for selection";
 }
 
 // The script that reads the page selection when the entry is activated: plain text, cut in the page to 2000 UTF-16 units.

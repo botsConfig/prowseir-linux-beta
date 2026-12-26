@@ -762,6 +762,11 @@ static int run_logic_d_tests() {
         CHECK(horeyeus::ui_fix4::search_selection_generic_label("ddg") == "Search DuckDuckGo for selection", "fix4: generic label, default engine");
         CHECK(horeyeus::ui_fix4::search_selection_generic_label("brave") == "Search Brave for selection", "fix4: generic label names the engine");
         CHECK(horeyeus::ui_fix4::search_selection_generic_label("custom").find('_') == std::string::npos, "fix4: label has no mnemonic underscore");
+        for (const auto& p : horeyeus::search_presets::all())
+            CHECK(horeyeus::ui_fix4::search_selection_generic_label("custom", p.url) == "Search " + p.name + " for selection", "fix4: generic label names the preset");
+        CHECK(horeyeus::ui_fix4::search_selection_generic_label("custom", "https://search.example.com/?q=%s") == "Search your search engine for selection" &&
+                  horeyeus::ui_fix4::search_selection_generic_label("ddg", "https://www.bing.com/search?q=%s") == "Search DuckDuckGo for selection",
+              "fix4: an own address is not named, and an unused one is ignored");
         using horeyeus::ui_fix4::pick_search_phrase;
         CHECK(pick_search_phrase(true, "  hello \n  world\t", "") == "hello world", "fix4: fetched text trimmed, white space collapsed");
         CHECK(pick_search_phrase(true, "   \n", "kept") == "kept", "fix4: empty answer falls back to the prefetched text");

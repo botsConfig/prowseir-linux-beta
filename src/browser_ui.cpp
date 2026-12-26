@@ -5602,7 +5602,7 @@ void BrowserApp::life_extend_context_menu(WebKitWebView* view, WebKitContextMenu
     }
     if (search) {
         auto pre = std::make_shared<std::string>();
-        life_menu_add(ui_fix4::search_selection_generic_label(app->config_.search_engine), 2, "", pre);
+        life_menu_add(ui_fix4::search_selection_generic_label(app->config_.search_engine, app->config_.custom_search_url), 2, "", pre);
         // A copy of the selection, asked for without waiting, in case the page clears it before the entry is used.
         eval_js_text(view, ui_fix4::selection_js(), [pre](WebKitWebView*, bool has, std::string text) { if (has) *pre = ui_life::clean_selection(text); });
     }
