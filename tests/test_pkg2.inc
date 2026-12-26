@@ -224,9 +224,10 @@ static int run_pkg2_tests() {
         const std::string html2 = horeyeus::build_onboarding_page_html(on);
         CHECK(pkg2_has(html2, "name=\"restore\" value=\"1\" checked") && pkg2_has(html2, "START_RESTORE=true"), "B6: the box shows a saved choice");
         CHECK(!cfg.restore_tabs, "B6: restore_tabs stays off by default");
-        for (const char* s : {"<kbd>T</kbd></b><span>New tab", "<kbd>L</kbd></b><span>Address bar", "<kbd>K</kbd></b><span>Quick find",
-                              "<kbd>Shift</kbd>+<kbd>T</kbd></b><span>Reopen closed tab", "<kbd>D</kbd></b><span>Bookmark"})
-            CHECK(pkg2_has(html, s), std::string("B19: onboarding lists the shortcut ") + s);
+        const std::pair<const char*, const char*> keys[] = {{"Ctrl+T", "New tab"}, {"Ctrl+L", "Address bar"}, {"Ctrl+K", "Quick find"},
+                                                            {"Ctrl+Shift+T", "Reopen closed tab"}, {"Ctrl+D", "Bookmark"}};
+        for (const auto& k : keys)  // spelled as this platform writes shortcuts
+            CHECK(pkg2_has(html, "<b>" + horeyeus::shortcut_kbd(k.first) + "</b><span>" + k.second), std::string("B19: onboarding lists the shortcut ") + k.first);
         CHECK(pkg2_has(html, "href=\"horeyeus://settings/?tab=shortcuts\"") && pkg2_has(html, "See all shortcuts"), "B19: the link to all shortcuts is there");
     }
 
@@ -443,7 +444,12 @@ static int run_pkg2_round2_tests() {
         using horeyeus::UserConfig;
         UserConfig fresh;
         CHECK(!fresh.adblock_enabled && fresh.filter_list_path.empty(), "A40: blocking is off and no list is set by default");
-        CHECK(UserConfig::valid_filter_list_path("/home/me/easylist.txt") && !UserConfig::valid_filter_list_path("") && !UserConfig::valid_filter_list_path("relative/list.txt") &&
+#if defined(_WIN32)
+        const std::string abs_list = "C:\\Users\\me\\easylist.txt";
+#else
+        const std::string abs_list = "/home/me/easylist.txt";
+#endif
+        CHECK(UserConfig::valid_filter_list_path(abs_list) && !UserConfig::valid_filter_list_path("") && !UserConfig::valid_filter_list_path("relative/list.txt") &&
                   !UserConfig::valid_filter_list_path("/a\nb") && !UserConfig::valid_filter_list_path(std::string(1100, '/')),
               "A40: only an absolute one-line path is accepted");
         const fs::path list = dir / "easylist.txt";
@@ -821,7 +827,7 @@ static int run_pkg2_round2_tests() {
         horeyeus::BookmarkManager none;
         none.init((dir / "b80.txt").string());
         const std::string html = horeyeus::build_bookmarks_page_html(none, cfg);
-        CHECK(pkg2_has(html, "No bookmarks yet</p><p class=\"muted\">Press Ctrl+D or click the star to save a page.</p>") && !pkg2_has(html, "id=\"library-empty\" hidden"),
+        CHECK(pkg2_has(html, "No bookmarks yet</p><p class=\"muted\">Press " + horeyeus::shortcut_text("Ctrl+D") + " or click the star to save a page.</p>") && !pkg2_has(html, "id=\"library-empty\" hidden"),
               "B80: an empty list says how to save a page, and the box is shown");
         none.add_or_update_page("https://example.org/", "Example");
         CHECK(pkg2_has(horeyeus::build_bookmarks_page_html(none, cfg), "id=\"library-empty\" hidden"), "B80: with a bookmark the empty box is hidden");
@@ -995,7 +1001,7 @@ static int run_pkg2_round2_tests() {
         }
         const std::string all = [&] { std::string j; for (const auto& t : horeyeus::home_tips()) j += t + "\n"; return j; }();
         for (const char* k : {"Ctrl+K", "Ctrl+Shift+T", "Ctrl+L", "w cats", "Ctrl+Shift+Delete"})
-            CHECK(pkg2_has(all, k), std::string("B67: a tip covers ") + k);
+            CHECK(pkg2_has(all, horeyeus::shortcut_text(k)), std::string("B67: a tip covers ") + k);
         // the whole page: the tip sits under the search pill, the script posts the existing cfg_home_show message
         const std::string page = horeyeus::build_home_page_html(bm, on, &pm);
         CHECK(pkg2_has(page, "id=\"home-tip\"") && page.find("id=\"home-tip\"") > page.find("<kbd>?sp</kbd>"), "B67: the home page shows one tip under the keyboard hint");

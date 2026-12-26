@@ -631,7 +631,7 @@ static int tools_test_sugg_download_name() {
     const std::filesystem::path dir = test_tmp_path("sugg-dl-test");
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
-    const auto name_of = [&](const std::string& s) { return sugg_safe_download_path(dir, s).filename().string(); };
+    const auto name_of = [&](const std::string& s) { return UserConfig::path_to_utf8(sugg_safe_download_path(dir, s).filename()); };
     CHECK(name_of("\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 2026.pdf") == "\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 2026.pdf", "a Cyrillic name with a space survives");
     CHECK(name_of("../../x") == "x", "path parts are dropped");
     CHECK(name_of("..\\..\\evil.exe") == "evil.exe", "backslash path parts are dropped");

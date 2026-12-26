@@ -399,8 +399,10 @@ static int run_logic_b_sessions_tests() {
 
     // owner only, no temp file left behind
     {
+#if !defined(_WIN32)  // Windows has no permission bits
         auto perms = fs::status(fs::path(dir) / "Work.session").permissions();
         CHECK((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "session file is owner-only");
+#endif
         size_t files = 0;
         for (auto& e : fs::directory_iterator(dir)) { (void)e; ++files; }
         CHECK(files == 2, "no stray temp files");
@@ -621,8 +623,10 @@ static int run_logic_b_autosave_tests() {
 
     // owner only, no temp left
     {
+#if !defined(_WIN32)  // Windows has no permission bits
         auto perms = fs::status(fs::path(dir) / ".autosave-1.session").permissions();
         CHECK((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "autosave is owner-only");
+#endif
         CHECK(!fs::exists(fs::path(dir) / ".autosave.tmp"), "no temp file left");
     }
 

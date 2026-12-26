@@ -1932,7 +1932,7 @@ int main(int argc, char** argv) {
             fs::remove_all(dir, ec);
             rl.init(dir.string());
             const std::string empty = horeyeus::build_reading_page_html(rl, cfg, 5000);
-            CHECK(empty.find("<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p>") != std::string::npos, "reading page: empty state text");
+            CHECK(empty.find("<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press " + horeyeus::shortcut_text("Ctrl+Shift+D") + " on any page to read it later.</p>") != std::string::npos, "reading page: empty state text");
             rl.add("https://example.com/a?x=1&y=2", "<script>alert(1)</script> \"quoted\"", 1000);
             rl.add("https://example.org/b", "Newer unread", 2000);
             rl.add("https://example.net/c", "Old read", 500);
