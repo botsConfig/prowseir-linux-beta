@@ -1,5 +1,24 @@
 # Prowseir Linux beta releases
 
+## beta-2.6.4-2 (2026-12-26)
+
+New
+- Several pages at start-up: mail, calendar and news open by themselves, each in its own tab. The list is kept on your computer and needs no account.
+- Email and phone links open the right program: a click on an email address starts a message instead of an error page. Prowseir asks before another program opens; email links can also open in Gmail or another web mail.
+- Find what you selected: Ctrl+F searches for the selected words, and F3 or Ctrl+G jumps to the next match while you read.
+- Name and folder right when you bookmark: the star opens a small window with both. Pressing it again no longer deletes the bookmark.
+- A question before closing while files are downloading: a large download is not lost by closing the window.
+- See and tidy up saved sessions: tabs, number and age of each session. Rename or replace a session, remove one tab or open just one.
+- Keep your history for as long as you say: 7, 30 or 90 days, 1 year, or up to 5000 pages. The pages you visit are forgotten when you close Prowseir, unless you choose a time.
+- What is new: the About page and the start page tell you what an update brought, and bug reports name the beta release.
+- Bookmarks that do not get lost: two windows no longer overwrite each other, and daily backups can be restored from the bookmarks page.
+- The sites you really use on the start page: visited sites are ordered by how often you use them, and you choose which sites are shown and how many.
+
+Easier to use
+- Downloads page: a click on the file name opens the file, each file has one clear button, and the rest is under "More".
+- Keyboard shortcuts: groups and a search, messages right at the shortcut you change, and a question before all shortcuts are replaced.
+- Editing a bookmark: one form for name, address, folder and keyword, and mistakes are shown before it closes.
+
 ## beta-2.6.4-1 (2026-12-26)
 
 New
