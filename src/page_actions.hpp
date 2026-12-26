@@ -111,7 +111,8 @@ inline const std::vector<std::string>& live_page_messages() {
         "tabs-",
         "top-site-hide:",  // the tile is hidden in the page; a reload would take its 5 second Undo away
         "cfg_remember_downloads:",
-        "cfg_startup_pages:", "startup-from-tabs"};
+        "cfg_startup_pages:", "startup-from-tabs",
+        "cfg_email_links:"};
     return k;
 }
 

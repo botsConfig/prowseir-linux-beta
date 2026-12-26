@@ -10,6 +10,7 @@
 #include "keybinds.hpp"
 #include "site_modes.hpp"
 #include "extensions_manager.hpp"
+#include "external_links.hpp"
 #include "favicon_cache.hpp"
 #include "history_suggest.hpp"
 #include "home_layouts.hpp"
@@ -2615,6 +2616,10 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "bookmarks bar toolbar favorites row shortcut",
                         settings_choice("cfg_bmbar_mode", cfg.bookmarks_bar_mode_effective(),
                                         {{"always", "Always"}, {"new_tab_only", "Only on the new tab page"}, {"never", "Never"}}, "Bookmarks bar"));
+#endif
+#if defined(__linux__) && !defined(__APPLE__)
+    // The card comes without its closing tag: the next "</div>" closes it, the one here closes "Tabs and windows".
+    out << "</div>" << external_links::card_html(cfg, card_title("mail", "Email links"));
 #endif
     out << "</div><div class=\"card\">" << card_title("type", "Writing") << ""
         << settings_row("Check spelling while I type", "Uses dictionaries installed on this computer. Nothing is sent anywhere.",
