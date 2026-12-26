@@ -6,6 +6,8 @@
 // "ctrl+shift+tab", "f5", "alt+left"). A lone modifier key ("shift_r") is a tap: it fires when the key
 // is released without any other key pressed in between.
 
+#include "platform.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -244,7 +246,8 @@ public:
     }
 
     void reset(const std::string& action) { overrides.erase(action); }
-    void reset_all() { overrides.clear(); }
+    // Replaces everything: the next save() does not take over other windows' changes.
+    void reset_all() { overrides.clear(); replace_all_ = true; }
 
     // ==================== ACTION MATCHING ====================
     // Action bound to a canonical combo, or "".
@@ -314,14 +317,76 @@ public:
         return std::filesystem::path(data_root) / "keybinds.ini";
     }
     void load(const std::string& data_root) {
+        replace_all_ = false;
         std::ifstream in(path(data_root), std::ios::binary);
-        if (!in) return;
+        if (!in) { base_.clear(); return; }
         parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+        base_ = overrides;
     }
-    void save(const std::string& data_root) const {
+    // Every window is its own process, so the file may hold another window's changes: they are kept, and only what
+    // this window changed since it last read or wrote the file goes over them. False (and nothing here changes) when
+    // the file cannot be written.
+    bool save(const std::string& data_root) {
         std::error_code ec;
         std::filesystem::create_directories(data_root, ec);
-        std::ofstream(path(data_root), std::ios::binary | std::ios::trunc) << serialize();
+        const platform::FolderLock lock{std::filesystem::path(data_root)};
+        Keymap merged;
+        merged.overrides = overrides;
+        if (!replace_all_) {
+            Keymap disk;
+            if (read_overrides(path(data_root), disk)) merged.overrides = combine(disk.overrides);
+        }
+        if (!platform::write_private_file(path(data_root), merged.serialize())) return false;
+        overrides = merged.overrides;
+        base_ = overrides;
+        replace_all_ = false;
+        return true;
+    }
+
+private:
+    using Overrides = std::map<std::string, std::vector<std::string>>;
+    Overrides base_;            // the overrides as this window last read or wrote them
+    bool replace_all_ = false;  // reset_all() or a preset: the file's content no longer counts
+
+    static bool read_overrides(const std::filesystem::path& file, Keymap& out) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(file, ec)) return false;
+        std::ifstream in(file, std::ios::binary);
+        if (!in) return false;
+        out.parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+        return true;
+    }
+
+    // An entry, or its absence ("back to the default"), comes from this window when it differs from base_, else from
+    // the file. A combo this window newly gave to an action is then taken away from every other action.
+    Overrides combine(const Overrides& disk) const {
+        auto differs = [&](const std::string& id) {
+            const auto mine = overrides.find(id), was = base_.find(id);
+            if (mine == overrides.end() || was == base_.end()) return (mine == overrides.end()) != (was == base_.end());
+            return mine->second != was->second;
+        };
+        Keymap merged;
+        for (const auto& [id, list] : disk)
+            if (!differs(id)) merged.overrides[id] = list;
+        for (const auto& [id, list] : overrides)
+            if (differs(id)) merged.overrides[id] = list;
+
+        Keymap before;
+        before.overrides = base_;
+        for (const auto& changed : actions()) {
+            if (!differs(changed.id)) continue;
+            const auto old_list = before.combos(changed.id);
+            for (const auto& c : merged.combos(changed.id)) {
+                if (std::find(old_list.begin(), old_list.end(), c) != old_list.end()) continue;
+                for (const auto& other : actions()) {
+                    if (std::string(other.id) == changed.id) continue;
+                    auto list = merged.combos(other.id);
+                    const auto pos = std::find(list.begin(), list.end(), c);
+                    if (pos != list.end()) { list.erase(pos); merged.overrides[other.id] = list; }
+                }
+            }
+        }
+        return merged.overrides;
     }
 };
 
@@ -348,6 +413,7 @@ inline bool apply_preset(Keymap& keys, const std::string& name) {
     Keymap next;
     for (const Bind& b : kFirefox)
         if (find_action(b.action)) next.add(b.action, b.combo);
+    keys.reset_all();
     keys.overrides = next.overrides;
     return true;
 }
