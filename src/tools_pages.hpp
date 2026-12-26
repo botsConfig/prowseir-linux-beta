@@ -16,6 +16,7 @@
 #include "builtin_extra_pages.hpp"
 #include "clear_data_form.hpp"
 #include "passkeys.hpp"
+#include "shortcut_groups.hpp"
 #include "site_settings_cards.hpp"
 
 #include <algorithm>
@@ -404,42 +405,86 @@ inline std::string clear_data_html(const UserConfig* cfg = nullptr) {
 // "Edit shortcuts" opens the Shortcuts section of Settings (horeyeus://settings/?tab=shortcuts).
 inline std::string shortcuts_help_html(const std::string& rows_json, const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
+    namespace sg = shortcut_groups;
+    struct Row {
+        const keybinds::Action* known;  // nullptr: a name the table of groups cannot place
+        size_t pos;
+        std::string name;
+        std::vector<std::string> keys;
+    };
+    const auto order = sg::sorted_actions();
     passkeys::Json root;
-    std::ostringstream rows;
-    size_t n = 0;
+    std::vector<Row> list;
     if (d::parse(rows_json, root) && root.is_array()) {
         for (const auto& it : root.items) {
             if (!it.is_object()) continue;
-            std::string action = it.get_string("action", it.get_string("label"));
-            if (action.empty()) continue;
-            std::vector<std::string> keys;
+            Row row{nullptr, order.size(), it.get_string("action", it.get_string("label")), {}};
+            if (row.name.empty()) continue;
             if (const passkeys::Json* k = it.find("keys")) {
-                if (k->is_string() && !k->string.empty()) keys.push_back(k->string);
-                else if (k->is_array()) for (const auto& c : k->items) if (c.is_string() && !c.string.empty()) keys.push_back(c.string);
+                if (k->is_string() && !k->string.empty()) row.keys.push_back(k->string);
+                else if (k->is_array()) for (const auto& c : k->items) if (c.is_string() && !c.string.empty()) row.keys.push_back(c.string);
             }
-            rows << "<tr data-shortcut><td>" << d::esc(action) << "</td><td>";
-            if (keys.empty()) rows << "<span class=\"muted\">No shortcut</span>";
-            for (size_t i = 0; i < keys.size(); ++i) rows << (i ? " " : "") << "<kbd>" << d::esc(keys[i]) << "</kbd>";
-            rows << "</td></tr>";
-            ++n;
+            row.known = sg::action_by_label(row.name);
+            if (row.known) row.pos = static_cast<size_t>(std::find(order.begin(), order.end(), row.known) - order.begin());
+            list.push_back(std::move(row));
         }
     }
+    std::stable_sort(list.begin(), list.end(), [](const Row& a, const Row& b) { return a.pos < b.pos; });
+    const size_t n = list.size();
     std::ostringstream body;
-    body << "<section class=\"card\"><div class=\"searchrow\"><input id=\"sc-q\" type=\"search\" placeholder=\"Search shortcuts\" "
-            "aria-label=\"Search shortcuts\" oninput=\"filterShortcuts()\">"
-            "<span class=\"badge\" id=\"sc-cnt\" style=\"flex:none;white-space:nowrap\">" << n << (n == 1 ? " shortcut" : " shortcuts") << "</span></div>";
+    body << "<style>.sc-h{font-size:16px;margin:24px 0 4px}.sc-t{table-layout:fixed}.sc-t td{overflow-wrap:anywhere}"
+            "@media print{.searchrow,.actions,.sc-t a{display:none}}</style>"
+            "<section class=\"card\"><div class=\"searchrow\"><input id=\"sc-q\" type=\"search\" placeholder=\"Search shortcuts\" "
+            "aria-label=\"Search shortcuts\" oninput=\"filterShortcuts()\" onkeydown=\"if(event.key==='Escape'){event.preventDefault();clearShortcuts()}\">"
+            "<span class=\"badge\" id=\"sc-cnt\" role=\"status\" style=\"flex:none;white-space:nowrap\">" << n << (n == 1 ? " shortcut" : " shortcuts") << "</span></div>";
+    std::string open;
+    auto close = [&] {
+        if (open.empty()) return;
+        body << "</tbody></table>" << (open == "Tabs" ? sg::tab_number_note() : std::string()) << "</section>";
+    };
+    for (const Row& row : list) {
+        const std::string title = row.known ? sg::group_of(row.known->id) : sg::kOther;
+        if (title != open) {
+            close();
+            open = title;
+            body << "<section data-sc-group><h2 class=\"sc-h\">" << title << "</h2><table class=\"sitegrid sc-t\">"
+                    "<colgroup><col style=\"width:44%\"><col><col style=\"width:96px\"></colgroup>"
+                    "<thead class=\"sr-only\"><tr><th>Action</th><th>Keys</th><th></th></tr></thead><tbody>";
+        }
+        std::string find, keys;
+        for (const auto& k : row.keys) {
+            find += (find.empty() ? "" : "|") + sg::find_text(k);
+            keys += (keys.empty() ? "" : " ") + shortcut_kbd(k);
+        }
+        body << "<tr data-shortcut><td>" << d::esc(row.name) << "</td><td data-find=\"" << d::esc(find) << "\">"
+             << (row.keys.empty() ? std::string("<span class=\"muted\">No shortcut</span>") : keys) << "</td><td>";
+        if (row.known)
+            body << "<a class=\"btn btn-ghost btn-sm\" href=\"horeyeus://settings/?tab=shortcuts#kb-" << d::esc(row.known->id)
+                 << "\" aria-label=\"Change the shortcut of " << d::esc(row.name) << "\">Change</a>";
+        body << "</td></tr>";
+    }
+    close();
     if (n == 0) {
         body << "<div class=\"empty\"><p class=\"empty-title\">No shortcuts to show</p></div>";
     } else {
-        body << "<div class=\"tablewrap\"><table class=\"sitegrid\"><thead><tr><th>Action</th><th>Keys</th></tr></thead><tbody>"
-             << rows.str() << "</tbody></table></div><div class=\"empty\" id=\"sc-none\" hidden><p class=\"empty-title\">No shortcut matches</p></div>";
+        body << "<div class=\"empty\" id=\"sc-none\" hidden><p class=\"empty-title\">No shortcut matches</p>"
+                "<a href=\"#\" onclick=\"clearShortcuts();return false\">Clear search</a></div>";
     }
     body << "</section>";
+    // ?q= fills the search field. It is only ever set as the value of the field, never written into the page.
     const std::string script =
-        "function filterShortcuts(){const q=(document.getElementById('sc-q').value||'').toLowerCase().trim();let n=0;"
-        "document.querySelectorAll('[data-shortcut]').forEach(function(r){const ok=!q||r.textContent.toLowerCase().indexOf(q)>=0;r.hidden=!ok;if(ok)n++;});"
-        "document.getElementById('sc-cnt').textContent=n+(n===1?' shortcut':' shortcuts');"
-        "const none=document.getElementById('sc-none');if(none)none.hidden=n>0;}";
+        "function filterShortcuts(){let q=(document.getElementById('sc-q').value||'').toLowerCase().trim();"
+        "if(q.length>1)q=q.replace(/\\+/g,' ').replace(/\\s+/g,' ').trim();let n=0,all=0;"
+        "document.querySelectorAll('[data-shortcut]').forEach(function(r){all++;const k=r.querySelector('[data-find]');"
+        "const ok=!q||r.cells[0].textContent.toLowerCase().indexOf(q)>=0||(!!k&&k.dataset.find.split('|').some(function(x){return x.indexOf(q)>=0;}));"
+        "r.hidden=!ok;if(ok)n++;});"
+        "document.querySelectorAll('[data-sc-group]').forEach(function(s){s.hidden=!s.querySelector('[data-shortcut]:not([hidden])');});"
+        "document.getElementById('sc-cnt').textContent=q?n+' of '+all+' shortcuts':all+(all===1?' shortcut':' shortcuts');"
+        "const none=document.getElementById('sc-none');if(none)none.hidden=n>0;}"
+        "function clearShortcuts(){const i=document.getElementById('sc-q');i.value='';filterShortcuts();i.focus();}"
+        "document.addEventListener('DOMContentLoaded',function(){let q='';"
+        "try{q=new URLSearchParams(location.search||window.__pageQuery||'').get('q')||'';}catch(_){}"
+        "if(q){document.getElementById('sc-q').value=q;filterShortcuts();}});";
     return d::page("Keyboard shortcuts", "Every action and the keys that run it",
                    "<a class=\"btn btn-primary\" href=\"horeyeus://settings/?tab=shortcuts\">Edit shortcuts</a>", body.str(), script,
                    "Keyboard shortcuts", cfg);

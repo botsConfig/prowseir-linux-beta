@@ -169,8 +169,9 @@ static int tools_test_shortcuts_help() {
     const std::string html = shortcuts_help_html(json);
     CHECK(tools_count(html, "<tr data-shortcut>") == 3, "shortcuts: one row per valid action");
     CHECK(html.find("New <tab>") == std::string::npos && html.find("New &lt;tab&gt;") != std::string::npos, "shortcuts: action escaped");
-    CHECK(html.find("<kbd>Ctrl+T</kbd> <kbd>Ctrl+Shift+&lt;</kbd>") != std::string::npos, "shortcuts: keys escaped and listed");
-    CHECK(html.find("<kbd>Ctrl+F</kbd>") != std::string::npos, "shortcuts: single string keys");
+    CHECK(html.find(shortcut_kbd("Ctrl+T") + " " + shortcut_kbd("Ctrl+Shift+<")) != std::string::npos && html.find("<kbd><</kbd>") == std::string::npos,
+          "shortcuts: keys escaped and listed");
+    CHECK(html.find(shortcut_kbd("Ctrl+F")) != std::string::npos, "shortcuts: single string keys");
     CHECK(html.find("No shortcut</span>") != std::string::npos, "shortcuts: unbound action says so");
     CHECK(html.find("id=\"sc-q\"") != std::string::npos && html.find("filterShortcuts") != std::string::npos, "shortcuts: search box");
     CHECK(html.find("href=\"horeyeus://settings/?tab=shortcuts\">Edit shortcuts</a>") != std::string::npos, "shortcuts: edit link");

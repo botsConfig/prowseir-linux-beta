@@ -21,6 +21,7 @@
 #include "start_tiles.hpp"
 #include "engagement.hpp"
 #include "search_presets.hpp"
+#include "shortcut_groups.hpp"
 #include "gtk_icons.hpp"
 
 #include <algorithm>
@@ -2748,32 +2749,13 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
     {
         keybinds::Keymap km;
         km.load(UserConfig::data_root_dir());
-        out << sec_open("shortcuts", "Shortcuts")
-            << "<div class=\"card\" data-keywords=\"keyboard shortcuts keybinds reset\">" << card_title("keyboard", "Keyboard shortcuts") << ""
-            << settings_row("Keyboard shortcuts", "See every shortcut on one page, or change them below.", "keyboard shortcuts show all list edit change keys",
-                            "<a class=\"btn\" href=\"horeyeus://shortcuts\">Show all</a><a class=\"btn\" href=\"#kb-edit\">Edit</a>")
-            << "<p class=\"muted\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys (Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. "
-            << "A shortcut already used elsewhere moves to the new action. " << (kShortcutsUseMacKeys ? "&#8984;1&hellip;9" : "Ctrl+1&hellip;9") << " always jump to a tab.</p>"
-            << settings_row("Shortcut preset", "Replace your shortcuts with a ready-made set. Firefox: " + shortcut_text("Ctrl+K") + " focuses the address bar, " + shortcut_text("Ctrl+Shift+P") + " opens an isolated tab, " + shortcut_text("Ctrl+Shift+Y") + " opens downloads.",
-                            "preset firefox chrome keyboard shortcuts keybinds switch layout",
-                            "<button type=\"button\" class=\"btn\" onclick=\"post('kb_preset:default');setTimeout(()=>location.reload(),150)\">Prowseir default</button>"
-                            "<button type=\"button\" class=\"btn\" onclick=\"post('kb_preset:firefox');setTimeout(()=>location.reload(),150)\">Firefox</button>")
-            << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">Reset all to defaults</button></div>"
-            << "<div class=\"card\" id=\"kb-edit\">";
-        for (const auto& a : keybinds::actions()) {
-            const auto list = km.combos(a.id);
-            std::string ctl = "<div class=\"kb-list\">";
-            if (list.empty()) ctl += "<span class=\"muted\">No shortcut</span>";
-            for (const auto& c : list) {
-                ctl += "<span class=\"pill kb-chip\" translate=\"no\"><kbd>" + html_escape(keybinds::display(c)) + "</kbd>"
-                       "<button type=\"button\" class=\"btn btn-ghost\" title=\"Remove shortcut\" aria-label=\"Remove shortcut " + html_escape(c) + "\" onclick=\"post('kb_del:" + std::string(a.id) + "|" + html_escape(c) + "')\">&times;</button></span>";
-            }
-            ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_record:" + std::string(a.id) + "')\">+ Add</button>";
-            if (km.overrides.count(a.id)) ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_reset:" + std::string(a.id) + "')\">Reset</button>";
-            ctl += "</div>";
-            out << settings_row(html_escape(a.label), km.overrides.count(a.id) ? "Changed" : "", std::string("shortcut keyboard ") + a.label, ctl);
-        }
-        out << "</div></section>";
+        out << sec_open("shortcuts", "Shortcuts") << shortcut_groups::card_style()
+            << "<div class=\"card\" id=\"kb-sets\" data-keywords=\"keyboard shortcuts keybinds reset\">" << card_title("keyboard", "Ready-made shortcuts")
+            << settings_row("Shortcut set", shortcut_groups::set_description(km),
+                            "preset firefox chrome keyboard shortcuts keybinds switch layout reset all defaults", shortcut_groups::set_control_html(km))
+            << shortcut_groups::set_question_html(km)
+            << "</div><div class=\"card\" id=\"kb-edit\" data-keywords=\"keyboard shortcuts keybinds\">" << shortcut_groups::card_body_html(km)
+            << "</div>" << shortcut_groups::card_script() << "</section>";
     }
 
     // ==================== ADVANCED ====================
