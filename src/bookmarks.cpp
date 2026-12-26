@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -230,6 +231,53 @@ bool BookmarkManager::move_to_folder(const std::string& url, const std::string& 
         }
     }
     return false;
+}
+
+// ==================== BULK EDITS ====================
+size_t BookmarkManager::move_many(const std::vector<std::string>& urls, const std::string& folder) {
+    std::string name;
+    if (!normalize_folder_name(folder, name)) return 0;
+    const std::set<std::string> wanted(urls.begin(), urls.end());
+    size_t found = 0;
+    bool changed = false;
+    for (auto& b : pages_) {
+        if (!wanted.count(b.url)) continue;
+        ++found;
+        if (b.folder != name) {
+            b.folder = name;
+            changed = true;
+        }
+    }
+    if (changed) save_pages();
+    return found;
+}
+
+size_t BookmarkManager::remove_many(const std::vector<std::string>& urls) {
+    const std::set<std::string> wanted(urls.begin(), urls.end());
+    const size_t before = pages_.size();
+    pages_.erase(std::remove_if(pages_.begin(), pages_.end(),
+                                [&](const PageBookmark& b) { return wanted.count(b.url) != 0; }),
+                 pages_.end());
+    const size_t removed = before - pages_.size();
+    if (removed) {
+        last_removed_.reset();
+        save_pages();
+    }
+    return removed;
+}
+
+size_t BookmarkManager::rename_folder(const std::string& from, const std::string& to) {
+    std::string name;
+    if (from.empty() || !normalize_folder_name(to, name) || name == from) return 0;
+    size_t moved = 0;
+    for (auto& b : pages_) {
+        if (b.folder == from) {
+            b.folder = name;
+            ++moved;
+        }
+    }
+    if (moved) save_pages();
+    return moved;
 }
 
 std::string BookmarkManager::equivalence_key(const std::string& url) {

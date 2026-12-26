@@ -40,6 +40,16 @@ public:
     // Puts the bookmark with this exact url into `folder` ("" = top level). False for an unknown url or invalid name.
     bool move_to_folder(const std::string& url, const std::string& folder);
 
+    // Bulk edits: exact address and folder-name match, the file is saved once per call, the result is the number of
+    // bookmarks concerned (0 = nothing changed). Order, title, added date and keyword stay as they are.
+    // move_many counts every listed bookmark that exists, also one that already is in `folder`.
+    size_t move_many(const std::vector<std::string>& urls, const std::string& folder);
+    // Also forgets the bookmark kept for restore_last_removed(), so an old Undo cannot bring back the wrong one.
+    size_t remove_many(const std::vector<std::string>& urls);
+    // `to` "" = top level; a name already in use merges the two folders. 0 for "" or an unknown `from`, an invalid
+    // `to`, or `to` equal to `from`.
+    size_t rename_folder(const std::string& from, const std::string& to);
+
     // Edits the bookmark whose url is exactly old_url: sets the title (an empty title keeps the old one) and the url,
     // keeping its position, folder and added date. False (nothing changed) for an unknown old_url, an empty new_url
     // (after trimming), a new_url with control characters, or a new_url that another bookmark already uses.
