@@ -5,6 +5,7 @@
 
 #include "tools_pages.hpp"
 #include "updater.hpp"
+#include "whats_new.hpp"
 
 #include <cstdlib>
 #include <fstream>
@@ -22,6 +23,7 @@ namespace horeyeus {
 // Empty strings mean "unknown": the page and the copied text leave that detail out.
 struct AboutInfo {
     std::string version, engine, toolkit, system, processor, display, data_dir;
+    std::string release, release_date;  // the beta release id and its date (release_info.hpp); "" = not a beta build
     bool hardware_acceleration = false;
     bool js_blocker = false;
     bool isolate_tabs = false;
@@ -62,6 +64,8 @@ inline AboutInfo collect(const UserConfig& cfg, int extensions_on, const std::st
                          const std::string& display) {
     AboutInfo info;
     info.version = updater::kHorEyeUsVersion;
+    info.release = kBetaRelease;
+    info.release_date = kBetaDate;
     info.engine = engine;
     info.toolkit = toolkit;
     info.display = display;
@@ -120,6 +124,7 @@ inline Rows settings(const AboutInfo& i) {
 // What "Copy details" copies: the two groups as plain text, one detail per line.
 inline std::string report_text(const AboutInfo& info) {
     std::string out = "Prowseir " + info.version + "\n";
+    if (!info.release.empty()) out += "Beta release: " + info.release + "\n";
     for (const auto& [label, value] : about_detail::details(info)) out += label + ": " + value + "\n";
     out += "\nSettings\n";
     for (const auto& [label, value] : about_detail::settings(info)) out += label + ": " + value + "\n";
@@ -136,13 +141,16 @@ inline std::string about_page_html(const AboutInfo& info, const UserConfig& cfg)
          << d::esc(report_text(info)) << "</textarea></section>"
          << "<section class=\"card\"><div class=\"brand\">" << build_horeyeus_mark_svg(72, cfg.brand_logo)
          << "<div><h2 class=\"ab-v\">Prowseir " << d::esc(info.version)
-         << "</h2><p class=\"muted\">Free native browser by roman a. s. arco</p></div></div>"
+         << "</h2>"
+         << (info.release.empty() ? std::string() : "<p class=\"muted\">" + d::esc(whats_new::release_line(info.release, info.release_date)) + "</p>")
+         << "<p class=\"muted\">Free native browser by roman a. s. arco</p></div></div>"
          << "<div class=\"actions\" style=\"margin-top:16px\">"
          << "<button type=\"button\" class=\"btn\" onclick=\"post('check_updates')\">Check for updates</button>"
          << "<a class=\"btn\" href=\"horeyeus://shortcuts/\">Keyboard shortcuts</a>"
          << "<a class=\"btn\" href=\"https://horeyeus.com/contact.html\" target=\"_blank\" rel=\"noopener\">Contact and support</a>"
          << "<a class=\"btn\" href=\"https://horeyeus.com/legal.html\" target=\"_blank\" rel=\"noopener\">Licence</a>"
          << "</div></section>"
+         << (info.release.empty() ? std::string() : whats_new::about_card_html(cfg))
          << "<section class=\"card\"><h2>Details</h2><dl class=\"kv\">";
     for (const auto& [label, value] : about_detail::details(info)) {
         body << "<dt>" << d::esc(label) << "</dt><dd>";
@@ -172,7 +180,7 @@ inline std::string about_page_html(const AboutInfo& info, const UserConfig& cfg)
         "if(was&&was.focus)was.focus();if(ok)abDone();else abManual();}"
         "function abCopy(){const t=document.getElementById('ab-text').value;"
         "try{navigator.clipboard.writeText(t).then(abDone,function(){abFallback(t);});}catch(_){abFallback(t);}}";
-    return d::page("About Prowseir", "Version, system details and help", actions, body.str(), script, "About", &cfg);
+    return d::page("About Prowseir", "Version, system details and help", actions, body.str(), script + whats_new::about_script(cfg), "About", &cfg);
 }
 
 }  // namespace horeyeus
