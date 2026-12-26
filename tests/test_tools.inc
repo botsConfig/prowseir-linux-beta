@@ -181,15 +181,18 @@ static int tools_test_shortcuts_help() {
 
 static int tools_test_sessions() {
     using namespace horeyeus;
-    const std::string empty = sessions_html({});
+    const std::string dir = test_tmp_path("horeyeus_test_tools_sessions").string();
+    const std::string empty = sessions_html({}, nullptr, dir);
     CHECK(empty.find("No saved sessions yet") != std::string::npos && empty.find("id=\"s-empty\" hidden") == std::string::npos, "sessions: empty state shown");
-    CHECK(tools_count(empty, "<div class=\"row\" data-session data-name=\"\">") == 1, "sessions: only the template row when empty");
-    const std::string html = sessions_html({"Work", "<img src=x onerror=1>", "Q\"uote"});
+    CHECK(tools_count(empty, "data-session data-name=") == 0, "sessions: no rows when empty");
+    CHECK(save_named_session(dir, "Work", {{"https://a.example/", "A", false}}) &&
+          save_named_session(dir, "Trip", {{"https://b.example/", "B", false}}), "sessions: files written");
+    const std::string html = sessions_html({"Work", "Trip", "<img src=x onerror=1>", "Q\"uote"}, nullptr, dir);
     CHECK(html.find("id=\"s-empty\" hidden") != std::string::npos, "sessions: empty state hidden with entries");
-    CHECK(html.find("<div class=\"row\" data-session data-name=\"Work\">") != std::string::npos, "sessions: row for Work");
+    CHECK(html.find("<div class=\"s-one\" data-session data-name=\"Work\"") != std::string::npos, "sessions: row for Work");
     CHECK(html.find("<img src=x") == std::string::npos && html.find("&lt;img src=x onerror=1&gt;") != std::string::npos, "sessions: name escaped");
     CHECK(html.find("data-name=\"Q&quot;uote\"") != std::string::npos, "sessions: attribute escaped");
-    CHECK(tools_count(html, ">Open</button>") == 4, "sessions: Open per row (three rows plus the template)");
+    CHECK(tools_count(html, ">Open</button>") == 2, "sessions: Open per readable row (two of the four)");
     CHECK(html.find("Save current tabs as&hellip;") != std::string::npos && html.find(">Save</button>") != std::string::npos, "sessions: save field and button");
     CHECK(html.find("post('session-save:'+JSON.stringify({name:name}))") != std::string::npos, "sessions: posts session-save");
     CHECK(html.find("post('session-open:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session-open");
