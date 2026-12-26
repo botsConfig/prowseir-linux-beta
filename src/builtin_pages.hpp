@@ -2385,6 +2385,12 @@ document.addEventListener('DOMContentLoaded',()=>{
         << settings_row("Ask where to save each file", "A save window opens for every download, starting in the download folder above.",
                         "ask where save download location folder prompt each file dialog",
                         settings_switch("cfg_ask_download", cfg.ask_download_location, "Ask where to save each file"))
+#if defined(__linux__) && !defined(__APPLE__)
+        << settings_row("Remember downloads after closing",
+                        "The list is still there after a restart. Turning this off deletes the saved list, never your files. Downloads from isolated and Tor tabs are not saved.",
+                        "remember keep downloads list history after closing restart save",
+                        settings_switch("cfg_remember_downloads", cfg.remember_downloads, "Remember downloads after closing"))
+#endif
         << settings_row("History", "Browsing history is saved on this device (up to 5000 pages). Clear it any time from History.", "history clear saved browsing device", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
         << settings_row("Share the current page", "Copy the address of the page you are viewing", "share url link copy", "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">Share current URL</button>")
         << "</div><div class=\"card\">" << card_title("sync", "Updates") << ""

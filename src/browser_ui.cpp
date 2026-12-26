@@ -35,6 +35,7 @@
 #include "ai_panel.hpp"
 #include "ai_secrets.hpp"
 #include "debug_log.hpp"
+#include "download_log.hpp"
 #include "passkeys_libsecret.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
@@ -4450,7 +4451,15 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     closed_tabs_load(UserConfig::data_root_dir(), config_);
     site_prefs_load(UserConfig::data_root_dir());
 
-    g_downloads_push = [this](bool force) {
+    // Remembered downloads (Settings -> General): the saved list comes back, and every change of state saves it.
+    const auto dl_log = std::make_shared<download_log::Window>();
+    download_log::open(*dl_log, config_, UserConfig::data_root_dir(), downloads_, next_download_id_);
+    download_log::on_switched() = [dl_log](bool on) {
+        download_log::switched(*dl_log, on, UserConfig::data_root_dir());
+        if (on && g_downloads_push) g_downloads_push(true);
+    };
+    g_downloads_push = [this, dl_log](bool force) {
+        if (force) download_log::changed(*dl_log, config_, UserConfig::data_root_dir(), downloads_, g_download_private);
         static gint64 last_push = 0;
         const gint64 now = g_get_monotonic_time();
         if (!force && now - last_push < 250000) return;

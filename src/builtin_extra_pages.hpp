@@ -522,6 +522,18 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
                                               const DownloadLiveMap* live = nullptr) {
     const auto pal = cfg.palette();
     const std::string where = folder.empty() ? std::string("your Downloads folder") : folder;
+    std::string note = "This list clears when Prowseir closes. Your files stay in ";
+    std::string keep;  // the "Remember downloads" switch under the note
+#if defined(__linux__) && !defined(__APPLE__)
+    if (cfg.remember_downloads)
+        note = cfg.tor_whole_browser ? "Nothing new is remembered while Tor is on. Your files stay in "
+                                     : "Downloads stay in this list until you clear them. Your files stay in ";
+    keep = std::string("<div style=\"display:flex;align-items:center;gap:8px;margin-top:8px\">"
+                       "<label class=\"switch\"><input type=\"checkbox\" role=\"switch\" id=\"dl-keep\" aria-labelledby=\"dl-keep-l\"") +
+           (cfg.remember_downloads ? " checked" : "") +
+           " onchange=\"this.disabled=true;post('cfg_remember_downloads:'+(this.checked?'1':'0'));setTimeout(function(){location.reload();},150)\">"
+           "<span class=\"track\"></span></label><label for=\"dl-keep\" id=\"dl-keep-l\" style=\"cursor:pointer\">Remember downloads after closing</label></div>";
+#endif
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -586,7 +598,7 @@ document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.targe
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/delighted", pal.is_light, 112, 91)
         << "<div><h1>Downloads</h1>"
-        << "<div class=\"muted\" id=\"dl-note\">This list clears when Prowseir closes. Your files stay in " << extra_html_escape(where) << ".</div></div></div>"
+        << "<div class=\"muted\" id=\"dl-note\">" << note << extra_html_escape(where) << ".</div>" << keep << "</div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>"
         << "<button type=\"button\" class=\"btn\" onclick=\"post('dl_clear_done:')\">Clear finished</button></div></header>"

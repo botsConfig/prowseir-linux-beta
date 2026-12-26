@@ -6,6 +6,7 @@
 #include "bookmarks.hpp"
 #include "community_api.hpp"
 #include "config.hpp"
+#include "download_log.hpp"
 #include "extensions_manager.hpp"
 #include "keybinds.hpp"
 #include "page_actions.hpp"
@@ -269,6 +270,13 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         cfg.download_dir = d;
         cfg.save();
         r.toast = d.empty() ? "Downloads go to the Downloads folder" : "Downloads go to " + d;
+    } else if (is("cfg_remember_downloads:")) {
+        cfg.remember_downloads = msg.substr(23) == "1";
+        cfg.remember_downloads_synced = !cfg.remember_downloads;  // chosen here, so save() writes it
+        cfg.save();
+        if (download_log::on_switched()) download_log::on_switched()(cfg.remember_downloads);
+        if (!cfg.remember_downloads) download_log::forget(data_root);
+        r.toast = cfg.remember_downloads ? "Downloads will be remembered" : "Downloads will not be remembered";
     } else if (is("cfg_store_url:") || is("cfg_forum_url:")) {
         const std::string u = trimmed(msg.substr(14));
         if (u.empty() || u.find_first_of("\r\n") != std::string::npos) return r;
