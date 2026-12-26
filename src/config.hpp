@@ -260,6 +260,8 @@ struct UserConfig {
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
     bool clear_cookies_on_exit = false;   // delete cookies when Prowseir closes, except for cookie_keep_sites (off by default)
     std::string cookie_keep_sites;        // hosts whose cookies stay (and their subdomains): lower-case, comma separated, "" = none
+    std::string email_links = "program";  // where email links open: program | gmail | custom (external_links.hpp)
+    std::string email_links_url;          // the web mail address for "custom" (rule of the custom search address)
     bool mouse_gestures = false;      // hold the right button and drag: left back, right forward, up then down reload, down then right close tab (off by default)
     int unload_idle_tabs_minutes = 0; // memory saver: 0 = off, else 15, 30 or 60 minutes of not being used before a background tab is unloaded
     std::string bookmarks_bar_mode = "never";   // always | new_tab_only | never. Source of truth with bookmarks_bar_enabled (see bookmarks_bar_mode_effective)
@@ -1309,6 +1311,10 @@ struct UserConfig {
                 clear_cookies_on_exit = (v == "1" || v == "true" || v == "on");
             } else if (k == "cookie_keep_sites") {
                 cookie_keep_sites = sanitize_cookie_keep_sites(v);
+            } else if (k == "email_links") {
+                email_links = (v == "gmail" || v == "custom") ? v : "program";
+            } else if (k == "email_links_url") {
+                email_links_url = valid_custom_search_url(v) ? v : "";
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1410,6 +1416,8 @@ struct UserConfig {
             << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
             << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
             << "cookie_keep_sites=" << cookie_keep_sites << "\n"
+            << "email_links=" << email_links << "\n"
+            << "email_links_url=" << email_links_url << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -1540,6 +1548,8 @@ struct UserConfig {
             << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
             << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
             << "cookie_keep_sites=" << cookie_keep_sites << "\n"
+            << "email_links=" << email_links << "\n"
+            << "email_links_url=" << email_links_url << "\n"
             << beta.export_text();
         out.close();
 #if !defined(_WIN32)

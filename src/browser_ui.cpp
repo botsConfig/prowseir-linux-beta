@@ -52,6 +52,7 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "port_common.hpp"
+#include "external_links.hpp"
 #include "ui_save.hpp"
 #include "ui_fix.hpp"  // [fix]
 #include "ui_fix3.hpp"  // [fix3]
@@ -12837,6 +12838,25 @@ gboolean BrowserApp::on_decide_policy(WebKitWebView* view,
     if (uri == "about:home" || uri == "about:bookmarks") {
         webkit_policy_decision_ignore(decision);
         for (const auto& t : app->tabs_) if (t->web_view == view) { app->load_uri_in_tab(t.get(), uri); return 1; }
+        return 1;
+    }
+    // Email, phone and program links (external_links.hpp): WebKit cannot show them, and only a click may use one.
+    if (external_links::kind_of(uri) != external_links::Kind::NotExternal) {
+        webkit_policy_decision_ignore(decision);
+        if (!webkit_navigation_action_is_user_gesture(action)) return 1;
+        for (const auto& t : app->tabs_) {
+            if (t->web_view != view) continue;
+            const ui_life::TabMode m = ui_life::inherited_tab_mode(t->isolated, t->tor_enabled, app->config_.tor_whole_browser);
+            const external_links::Step step = external_links::plan(uri, app->config_.email_links, app->config_.email_links_url,
+                                                                   t->tor_enabled || app->config_.tor_whole_browser);
+            if (step.what == external_links::Step::WebMail) app->open_tab(step.url, true, m.isolated, m.tor);
+            else if (step.what == external_links::Step::Ask)
+                app->show_status_toast_action(step.text, "Open", [url = step.url]() {
+                    if (external_links::safe_for_launch(url)) open_path_detached(url);
+                }, 12000);
+            else app->show_status_toast(step.text, 6000);
+            break;
+        }
         return 1;
     }
     if (is_go_url(uri) || is_goudp_url(uri)) {
