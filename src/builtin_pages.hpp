@@ -2399,7 +2399,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     }
     const std::filesystem::path saved_data = pm && !pm->saved_dir().empty()
         ? std::filesystem::path(pm->saved_dir()) : std::filesystem::path(UserConfig::data_root_dir()) / "saved_data";
-    const std::string keep = history_keep::shown(cfg.history_keep, cfg.history_keep_synced, cfg.config_path());
+    const std::string keep = history_keep::shown(cfg.history_keep, cfg.synced_history_keep(), cfg.config_path());
     out << "</div>" << startup_pages::card_html(cfg, card_title("power", "When Prowseir starts"), settings_row, settings_switch)
         << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
         << settings_row("Downloads", "See saved files and progress (" + shortcut_text("Ctrl+J") + ")", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
