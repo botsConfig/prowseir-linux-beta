@@ -1555,7 +1555,8 @@ struct BookmarkPageRow {
 // duplicates: groups of two or more bookmark addresses that point at the same page (find_duplicate_bookmarks); nullptr = none to show.
 inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>& rows, const UserConfig& cfg,
                                              const std::set<std::string>* icon_hosts = nullptr,
-                                             const std::vector<std::vector<std::string>>* duplicates = nullptr) {
+                                             const std::vector<std::vector<std::string>>* duplicates = nullptr,
+                                             const std::string& backups_html = "") {
     const auto pal = cfg.palette();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -1699,7 +1700,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     out << "</section>" << bookmarks_bulk::script_html() << "<div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? art::img("empty/search", pal.is_light, 220, 132) + "<p class=\"empty-title\">No matches</p><p class=\"muted\">Try a different title or address.</p>"
                   : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press " + shortcut_text("Ctrl+D") + " or click the star to save a page.</p>")
-        << "</div><footer>" << build_creator_arch_svg(pal.fg)
+        << "</div>" << backups_html << "<footer>" << build_creator_arch_svg(pal.fg)
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></main></body></html>";
     return out.str();
 }
@@ -1710,7 +1711,10 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
     std::vector<BookmarkPageRow> rows;
     for (const auto& page : bm.page_bookmarks()) rows.push_back({page.url, page.title, page.folder, page.added_at, page.keyword});
     const auto dups = find_duplicate_bookmarks(bm);
-    return build_bookmarks_page_html(rows, cfg, icon_hosts, &dups);
+    const std::string backups = bookmark_backups::kAutomatic
+        ? bookmark_backups::section_html(bookmark_backups::folder(bm.storage_dir()), rows.size())
+        : std::string();
+    return build_bookmarks_page_html(rows, cfg, icon_hosts, &dups, backups);
 }
 
 // ==================== SETTINGS PANES FOR THEMES AND RESKINS ====================

@@ -73,17 +73,35 @@ public:
     // keyword matches, when a "%s" bookmark gets no query, or when a bookmark without "%s" gets extra text.
     std::optional<std::string> expand_keyword(const std::string& typed) const;
 
+    // Puts the list of a backup (bookmark_backups.hpp) back exactly as it was, without merging it with this window's
+    // list, after keeping a backup of the current one. Also forgets the bookmark kept for restore_last_removed().
+    enum class RestoreStatus { Done, Missing, Unreadable, NotSaved };  // every status but Done: nothing was changed
+    struct RestoreResult {
+        RestoreStatus status = RestoreStatus::NotSaved;
+        size_t count = 0;                  // bookmarks now
+        std::vector<std::string> removed;  // addresses that are gone
+    };
+    RestoreResult restore_backup(const std::string& name);
+
     std::string export_all_text() const;
     const std::string& storage_dir() const { return storage_dir_; }
 
 private:
     void load();
-    void save_pages() const;
+    // Writes the list without losing what other windows saved (bookmark_merge.hpp). pages_ becomes the written list,
+    // so pointers and references into page_bookmarks() are invalid afterwards. False when nothing could be written:
+    // the changes stay here and go out with the next save.
+    bool save_pages();
+    // pages_ combined with the file. `stored` = the file's bytes, `before` = the list it stands for (for a backup).
+    // False when the file is there and cannot be read: it must not be written then.
+    bool merge_with_file(std::vector<PageBookmark>& merged, std::string& stored, std::string& before, bool& missing) const;
     static std::string sanitize_field(const std::string& s);
     static std::string now_timestamp();
 
     std::string storage_dir_;
     std::vector<PageBookmark> pages_;
+    std::vector<PageBookmark> base_;  // the list as this window last read or wrote it
+    std::string base_text_;           // and the file's bytes then
     struct Removed {
         PageBookmark bookmark;
         size_t index = 0;

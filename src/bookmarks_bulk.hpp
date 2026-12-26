@@ -2,6 +2,7 @@
 // Actions on many bookmarks at once: the "bookmarks-bulk:" message of the bookmarks page, what it does, and the
 // markup, style and script for selecting bookmarks and for the folder menu. by roman a. s. arco
 
+#include "bookmark_backups.hpp"
 #include "bookmarks.hpp"
 #include "passkeys.hpp"  // Json, json_parse
 
@@ -20,17 +21,19 @@ inline constexpr size_t kMaxUrls = 500;  // bookmarks per action
 inline constexpr size_t kMaxMessageBytes = 2 * 1024 * 1024;
 
 struct Request {
-    enum class Op { Move, Delete, RenameFolder, RemoveFolder };
+    enum class Op { Move, Delete, RenameFolder, RemoveFolder, Restore, DeleteBackups };
     Op op = Op::Move;
     std::vector<std::string> urls;  // move, delete
     std::string folder;             // move: the target ("" = top level); folder actions: the folder
     std::string to;                 // rename-folder: the new name
     bool delete_bookmarks = false;  // remove-folder
+    std::string backup;             // restore: the file name of the backup
 };
 
 // Exactly one of these forms, nothing missing and nothing extra:
 //   {"op":"move","urls":[...],"folder":"News"}      {"op":"delete","urls":[...]}
 //   {"op":"rename-folder","folder":"Old","to":"New"}  {"op":"remove-folder","folder":"Old","delete":true|false}
+//   {"op":"restore","backup":"bookmarks-20261224-090000.tsv"}  {"op":"delete-backups"}
 inline std::optional<Request> parse(const std::string& text) {
     passkeys::Json j;
     if (text.size() > kMaxMessageBytes || !passkeys::json_parse(text, j, 4) || !j.is_object()) return std::nullopt;
@@ -70,6 +73,14 @@ inline std::optional<Request> parse(const std::string& text) {
         const passkeys::Json* del = j.find("delete");
         if (!only({"op", "folder", "delete"}) || !name("folder", false, r.folder) || !del || !del->is_bool()) return std::nullopt;
         r.delete_bookmarks = del->boolean;
+    } else if (op == "restore") {
+        r.op = Request::Op::Restore;
+        const passkeys::Json* v = j.find("backup");
+        if (!only({"op", "backup"}) || !v || !v->is_string() || !bookmark_backups::valid_name(v->string)) return std::nullopt;
+        r.backup = v->string;
+    } else if (op == "delete-backups") {
+        r.op = Request::Op::DeleteBackups;
+        if (!only({"op"})) return std::nullopt;
     } else {
         return std::nullopt;
     }
@@ -84,6 +95,14 @@ struct Outcome {
 
 inline std::string count_text(size_t n) { return std::to_string(n) + (n == 1 ? " bookmark" : " bookmarks"); }
 
+// A bookmark that another window changed stays when it is deleted here: it is not gone.
+inline void drop_kept(const BookmarkManager& bm, std::vector<std::string>& removed) {
+    std::set<std::string> there;
+    for (const auto& b : bm.page_bookmarks()) there.insert(b.url);
+    removed.erase(std::remove_if(removed.begin(), removed.end(), [&](const std::string& u) { return there.count(u) != 0; }),
+                  removed.end());
+}
+
 inline Outcome apply(BookmarkManager& bm, const Request& r) {
     Outcome out;
     size_t n = 0;
@@ -97,6 +116,7 @@ inline Outcome apply(BookmarkManager& bm, const Request& r) {
             for (const auto& b : bm.page_bookmarks())
                 if (wanted.count(b.url)) out.removed.push_back(b.url);
             n = bm.remove_many(out.removed);
+            drop_kept(bm, out.removed);
             if (n) out.message = "Deleted " + count_text(n);
             break;
         }
@@ -113,12 +133,31 @@ inline Outcome apply(BookmarkManager& bm, const Request& r) {
                 for (const auto& b : bm.page_bookmarks())
                     if (b.folder == r.folder) out.removed.push_back(b.url);
                 n = bm.remove_many(out.removed);
+                drop_kept(bm, out.removed);
                 if (n) out.message = "Removed the folder " + r.folder + " and " + count_text(n);
             } else {
                 n = bm.rename_folder(r.folder, "");
                 if (n) out.message = "Removed the folder " + r.folder + ". " + count_text(n) + " moved to the top level";
             }
             break;
+        case Request::Op::Restore: {
+            const BookmarkManager::RestoreResult done = bm.restore_backup(r.backup);
+            switch (done.status) {
+                case BookmarkManager::RestoreStatus::Done: out.message = "Restored " + count_text(done.count); break;
+                case BookmarkManager::RestoreStatus::Missing: out.message = "This backup no longer exists."; break;
+                case BookmarkManager::RestoreStatus::Unreadable: out.message = "This backup cannot be read. Nothing was changed."; break;
+                case BookmarkManager::RestoreStatus::NotSaved: out.message = "The bookmarks could not be saved. Nothing was changed."; break;
+            }
+            out.removed = done.removed;
+            return out;
+        }
+        case Request::Op::DeleteBackups: {
+            const size_t gone = bookmark_backups::remove_all(bookmark_backups::folder(bm.storage_dir()));
+            std::error_code ec;  // the copy of a damaged file holds old bookmarks too
+            std::filesystem::remove(std::filesystem::path(bm.storage_dir()) / "bookmarks.tsv.damaged", ec);
+            if (gone) out.message = "Deleted " + std::to_string(gone) + (gone == 1 ? " backup" : " backups");
+            return out;
+        }
     }
     if (!n) out.message = "These bookmarks no longer exist";
     return out;
