@@ -25,6 +25,7 @@
 #include "ui_data.hpp"  // [data] pure helpers of the data-page wiring
 #include "browser_ui.hpp"
 #include "bookmarks_bulk.hpp"
+#include "gtk_bookmark_pop.hpp"
 
 #include "builtin_pages.hpp"
 #include "js_payloads.hpp"
@@ -356,6 +357,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         // Generic popover (touch text bubble, emoji picker): first, so the menu-popover rule below keeps its own look.
         << "popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; }\n"
         << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
+        << "popover.menu-popover combobox button { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: 0px " << px(12) << "px; min-height: " << px(34) << "px; }\n"
         // The AI drop-down: the web view fills the popover, a thin frame keeps its square corners inside the rounded border.
         << "popover.ai-popover { padding: " << px(5) << "px; }\n"
         // Three-dots menu: one scrollable list of grouped rows (icon, label, shortcut or switch).
@@ -8553,24 +8555,68 @@ void BrowserApp::update_privacy_badge() {
 // ==================== BOOKMARKS ====================
 
 void BrowserApp::toggle_bookmark_current_page() {
+    if (bookmark_pop::close_open(window_)) return;  // a second press on the star or Ctrl+D closes the window
     if (!current_tab_ || current_tab_->uri.empty()) return;
-    const std::string& uri = current_tab_->uri;
+    const std::string uri = current_tab_->uri;
     if (uri.rfind("horeyeus://bookmarks", 0) == 0) return;
     // An address that only differs by http/https, www., a trailing slash or a #fragment counts as the same bookmark.
     const PageBookmark* equiv = bookmarks_.find_equivalent(uri);
-    if (equiv) {
-        const std::string gone = equiv->url;  // a copy: `uri` refers to the tab, `equiv` to the list the removal changes
-        bookmarks_.remove_page(gone);
-        forget_bookmark_icon(gone);
-        bookmarks_changed();
-        show_status_toast_action("REMOVED BOOKMARK: " + gone, "Undo", [this]() { undo_bookmark_removal(); });  // [data] B94
-    } else {
+    const bool added = !equiv;
+    if (added) {
         bookmarks_.add_or_update_page(uri, current_tab_->title);
         save_bookmark_icon(current_tab_);  // the tab already has the site's icon
         bookmarks_changed();
         fetch_missing_bookmark_icons();    // when it has none yet (page still loading, or a link opened from elsewhere)
-        show_status_toast("BOOKMARKED: " + uri);
+        equiv = bookmarks_.find_equivalent(uri);
+        if (!equiv) return;
     }
+    const PageBookmark saved = *equiv;  // a copy: the edits below change the list
+    GtkWidget* anchor = bookmark_btn_ && gtk_widget_is_visible(bookmark_btn_) ? bookmark_btn_
+                        : menu_btn_ && gtk_widget_is_visible(menu_btn_)       ? menu_btn_
+                                                                              : nullptr;
+    if (!anchor) {  // full screen: no toolbar to open a window at
+        show_status_toast((added ? "Bookmarked: " : "Already bookmarked: ") + bookmark_edit::message_name(saved.title, saved.url));
+        return;
+    }
+    // The window gives the focus back to where it was: that shall be the page.
+    if (current_tab_->web_view) gtk_widget_grab_focus(reinterpret_cast<GtkWidget*>(current_tab_->web_view));
+
+    // Everything below belongs to the bookmark that was opened, whatever the tabs do meanwhile.
+    const auto refresh = [this]() {
+        bookmarks_changed();
+        for (const auto& t : tabs_) if (t->web_view && t->uri.rfind("horeyeus://bookmarks", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://bookmarks/");
+    };
+    const auto write = [this, refresh, added, url = saved.url, folder = saved.folder](const bookmark_pop::Entered& in, bool closing) {
+        if (!app_alive_flag() || !app_alive_flag()->load() || !bookmarks_.is_bookmarked(url)) return bookmark_edit::Result::Gone;
+        const bookmark_edit::Edit edit{url, in.name, in.folder};
+        const bookmark_edit::Result r = closing ? bookmark_edit::apply_closing(bookmarks_, edit) : bookmark_edit::apply(bookmarks_, edit);
+        std::string chosen;
+        if (r != bookmark_edit::Result::BadFolder && in.chosen && (added || in.folder != folder) &&
+            BookmarkManager::normalize_folder_name(in.folder, chosen)) bm_last_folder_ = chosen;
+        if (r == bookmark_edit::Result::Saved) refresh();
+        return r;
+    };
+    bookmark_pop::Callbacks cb;
+    cb.done = [write](const bookmark_pop::Entered& in) { return write(in, false); };
+    cb.closed = [write](const bookmark_pop::Entered& in) { write(in, true); };
+    cb.remove = [this, refresh, url = saved.url]() {  // runs from an idle callback
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        const PageBookmark* now = bookmarks_.find_equivalent(url);
+        if (!now || now->url != url) return;
+        const std::string name = bookmark_edit::message_name(now->title, url);
+        bookmarks_.remove_page(url);
+        forget_bookmark_icon(url);
+        refresh();
+        show_status_toast_action("Removed bookmark: " + name, "Undo", [this]() { undo_bookmark_removal(); });  // [data] B94
+    };
+    bookmark_pop::Spec spec;
+    spec.just_added = added;
+    spec.name = saved.title;
+    spec.folder = saved.folder;
+    spec.folders = bookmarks_.folders();
+    spec.last_folder = bm_last_folder_;
+    spec.width = static_cast<int>(std::lround(320 * std::clamp(config_.ui_scale, 0.75, 2.0)));
+    bookmark_pop::open(window_, anchor, spec, std::move(cb));
 }
 
 // [data] B94: the "Undo" action of the bookmark-removed toast.

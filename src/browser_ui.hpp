@@ -267,6 +267,7 @@ public:
     GtkWidget* bm_bar_ = nullptr;         // #bookmarks-bar
     GtkWidget* bm_more_btn_ = nullptr;    // "»" for the bookmarks that do not fit
     GtkWidget* bm_pop_ = nullptr;         // open context menu or overflow list
+    std::string bm_last_folder_;          // folder chosen last in the bookmark window; this window only, never saved
     std::vector<GtkWidget*> bm_buttons_;  // one per bookmark shown (capped), in bookmark order
     size_t bm_fitted_ = 0;                // buttons that fit; the bookmarks after them are in the overflow list
     int bm_fit_width_ = -1;               // scroller width the buttons were last fitted for
