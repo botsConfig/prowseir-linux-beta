@@ -1043,6 +1043,7 @@ constexpr int GTK_RELIEF_NONE = 2;
 void gtk_widget_set_opacity(GtkWidget* widget, double opacity);
 GType gtk_menu_shell_get_type(void);
 gboolean g_type_check_instance_is_a(gpointer instance, GType iface_type);
+const gchar* g_type_name_from_instance(gpointer instance);
 void gtk_widget_set_no_show_all(GtkWidget* widget, gboolean no_show_all);
 
 // ==================== TAB DRAG (REORDER / PULL OUT INTO A NEW WINDOW) ====================

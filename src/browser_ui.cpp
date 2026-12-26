@@ -4672,11 +4672,14 @@ WinGeom& win_geom() {
     static WinGeom g;
     return g;
 }
-bool win_is_wayland() {
+// The display type the toolkit uses. The class says it for sure; the display's name is only the socket name, which can be anything.
+std::string gdk_display_type() {
     GdkDisplay* d = gdk_display_get_default();
-    const char* n = d ? gdk_display_get_name(d) : nullptr;
-    return n && std::strncmp(n, "wayland", 7) == 0;
+    const char* n = d ? g_type_name_from_instance(d) : nullptr;
+    const std::string type = n ? n : "";
+    return type == "GdkWaylandDisplay" ? "Wayland" : type == "GdkX11Display" ? "X11" : "";
 }
+bool win_is_wayland() { return gdk_display_type() == "Wayland"; }
 window_state::Rect win_monitor_area(int px, int py) {
     window_state::Rect r;
     GdkScreen* sc = gdk_screen_get_default();
@@ -13175,11 +13178,8 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         };
         int extensions_on = 0;
         for (const auto& e : app->extensions_.all()) extensions_on += e.enabled ? 1 : 0;
-        GdkDisplay* display = gdk_display_get_default();
-        const char* dn = display ? gdk_display_get_name(display) : nullptr;
-        const std::string display_type = !dn ? "" : win_is_wayland() ? "Wayland" : std::strchr(dn, ':') ? "X11" : "";
         send_html(about_page_html(collect(app->config_, extensions_on, version("WebKitGTK", "webkit"),
-                                          version("GTK", "gtk"), display_type), app->config_));
+                                          version("GTK", "gtk"), gdk_display_type()), app->config_));
         return;
     }
     if (host == "recently-closed") { send_html(recently_closed_html(g_closed_tabs.to_json(), 0, &app->config_)); return; }
