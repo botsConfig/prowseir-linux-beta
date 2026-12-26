@@ -166,8 +166,8 @@ inline std::string style_html() {
     return R"CSS(<style>
 .sel-bar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:48px;margin-bottom:8px;padding:8px 0;background:var(--bg);border-bottom:1px solid var(--border)}
 .sel-all{display:flex;align-items:center;gap:8px;min-height:32px;padding-left:16px;margin-right:8px;cursor:pointer}
-.pick-c{display:none;place-items:center;flex:none;width:32px;height:32px;margin:0 -8px 0 -8px;cursor:pointer}.pick-f{display:none;margin:0 8px;vertical-align:-3px}
-[data-picking] .pick-c{display:grid}[data-picking] .pick-f{display:inline-block}[data-picking] .item .acts{display:none}
+.pick-c{display:none;place-items:center;flex:none;width:32px;height:32px;margin:0 -8px 0 -8px;cursor:pointer}.folder .pick-f{display:none;margin:0 var(--s4) 0 var(--s2);vertical-align:-3px}
+[data-picking] .pick-c{display:grid}[data-picking] .folder .pick-f{display:inline-block}[data-picking] .item .acts{display:none}
 .item[data-picked]{border-color:var(--accent)}
 .fold-menu{position:relative}.fold-menu>summary{list-style:none;padding:0 8px}.fold-menu>summary::-webkit-details-marker{display:none}
 .fold-list{position:absolute;left:0;top:calc(100% + 4px);z-index:6;display:grid;gap:4px;min-width:160px;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--e2)}.fold-list .btn{justify-content:flex-start}

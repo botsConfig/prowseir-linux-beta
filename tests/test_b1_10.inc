@@ -227,6 +227,8 @@ static int run_b1_10_tests() {
               "b1-10: the named folder menu and the hidden bar");
         CHECK(html.find("const BM_BULK_MSG='bookmarks-bulk'") != std::string::npos && html.find(".sel-bar{position:sticky") != std::string::npos,
               "b1-10: the script and the style are on the page");
+        CHECK(html.find(".folder .pick-f{display:none;margin:0 var(--s4) 0 var(--s2)") != std::string::npos,
+              "b1-10: the folder tick's gap outranks the page's input[type=checkbox] margin");
         CHECK(b1_10::count(html, "data-open-all onclick") == 2, "b1-10: Open all in tabs is unchanged");
 
         const std::vector<horeyeus::BookmarkPageRow> odd = {{"https://q.example/?a=\"x\"", "A \"q\" <b>", "F \"q\" <b>", "2026-12-25"}};
