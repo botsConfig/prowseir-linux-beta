@@ -826,7 +826,7 @@ static int run_pkg2_round2_tests() {
         horeyeus::BookmarkManager none;
         none.init((dir / "b80.txt").string());
         const std::string html = horeyeus::build_bookmarks_page_html(none, cfg);
-        CHECK(pkg2_has(html, "No bookmarks yet</p><p class=\"muted\">Press Ctrl+D or click the star to save a page.</p>") && !pkg2_has(html, "id=\"library-empty\" hidden"),
+        CHECK(pkg2_has(html, "No bookmarks yet</p><p class=\"muted\">Press " + horeyeus::shortcut_text("Ctrl+D") + " or click the star to save a page.</p>") && !pkg2_has(html, "id=\"library-empty\" hidden"),
               "B80: an empty list says how to save a page, and the box is shown");
         none.add_or_update_page("https://example.org/", "Example");
         CHECK(pkg2_has(horeyeus::build_bookmarks_page_html(none, cfg), "id=\"library-empty\" hidden"), "B80: with a bookmark the empty box is hidden");
@@ -1000,7 +1000,7 @@ static int run_pkg2_round2_tests() {
         }
         const std::string all = [&] { std::string j; for (const auto& t : horeyeus::home_tips()) j += t + "\n"; return j; }();
         for (const char* k : {"Ctrl+K", "Ctrl+Shift+T", "Ctrl+L", "w cats", "Ctrl+Shift+Delete"})
-            CHECK(pkg2_has(all, k), std::string("B67: a tip covers ") + k);
+            CHECK(pkg2_has(all, horeyeus::shortcut_text(k)), std::string("B67: a tip covers ") + k);
         // the whole page: the tip sits under the search pill, the script posts the existing cfg_home_show message
         const std::string page = horeyeus::build_home_page_html(bm, on, &pm);
         CHECK(pkg2_has(page, "id=\"home-tip\"") && page.find("id=\"home-tip\"") > page.find("<kbd>?sp</kbd>"), "B67: the home page shows one tip under the keyboard hint");

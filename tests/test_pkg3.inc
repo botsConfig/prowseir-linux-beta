@@ -70,7 +70,7 @@ static int run_pkg3_tests() {
     // ---- B2 empty and no-result states ----
     {
         const std::string d = hy::build_downloads_page_html({}, cfg);
-        CHECK(has(d, "No downloads yet") && has(d, "Files you download appear here (Ctrl+J)"), "empty downloads text");
+        CHECK(has(d, "No downloads yet") && has(d, "Files you download appear here (" + hy::shortcut_text("Ctrl+J") + ")"), "empty downloads text");
         CHECK(has(d, "No matches for \\u201c") && has(d, "Clear search") && has(d, "id=\"dl-nomatch\" hidden"), "downloads no-match text and Clear search link");
         const std::string h = hy::build_history_page_html({}, cfg);
         CHECK(has(h, "No history yet") && !has(h, "id=\"hist-empty\" hidden"), "empty history text is visible");
@@ -354,10 +354,10 @@ static int run_pkg3_tests() {
         std::filesystem::remove_all(rl_dir, rl_ec);
         rl.init(rl_dir.string());
         const std::string rd0 = hy::build_reading_page_html(rl, cfg, 1000);
-        CHECK(has(rd0, "Use the reading list button or the command palette (Ctrl+K) to add the current page."), "empty reading list text");
+        CHECK(has(rd0, "Use the reading list button or the command palette (" + hy::shortcut_text("Ctrl+K") + ") to add the current page."), "empty reading list text");
         rl.add("https://pkg3.example/", "A", 10);
         const std::string rd1 = hy::build_reading_page_html(rl, cfg, 1000);
-        CHECK(!has(rd1, "command palette (Ctrl+K)") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
+        CHECK(!has(rd1, "command palette (" + hy::shortcut_text("Ctrl+K") + ")") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
 
     // ---- A60 reading list: minutes, Unread/All filter, read marks ----
     {
