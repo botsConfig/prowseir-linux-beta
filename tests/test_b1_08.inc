@@ -127,7 +127,7 @@ static int run_b1_08_tests() {
         horeyeus::UserConfig cfg;
         cfg.load(config);
         cfg.remember_downloads = on;
-        cfg.remember_downloads_synced = !on;  // a choice, as apply_setting makes it
+        cfg.chosen("remember_downloads");  // a choice, as apply_setting makes it
         cfg.save(config);
     };
     set_stored(true);

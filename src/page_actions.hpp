@@ -103,13 +103,20 @@ inline const std::vector<std::string>& live_page_messages() {
     static const std::vector<std::string> k = {
         "websug:", "password-generate:", "totp-refresh:", "import-bookmarks-html",
         "history-remove:", "history-export:", "download-open:", "download-show:", "download-copy-link:", "download-retry:",
+        "dl_clear_done:",  // the page removes the rows in place; a reload would take its "files stay" message away
         "cfg_search_custom:",
         "cfg_clear_cookies_exit:", "cfg_restore_tabs:", "cfg_debuglogs:",
         "site-pref-",
         "cfg_perm_default:",
         "tabs-",
         "top-site-hide:",  // the tile is hidden in the page; a reload would take its 5 second Undo away
-        "cfg_remember_downloads:"};
+        "cfg_remember_downloads:",
+        "cfg_startup_pages:", "startup-from-tabs",
+        "cfg_email_links:",
+        "cfg_release_seen:",
+        "cfg_home_sites",  // both start page tile rows: the settings page keeps the chosen value
+        "cfg_history_keep:",
+        "kb_record:"};  // the row says "press the keys now"; a reload would take that away
     return k;
 }
 

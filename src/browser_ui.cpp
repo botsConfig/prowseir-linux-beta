@@ -14,16 +14,19 @@
 #include "search_keywords.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
+#include "find_seed.hpp"
 #include "ui_keys.hpp"
 #include "ui_sugg.hpp"
 #include "site_prefs.hpp"
 #include "permission_defaults.hpp"
+#include "startup_pages.hpp"
 #include "tools_pages.hpp"
 #include "about_page.hpp"
 #include "tabs_page.hpp"
 #include "ui_data.hpp"  // [data] pure helpers of the data-page wiring
 #include "browser_ui.hpp"
 #include "bookmarks_bulk.hpp"
+#include "gtk_bookmark_pop.hpp"
 
 #include "builtin_pages.hpp"
 #include "js_payloads.hpp"
@@ -41,6 +44,8 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "gtk_icons.hpp"
+#include "close_guard.hpp"
+#include "gtk_close_ask.hpp"
 #include "corner_style.hpp"
 #include "tab_colors.hpp"
 #include "window_state.hpp"
@@ -52,6 +57,7 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "port_common.hpp"
+#include "external_links.hpp"
 #include "ui_save.hpp"
 #include "ui_fix.hpp"  // [fix]
 #include "ui_fix3.hpp"  // [fix3]
@@ -353,6 +359,10 @@ std::string build_theme_css(const UserConfig& cfg) {
         // Generic popover (touch text bubble, emoji picker): first, so the menu-popover rule below keeps its own look.
         << "popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; }\n"
         << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
+        << "popover.menu-popover combobox button { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: 0px " << px(12) << "px; min-height: " << px(34) << "px; }\n"
+        // Where the keyboard is (Tab in the bookmark window): the inner ring of the text fields, which follows the corners.
+        << "popover.menu-popover combobox button:focus, popover.menu-popover .plain-btn:focus { outline-style: none; box-shadow: inset 0px 0px 0px 1px " << accent << "; }\n"
+        << "popover.menu-popover .plain-btn.bm-active:focus { box-shadow: inset 0px 0px 0px 2px " << accent << ", inset 0px 0px 0px 4px " << bg << "; }\n"
         // The AI drop-down: the web view fills the popover, a thin frame keeps its square corners inside the rounded border.
         << "popover.ai-popover { padding: " << px(5) << "px; }\n"
         // Three-dots menu: one scrollable list of grouped rows (icon, label, shortcut or switch).
@@ -729,13 +739,25 @@ struct FindUi {
     WebKitWebView* last_view = nullptr;
     unsigned current = 0, total = 0;
     bool counted = false;  // [keys] find fix: false until WebKit has reported the number of matches for the last search
+    bool from_selection = false;  // the text came from the page selection: the label shows the number only
+    bool seeding = false;         // the field is being filled from the selection, not typed into
+    unsigned searches = 0;        // counts find_in_page calls, so a late selection never replaces a newer search
+    GtkWidget* select_on_count = nullptr;  // the field, when its new text has to be selected again after the count
 };
 FindUi g_find;
 
 void find_ui_refresh() {
     if (!g_find.count_label) return;
-    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_find.count_label),
-                       g_find.last_text.empty() ? "" : find_label_text(g_find.counted, g_find.current, g_find.total).c_str());
+    const std::string label = g_find.last_text.empty() ? std::string()
+        : g_find.from_selection ? find_seed::count_only_text(g_find.counted, g_find.total)
+        : find_label_text(g_find.counted, g_find.current, g_find.total);
+    gtk_label_set_text(reinterpret_cast<GtkLabel*>(g_find.count_label), label.c_str());
+}
+
+// Selects the whole find text, so that typing replaces it. WebKit takes this selection away when it selects a match.
+void find_select_text(GtkWidget* entry) {
+    if (gtk_window_get_focus(reinterpret_cast<GtkWindow*>(gtk_widget_get_toplevel(entry))) == entry)
+        gtk_editable_select_region(reinterpret_cast<GtkEditable*>(entry), 0, -1);
 }
 
 void ensure_find_signals(WebKitFindController* fc) {
@@ -753,6 +775,7 @@ void ensure_find_signals(WebKitFindController* fc) {
         else if (g_find.current < 1) g_find.current = 1;
         else if (g_find.current > total) g_find.current = total;
         find_ui_refresh();
+        if (GtkWidget* entry = std::exchange(g_find.select_on_count, nullptr)) find_select_text(entry);
     };
     horeyeus_signal_connect(fc, "found-text", reinterpret_cast<GCallback>(on_count), nullptr);
     horeyeus_signal_connect(fc, "counted-matches", reinterpret_cast<GCallback>(on_count), nullptr);
@@ -770,20 +793,12 @@ SitePrefs g_site_prefs;
 std::string g_site_prefs_path;
 
 void site_prefs_save() {
-    if (g_site_prefs_path.empty()) return;
-    std::error_code ec;
-    fs::create_directories(fs::path(g_site_prefs_path).parent_path(), ec);
-    { std::ofstream create(g_site_prefs_path, std::ios::binary | std::ios::trunc); }
-    fs::permissions(g_site_prefs_path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
-    std::ofstream out(g_site_prefs_path, std::ios::binary | std::ios::trunc);
-    out << g_site_prefs.serialize();
+    if (!g_site_prefs_path.empty()) g_site_prefs.save_file(g_site_prefs_path);  // keeps what other windows changed
 }
 
 void site_prefs_load(const std::string& root) {
     g_site_prefs_path = (fs::path(root) / "site_prefs.ini").string();
-    std::ifstream in(g_site_prefs_path, std::ios::binary);
-    if (!in) return;
-    g_site_prefs = SitePrefs::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+    g_site_prefs.load_file(g_site_prefs_path);
 }
 
 // Set by BrowserApp::init_ui: sends the current download list to every open downloads tab. force=false is
@@ -1978,6 +1993,20 @@ std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
     return out;
 }
 
+// The width a toolbar button needs. GTK says 0 for a hidden widget, which made the bar look wide enough for the buttons
+// it had just hidden: they came back, did not fit, and so on. A hidden button counts with its last visible width.
+int BrowserApp::homebar_fit_width(GtkWidget* w) {
+    constexpr const char* kKey = "homebar-fit-width";
+    if (gtk_widget_get_visible(w)) {
+        gint min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(w, &min_w, &nat_w);
+        g_object_set_data(w, kKey, reinterpret_cast<gpointer>(static_cast<intptr_t>(min_w)));
+        return min_w;
+    }
+    const int last = static_cast<int>(reinterpret_cast<intptr_t>(g_object_get_data(w, kKey)));
+    return last > 0 ? last : 38;
+}
+
 // Hides the buttons of the current tier and brings back the ones a wider window has room for again. Only buttons
 // this function hid itself come back, so a button that is off for another reason (setting, toolbar style) stays off.
 void BrowserApp::apply_homebar_fit() {
@@ -1988,6 +2017,7 @@ void BrowserApp::apply_homebar_fit() {
         const auto took = std::find(homebar_fit_took_.begin(), homebar_fit_took_.end(), w);
         if (rank <= homebar_fit_tier_) {
             if (gtk_widget_get_visible(w)) {
+                homebar_fit_width(w);  // remembers it
                 gtk_widget_hide(w);
                 if (took == homebar_fit_took_.end()) homebar_fit_took_.push_back(w);
             }
@@ -2016,15 +2046,15 @@ void BrowserApp::fit_homebar_to_window() {
     for (GList* k = kids; k; k = k->next) {
         auto* w = static_cast<GtkWidget*>(k->data);
         const bool visible = gtk_widget_get_visible(w);
-        gint min_w = 0, nat_w = 0;
-        gtk_widget_get_preferred_width(w, &min_w, &nat_w);
         const int rank = homebar_fit_rank(w);
         if (rank > 0) {
             const bool taken = std::find(homebar_fit_took_.begin(), homebar_fit_took_.end(), w) != homebar_fit_took_.end();
-            if (visible || taken) extra[rank] += min_w + gap;
+            if (visible || taken) extra[rank] += homebar_fit_width(w) + gap;
             continue;
         }
         if (!visible) continue;
+        gint min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(w, &min_w, &nat_w);
         // The address bar keeps a width one can still read and type in; tabs in the toolbar keep their smallest share.
         if (w == url_entry_) min_w = std::max(static_cast<int>(min_w), px(240)) + 4;
         else if (w == tab_bar_) min_w = px(140);
@@ -3563,7 +3593,7 @@ void BrowserApp::rebuild_three_dots_menu() {
         }
     }
     const bool bm_on = current_tab_ && bookmarks_.find_equivalent(current_tab_->uri) != nullptr;
-    add(menu_entry("Bookmark this page", key("bookmark"), "bookmark", "s"), bm_on, [this]() { toggle_bookmark_current_page(); });
+    add(menu_entry(bm_on ? "Edit bookmark" : "Bookmark this page", key("bookmark"), "bookmark"), false, [this]() { toggle_bookmark_current_page(); });
     const bool site_saved = !cur_host.empty() && privacy_.is_site_saved(cur_host);
     add(menu_entry(cur_host.empty() ? "Save site data (open a site first)" : ("Always save data for " + cur_host), "", "lock", "s"),
         site_saved, [this]() { toggle_save_current_site(); });
@@ -3917,6 +3947,7 @@ void BrowserApp::forget_site_for_tab(BrowserTab* tab) {
     if (answer != 2 || !tab_alive(tab)) return;
     const size_t history_removed = privacy_.remove_history_for_host(site);
     g_history_titles.keep_only(privacy_.history());  // [fix4] 3
+    if (!g_site_prefs_path.empty()) g_site_prefs.refresh(g_site_prefs_path);  // also subdomains only another window stored
     for (const auto& h : ui_data::site_prefs_hosts_for(g_site_prefs, site)) g_site_prefs.clear(h);
     site_prefs_save();
     g_closed_tabs = ui_data::closed_tabs_without_host(g_closed_tabs, site);
@@ -4627,9 +4658,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         show_status_toast("RESTORED SESSION (" + std::to_string(privacy_.restored_tabs().size()) +
                           " tabs) — " + std::to_string(extensions_.all().size()) + " extension(s) auto-imported.");
     } else if (!first_run) {
-        // Settings -> General "Open this page at start-up" replaces the home page (reopened tabs still win above).
-        open_tab(!config_.startup_url.empty() && UserConfig::valid_startup_url(config_.startup_url) ? config_.startup_url
-                 : config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
+        // Settings -> General "Open these pages" replaces the home page (reopened tabs still win above).
+        const std::vector<std::string> pages = startup_pages::effective(config_.startup_pages, config_.startup_url);
+        if (pages.empty()) open_tab(config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
+        for (size_t i = 0; i < pages.size(); ++i) open_tab(pages[i], i == 0);
     }
     // At most ONE tab opens by itself next to the tabs the user asked for. First run (fresh install, or first
     // launch after updating from a build without reskins): only the onboarding page, so a fresh start is not busy
@@ -4804,12 +4836,17 @@ void BrowserApp::build_window() {
     horeyeus_signal_connect(window_, "delete-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
         auto* app = static_cast<BrowserApp*>(d);
         static bool asking = false;
-        if (asking || !app->config_.confirm_close_tabs || app->config_.restore_tabs || app->tabs_.size() < 2) return 0;
+        if (asking) return 1;  // a question is already open: a second close request must not close the window
+        // Running downloads are asked about first, and that question replaces the one about tabs.
+        if (close_guard::must_ask(close_guard::running(app->downloads_, g_download_private)))
+            return app->may_stop_downloads() ? 0 : 1;  // `app` is not used after the dialog: it may be gone by now
+        if (!app->config_.confirm_close_tabs || app->config_.restore_tabs || app->tabs_.size() < 2) return 0;
         asking = true;
         GtkWidget* dlg = gtk_dialog_new();
         gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "Close tabs");
         gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(app->window_));
         gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
+        gtk_window_set_destroy_with_parent(reinterpret_cast<GtkWindow*>(dlg), 1);  // or it keeps the program running after a signal
         gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
         GtkWidget* box = gtk_dialog_get_content_area(reinterpret_cast<GtkDialog*>(dlg));
         GtkWidget* lbl = gtk_label_new(("Close " + std::to_string(app->tabs_.size()) + " tabs?").c_str());
@@ -4820,9 +4857,12 @@ void BrowserApp::build_window() {
         gtk_dialog_add_button(reinterpret_cast<GtkDialog*>(dlg), "Close tabs", 2);
         gtk_dialog_set_default_response(reinterpret_cast<GtkDialog*>(dlg), 1);
         gtk_widget_show_all(box);
+        g_object_ref(dlg);  // still valid to destroy below if it went with its window
         const gint answer = gtk_dialog_run(reinterpret_cast<GtkDialog*>(dlg));
-        const bool never_ask = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(again)) != 0;
+        // Without the answer 2 the dialog may be gone together with its check box.
+        const bool never_ask = answer == 2 && gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(again)) != 0;
         gtk_widget_destroy(dlg);
+        g_object_unref(dlg);
         asking = false;
         if (answer != 2) return 1;  // cancelled or the dialog was dismissed: keep the window
         if (never_ask) { app->config_.confirm_close_tabs = false; app->config_.save(); }
@@ -6162,8 +6202,24 @@ void BrowserApp::on_web_process_terminated(WebKitWebView* view, gint, gpointer d
     }
 }
 
+// The question before running downloads are stopped by closing the window, however it is closed. True without asking
+// when none is running. False also when the question is already open or the window went away meanwhile.
+bool BrowserApp::may_stop_downloads() {
+    static bool asking = false;
+    if (asking) return false;
+    const auto running = close_guard::running(downloads_, g_download_private);
+    if (!close_guard::must_ask(running)) return true;
+    const auto alive = app_alive_flag();
+    asking = true;
+    const bool closing = close_anyway(window_, close_guard::heading(running), close_guard::detail(running));
+    asking = false;
+    return closing && alive && alive->load();
+}
+
 void BrowserApp::close_tab(BrowserTab* tab) {
     if (!tab) return;
+    // Closing the only tab closes the window, and that stops the downloads. The tab can be gone after the question.
+    if (tabs_.size() == 1 && tabs_.front().get() == tab && (!may_stop_downloads() || !tab_alive(tab))) return;
     if (tab_drag_.tab == tab) tab_drag_end(false);
     if (tab_dnd_.tab == tab) tab_dnd_reset();
     if (hover_tab_ == tab) hover_card_hide();  // [tabs] A75
@@ -8192,9 +8248,36 @@ void BrowserApp::answer_site_mode_bar(const std::string& mode) {
 // ==================== FIND IN PAGE BAR (Ctrl+F) ====================
 
 void BrowserApp::open_find_bar() {
-    gtk_widget_show_all(find_bar_);
-    gtk_widget_grab_focus(find_entry_);
-    gtk_editable_select_region(reinterpret_cast<GtkEditable*>(find_entry_), 0, -1);
+    auto show = [this]() {
+        gtk_widget_show_all(find_bar_);
+        gtk_widget_grab_focus(find_entry_);
+        gtk_editable_select_region(reinterpret_cast<GtkEditable*>(find_entry_), 0, -1);
+    };
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return show();  // goudp:// apps get no page scripts
+    // The words selected on the page become the search text. They are asked for before the field takes the focus: selecting
+    // the old text in the field makes WebKit drop the page's selection. The answer arrives after the bar is open.
+    BrowserTab* tab = current_tab_;
+    WebKitWebView* view = tab->web_view;
+    const gchar* shown = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(find_entry_));
+    const std::string opened_with = shown ? shown : "";
+    const unsigned searches = g_find.searches;
+    eval_js_text(view, ui_fix4::selection_js(), [this, tab, view, opened_with, searches](WebKitWebView*, bool has, std::string raw) {
+        const std::string seed = has ? find_seed::seed_from_selection(raw) : std::string();
+        if (seed.empty() || current_tab_ != tab || tab->web_view != view || !gtk_widget_is_visible(find_bar_)) return;
+        const gchar* now = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(find_entry_));
+        if (searches != g_find.searches || !now || opened_with != now) return;  // typed or searched meanwhile: that stays
+        // The selection is the match this open bar has just highlighted: nothing new to search for.
+        if (view == g_find.last_view && find_seed::same_search(seed, g_find.last_text, g_find.opts.match_case)) return;
+        g_find.seeding = true;
+        gtk_entry_set_text(reinterpret_cast<GtkEntry*>(find_entry_), seed.c_str());
+        g_find.seeding = false;
+        g_find.from_selection = true;
+        g_find.last_text.clear();  // a new search, also when the field already held these words
+        find_in_page(seed, true, false);
+        g_find.select_on_count = find_entry_;
+        find_select_text(find_entry_);
+    });
+    show();
 }
 
 void BrowserApp::close_find_bar() {
@@ -8215,6 +8298,8 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
     WebKitFindController* fc = webkit_web_view_get_find_controller(current_tab_->web_view);
     if (!fc) return;
     ensure_find_signals(fc);
+    ++g_find.searches;
+    g_find.select_on_count = nullptr;
     if (g_find.case_btn) g_find.opts.match_case = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(g_find.case_btn)) != 0;
     if (text.empty()) {
         webkit_find_controller_search_finish(fc);
@@ -8233,11 +8318,12 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
         webkit_find_controller_search_next(fc);
         g_find.current = find_step_index(g_find.current, g_find.total, true);
     } else if (next || prev) {
-        webkit_find_controller_search(fc, text.c_str(), flags, 1000);
+        // A fresh "previous" (closed bar, other tab) searches backwards; next / previous set the direction themselves later.
+        webkit_find_controller_search(fc, text.c_str(), prev ? flags | kFindBackwards : flags, 1000);
         g_find.last_text = text;
         g_find.last_flags = flags;
         g_find.last_view = current_tab_->web_view;
-        g_find.current = 1;
+        g_find.current = prev ? static_cast<unsigned>(-1) : 1;  // -1: "found-text" clamps it to the last match
         g_find.total = 0;  // "found-text" fills it in
         g_find.counted = false;
     }
@@ -8472,7 +8558,7 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
     } else if (verb == "updates" || verb == "update") {
         check_for_updates_now();
     } else if (verb == "q" || verb == "quit" || verb == "exit") {
-        gtk_widget_destroy(window_);
+        if (may_stop_downloads()) gtk_widget_destroy(window_);
     } else if (verb == "help" || verb == "?") {
         show_status_toast(":fs | :autofs | :smoothmedia | :settings | :ext | :split | :popups | :isolate | :tiso | :tor | :tortab | :js | :scale | :s | :rt | :rc | :c | :theme | :q", 12000);
     } else {
@@ -8499,24 +8585,68 @@ void BrowserApp::update_privacy_badge() {
 // ==================== BOOKMARKS ====================
 
 void BrowserApp::toggle_bookmark_current_page() {
+    if (bookmark_pop::close_open(window_)) return;  // a second press on the star or Ctrl+D closes the window
     if (!current_tab_ || current_tab_->uri.empty()) return;
-    const std::string& uri = current_tab_->uri;
+    const std::string uri = current_tab_->uri;
     if (uri.rfind("horeyeus://bookmarks", 0) == 0) return;
     // An address that only differs by http/https, www., a trailing slash or a #fragment counts as the same bookmark.
     const PageBookmark* equiv = bookmarks_.find_equivalent(uri);
-    if (equiv) {
-        const std::string gone = equiv->url;  // a copy: `uri` refers to the tab, `equiv` to the list the removal changes
-        bookmarks_.remove_page(gone);
-        forget_bookmark_icon(gone);
-        bookmarks_changed();
-        show_status_toast_action("REMOVED BOOKMARK: " + gone, "Undo", [this]() { undo_bookmark_removal(); });  // [data] B94
-    } else {
+    const bool added = !equiv;
+    if (added) {
         bookmarks_.add_or_update_page(uri, current_tab_->title);
         save_bookmark_icon(current_tab_);  // the tab already has the site's icon
         bookmarks_changed();
         fetch_missing_bookmark_icons();    // when it has none yet (page still loading, or a link opened from elsewhere)
-        show_status_toast("BOOKMARKED: " + uri);
+        equiv = bookmarks_.find_equivalent(uri);
+        if (!equiv) return;
     }
+    const PageBookmark saved = *equiv;  // a copy: the edits below change the list
+    GtkWidget* anchor = bookmark_btn_ && gtk_widget_is_visible(bookmark_btn_) ? bookmark_btn_
+                        : menu_btn_ && gtk_widget_is_visible(menu_btn_)       ? menu_btn_
+                                                                              : nullptr;
+    if (!anchor) {  // full screen: no toolbar to open a window at
+        show_status_toast((added ? "Bookmarked: " : "Already bookmarked: ") + bookmark_edit::message_name(saved.title, saved.url));
+        return;
+    }
+    // The window gives the focus back to where it was: that shall be the page.
+    if (current_tab_->web_view) gtk_widget_grab_focus(reinterpret_cast<GtkWidget*>(current_tab_->web_view));
+
+    // Everything below belongs to the bookmark that was opened, whatever the tabs do meanwhile.
+    const auto refresh = [this]() {
+        bookmarks_changed();
+        for (const auto& t : tabs_) if (t->web_view && t->uri.rfind("horeyeus://bookmarks", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://bookmarks/");
+    };
+    const auto write = [this, refresh, added, url = saved.url, folder = saved.folder](const bookmark_pop::Entered& in, bool closing) {
+        if (!app_alive_flag() || !app_alive_flag()->load() || !bookmarks_.is_bookmarked(url)) return bookmark_edit::Result::Gone;
+        const bookmark_edit::Edit edit{url, in.name, in.folder};
+        const bookmark_edit::Result r = closing ? bookmark_edit::apply_closing(bookmarks_, edit) : bookmark_edit::apply(bookmarks_, edit);
+        std::string chosen;
+        if (r != bookmark_edit::Result::BadFolder && in.chosen && (added || in.folder != folder) &&
+            BookmarkManager::normalize_folder_name(in.folder, chosen)) bm_last_folder_ = chosen;
+        if (r == bookmark_edit::Result::Saved) refresh();
+        return r;
+    };
+    bookmark_pop::Callbacks cb;
+    cb.done = [write](const bookmark_pop::Entered& in) { return write(in, false); };
+    cb.closed = [write](const bookmark_pop::Entered& in) { write(in, true); };
+    cb.remove = [this, refresh, url = saved.url]() {  // runs from an idle callback
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        const PageBookmark* now = bookmarks_.find_equivalent(url);
+        if (!now || now->url != url) return;
+        const std::string name = bookmark_edit::message_name(now->title, url);
+        bookmarks_.remove_page(url);
+        forget_bookmark_icon(url);
+        refresh();
+        show_status_toast_action("Removed bookmark: " + name, "Undo", [this]() { undo_bookmark_removal(); });  // [data] B94
+    };
+    bookmark_pop::Spec spec;
+    spec.just_added = added;
+    spec.name = saved.title;
+    spec.folder = saved.folder;
+    spec.folders = bookmarks_.folders();
+    spec.last_folder = bm_last_folder_;
+    spec.width = static_cast<int>(std::lround(320 * std::clamp(config_.ui_scale, 0.75, 2.0)));
+    bookmark_pop::open(window_, anchor, spec, std::move(cb));
 }
 
 // [data] B94: the "Undo" action of the bookmark-removed toast.
@@ -9575,6 +9705,12 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "back") { if (wv) { go_step_view_ = wv; webkit_web_view_go_back(wv); } }
     else if (id == "forward") { if (wv) { go_step_view_ = wv; webkit_web_view_go_forward(wv); } }
     else if (id == "find") open_find_bar();
+    else if (id == "find_next" || id == "find_prev") {  // F3 / Shift+F3: the focus stays where it is
+        const gchar* t = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(find_entry_));
+        const find_seed::Step step = find_seed::step_for(id, t && *t);
+        if (step == find_seed::Step::OpenBar) open_find_bar();
+        else { gtk_widget_show_all(find_bar_); find_in_page(t, step == find_seed::Step::Next, step == find_seed::Step::Previous); }
+    }
     else if (id == "palette") toggle_palette();
     else if (id == "bookmark") toggle_bookmark_current_page();
     else if (id == "downloads") open_downloads_page();
@@ -10072,12 +10208,14 @@ void BrowserApp::on_download_started(WebKitWebContext* from_ctx, WebKitDownload*
                 // Tor tab only flags the window; so does a missing notification service. A click presents the window.
                 BrowserApp* app = c->app;
                 auto flag = [app]() { notice_window_if_unfocused(app->window_); };
+                std::vector<NoticeAction> actions;
+                if (!dest.empty()) {
+                    actions.push_back({"open", "Open", [app, dest]() { gaps_open_download(app, dest, false); }});  // [gaps] B91
+                    actions.push_back({"folder", "Show in folder", [app, dest]() { gaps_open_download(app, dest, true); }});
+                }
                 if (g_download_private.count(c->id)) flag();
                 else desktop_notify(download_notice_text(name),
-                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag,
-                                    dest.empty() ? std::vector<NoticeAction>() : std::vector<NoticeAction>{
-                                        {"open", "Open", [app, dest]() { gaps_open_download(app, dest, false); }},  // [gaps] B91
-                                        {"folder", "Show in folder", [app, dest]() { gaps_open_download(app, dest, true); }}});
+                                    [app]() { gtk_window_present(reinterpret_cast<GtkWindow*>(app->window_)); }, flag, actions);
             }
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
@@ -10499,7 +10637,7 @@ const char* palette_action_icon(const std::string& id) {
         {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
         {"reopen_tab", "rotate-cw"}, {"reopen_window", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
         {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
-        {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"clear_data", "trash"}, {"view_source", "code"}, {"history", "clock"},
+        {"find", "search"}, {"find_next", "search"}, {"find_prev", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"clear_data", "trash"}, {"view_source", "code"}, {"history", "clock"},
         {"mute", "volume-x"}, {"print", "printer"}, {"settings", "sliders"}, {"menu", "ellipsis-vertical"},
         {"split", "layout-grid"}, {"ai_panel", "sparkles"}, {"zoom_in", "zoom-in"}, {"zoom_out", "zoom-in"}, {"zoom_reset", "zoom-in"},
         {"fullscreen", "layout-grid"}, {"devtools", "terminal"}};
@@ -11105,6 +11243,8 @@ gboolean BrowserApp::on_cmd_key_press(GtkWidget*, GdkEvent* event, gpointer data
 }
 
 void BrowserApp::on_find_changed(GtkEntry* entry, gpointer data) {
+    if (g_find.seeding) return;  // filled from the selection: open_find_bar searches
+    g_find.from_selection = false;
     const gchar* t = gtk_entry_get_text(entry);
     static_cast<BrowserApp*>(data)->find_in_page(t ? t : "", true, false);
 }
@@ -11558,6 +11698,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                 tabs.push_back({t->uri, t->title.size() > 300 ? t->title.substr(0, 300) : t->title, t->pinned});
             }
             if (tabs.empty()) { app->show_status_toast("There are no web tabs to save yet.", 4000); return; }
+            // The page asks from the list it loaded; a session saved by another window since then is not in it.
+            if (!f.count("replace") && session_edit::stored(dir, name)) {
+                app->show_status_toast("Not saved: another window has just saved a session named \"" + name + "\". Save again to replace it.", 6000);
+                return;
+            }
             app->show_status_toast(save_named_session(dir, name, tabs) ? "Saved session \"" + name + "\" (" + std::to_string(tabs.size()) + " tabs)"
                                                                       : std::string("The session could not be saved."), 4000);
         } else {
@@ -12259,8 +12404,19 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         const std::string v = msg.substr(16);
         if (!v.empty() && !UserConfig::valid_startup_url(v)) { app->show_status_toast("That start-up address is not accepted: use http://, https:// or horeyeus://", 6000); return; }
         app->config_.startup_url = v;
+        app->config_.startup_pages = v;
         app->config_.save();
         app->show_status_toast(v.empty() ? "START-UP PAGE: the usual start" : "START-UP PAGE SAVED");
+    } else if (trusted && msg == "startup-from-tabs" && source_uri.rfind("horeyeus://settings", 0) == 0) {
+        std::vector<startup_pages::OpenTab> open;
+        for (const auto& t : app->tabs_)
+            open.push_back({life_session_address(t.get()), t->isolated || t->tor_enabled || t->udp != nullptr, t.get() == sender});
+        const startup_pages::FromTabs got = startup_pages::from_open_tabs(open, app->config_.tor_whole_browser);
+        app->show_status_toast(startup_pages::result_text(got.urls.size(), got.candidates));
+        if (got.urls.empty()) return;  // the old list stays
+        startup_pages::store(app->config_, startup_pages::serialize(got.urls));
+        app->config_.save();
+        webkit_web_view_reload(sender->web_view);
     } else if (msg.rfind("cfg_spell:", 0) == 0 || msg.rfind("cfg_spell_langs:", 0) == 0) {
         if (msg.rfind("cfg_spell:", 0) == 0) {
             const std::string v = msg.substr(10);
@@ -12837,6 +12993,25 @@ gboolean BrowserApp::on_decide_policy(WebKitWebView* view,
     if (uri == "about:home" || uri == "about:bookmarks") {
         webkit_policy_decision_ignore(decision);
         for (const auto& t : app->tabs_) if (t->web_view == view) { app->load_uri_in_tab(t.get(), uri); return 1; }
+        return 1;
+    }
+    // Email, phone and program links (external_links.hpp): WebKit cannot show them, and only a click may use one.
+    if (external_links::kind_of(uri) != external_links::Kind::NotExternal) {
+        webkit_policy_decision_ignore(decision);
+        if (!webkit_navigation_action_is_user_gesture(action)) return 1;
+        for (const auto& t : app->tabs_) {
+            if (t->web_view != view) continue;
+            const ui_life::TabMode m = ui_life::inherited_tab_mode(t->isolated, t->tor_enabled, app->config_.tor_whole_browser);
+            const external_links::Step step = external_links::plan(uri, app->config_.email_links, app->config_.email_links_url,
+                                                                   t->tor_enabled || app->config_.tor_whole_browser);
+            if (step.what == external_links::Step::WebMail) app->open_tab(step.url, true, m.isolated, m.tor);
+            else if (step.what == external_links::Step::Ask)
+                app->show_status_toast_action(step.text, "Open", [url = step.url]() {
+                    if (external_links::safe_for_launch(url)) open_path_detached(url);
+                }, 12000);
+            else app->show_status_toast(step.text, 6000);
+            break;
+        }
         return 1;
     }
     if (is_go_url(uri) || is_goudp_url(uri)) {

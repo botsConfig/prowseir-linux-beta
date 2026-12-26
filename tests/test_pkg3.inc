@@ -171,18 +171,18 @@ static int run_pkg3_tests() {
         CHECK(has(rr, ">Cancel</button>") && !has(rr, ">Open</button>") && !has(rr, "Copy link") && has(rr, "width:50%"), "running row has Cancel and progress");
         hy::DownloadItemInfo bad{9, "c.bin", "https://e.org/c.bin", "/d/c.bin", "failed: disk <full>", 0.2, 10};
         const std::string rb = hy::build_download_row_html(bad);
-        CHECK(has(rb, ">Failed</span>") && has(rb, "disk &lt;full&gt;") && !has(rb, ">Open</button>") && !has(rb, ">Cancel</button>"), "failed row says Failed and the reason");
+        CHECK(has(rb, "<span class=\"dl-bad\">Failed: disk &lt;full&gt;</span>") && !has(rb, ">Open</button>") && !has(rb, ">Cancel</button>"), "failed row says Failed and the reason");
         hy::DownloadItemInfo bare{10, "d.bin", "https://e.org/d", "", "failed", 0.0, 0};
         const std::string rn = hy::build_download_row_html(bare);
-        CHECK(has(rn, ">Failed</span>") && !has(rn, "dl-reason"), "failed row without a reason shows only Failed");
+        CHECK(has(rn, ">Failed</span>") && !has(rn, "Failed:"), "failed row without a reason shows only Failed");
         hy::DownloadItemInfo can{11, "e.bin", "https://e.org/e", "/d/e.bin", "canceled", 0.1, 5};
-        CHECK(has(hy::build_download_row_html(can), ">Canceled</span>"), "canceled row says Canceled");
+        CHECK(has(hy::build_download_row_html(can), ">Cancelled</span>"), "canceled row says Cancelled");
         // The page posts the right messages for the buttons.
         const std::string page = hy::build_downloads_page_html({done, run, bad}, cfg);
         CHECK(has(page, "post('download-open:'+id)") && has(page, "post('download-show:'+id)") && has(page, "post('download-copy-link:'+id)") && has(page, "post('dl_cancel:'+id)"),
               "the downloads page script posts open, show, copy link and cancel");
-        CHECK(page.find("id=\"dl-list\"") < page.find("data-id=\"9\"") && page.find("data-id=\"9\"") < page.find("data-id=\"8\"") && page.find("data-id=\"8\"") < page.find("data-id=\"7\""),
-              "newest download is on top");
+        CHECK(page.find("id=\"dl-list\"") < page.find("data-id=\"8\"") && page.find("data-id=\"8\"") < page.find("data-id=\"9\"") && page.find("data-id=\"9\"") < page.find("data-id=\"7\""),
+              "running downloads are on top, then the others, newest first");
         CHECK(has(page, "Downloads (<span id=\"dl-count\">3</span>)"), "download count");
     }
 
@@ -200,15 +200,14 @@ static int run_pkg3_tests() {
         hy::DownloadLiveMap live;
         live[5] = {18874368, 1205000};
         const std::string row = hy::build_download_row_html(d, &live[5]);
-        CHECK(has(row, "downloading &middot; 4.2 MB of 18 MB, 1.1 MB/s, about 12 s left"), "row shows the live details");
-        CHECK(has(hy::build_download_row_html(d), "downloading &middot; 4.2 MB<"), "without live data the row shows the plain size");
-        CHECK(has(hy::build_download_row_html(d), hy::download_size_label(d.bytes)), "plain size is what was shown before");
+        CHECK(has(row, ">4.2 MB of 18 MB, 1.1 MB/s, about 12 s left</div>"), "row shows the live details");
+        CHECK(has(hy::build_download_row_html(d), ">4.2 MB, from e.org</div>"), "without live data the row shows the plain size and the site");
         const std::string json = hy::build_downloads_rows_json({d}, &live);
         CHECK(has(json, "\"total\":18874368,\"speed\":1205000"), "row json carries total and speed");
         CHECK(!has(hy::build_downloads_rows_json({d}), "\"total\"") && !has(hy::build_downloads_rows_json({d}), "\"speed\""), "row json omits them when unknown");
         const std::string page = hy::build_downloads_page_html({d}, cfg, "", &live);
-        CHECK(has(page, "of 18 MB, 1.1 MB/s, about 12 s left") && has(page, "function dlProgress(d)") && has(page, "function dlLeft(s)") && has(page, "function dlHuman(b)"),
-              "page shows the details and its script has the same helpers");
+        CHECK(has(page, "of 18 MB, 1.1 MB/s, about 12 s left") && has(page, "l.textContent=d.line2") && !has(page, "function dlProgress(d)"),
+              "page shows the details and its script puts in the text it is given");
         CHECK(has(hy::build_downloads_update_js({d}, &live), "\"speed\":1205000"), "update script passes live data");
     }
 
@@ -219,7 +218,7 @@ static int run_pkg3_tests() {
         for (const char* n : {"a.txt", "script.sh.txt", "sh", "noext", "a.", "photo.png", "a.zip", "", ".sh.bak", "binary", "my.shx"})
             CHECK(!hy::is_runnable_download(n), std::string("'") + n + "' is not runnable");
         CHECK(hy::is_runnable_download(".sh"), "a dotfile named .sh has the extension sh");
-        hy::DownloadItemInfo run{1, "setup.sh", "https://e.org/setup.sh", "/d/setup.sh", "completed", 1.0, 10};
+        hy::DownloadItemInfo run{1, "setup.deb", "https://e.org/setup.deb", "/d/setup.deb", "completed", 1.0, 10};
         const std::string r = hy::build_download_row_html(run);
         CHECK(has(r, "This file can run programs on your computer. Open only if you trust the site."), "runnable row has the warning");
         CHECK(has(r, "data-act=\"open-check\" data-id=\"1\">Open</button>") && has(r, ">Open anyway</button>") && has(r, "data-act=\"open\" data-id=\"1\" style=\"display:none\""),
@@ -234,18 +233,18 @@ static int run_pkg3_tests() {
         const std::vector<hy::DownloadItemInfo> zip_rows{{4, "a.zip", "u", "/d/a.zip", "completed", 1.0, 1}};
         CHECK(has(hy::build_downloads_rows_json(run_rows), "\"runnable\":true") && has(hy::build_downloads_rows_json(zip_rows), "\"runnable\":false"),
               "row json says whether a file is runnable");
-        CHECK(has(page, "d.status==='completed'&&d.runnable"), "live rows show the warning too");
+        CHECK(has(page, "done&&d.open==='ask'") && has(hy::build_downloads_rows_json(run_rows), "Open only if you trust the site."), "live rows show the warning too");
     }
 
     // ---- A73 retry failed downloads ----
     {
         const std::string r = hy::build_download_row_html({6, "c.bin", "https://e.org/c", "/d/c.bin", "failed: network down", 0.2, 10});
-        CHECK(has(r, "data-act=\"retry\" data-id=\"6\">Retry</button>"), "failed row has Retry");
-        CHECK(!has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "completed", 1.0, 10}), "Retry") &&
-                  !has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "downloading", 0.1, 10}), "Retry"),
-              "only failed rows have Retry");
+        CHECK(has(r, "data-act=\"retry\" data-id=\"6\">Try again</button>"), "failed row has Try again");
+        CHECK(!has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "completed", 1.0, 10}), "Try again") &&
+                  !has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "downloading", 0.1, 10}), "Try again"),
+              "only failed rows have Try again");
         const std::string page = hy::build_downloads_page_html({}, cfg);
-        CHECK(has(page, "post('download-retry:'+id)") && has(page, "dlBtn('Retry','retry',id,'btn-sm btn-primary')"), "Retry posts download-retry with the id");
+        CHECK(has(page, "post('download-retry:'+id)") && has(page, "dlBtn('Try again','retry',id,'btn-sm')"), "Try again posts download-retry with the id");
     }
 
     // ---- FIX-4 the downloads page updates itself ----

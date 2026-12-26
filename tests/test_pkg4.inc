@@ -243,6 +243,7 @@ static int run_pkg4_tests() {
             pm.record_history_at("https://example.com.evil.test/", 500);
             pm.record_history_at("https://other.org/example.com", 600);
             pm.record_history_at("file:///home/u/example.com", 700);
+            pm.persist_history();  // on disk first: forgetting a site changes the file but never adds unsaved pages
             CHECK(pm.remove_history_for_host("WWW.example.com") == 3, "A49: host, www and subdomain removed");
             CHECK(pm.history().size() == 4, "A49: look-alikes and other schemes untouched");
             CHECK(pm.history()[0] == "https://notexample.com/" && pm.history_time(0) == 400, "A49: order and times kept");

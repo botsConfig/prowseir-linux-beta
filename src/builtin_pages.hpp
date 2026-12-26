@@ -2,6 +2,7 @@
 // Builds the HTML of the built-in horeyeus:// pages: start page (classic and reskin layouts), bookmarks,
 // settings, reskin chooser and first-run onboarding. Shared by all three ports (GTK, macOS, Windows).
 
+#include "bookmark_form.hpp"
 #include "bookmarks.hpp"
 #include "bookmarks_bulk.hpp"
 #include "builtin_extra_pages.hpp"
@@ -10,6 +11,7 @@
 #include "keybinds.hpp"
 #include "site_modes.hpp"
 #include "extensions_manager.hpp"
+#include "external_links.hpp"
 #include "favicon_cache.hpp"
 #include "history_suggest.hpp"
 #include "home_layouts.hpp"
@@ -19,8 +21,12 @@
 #include "page_art.hpp"
 #include "privacy_checkup.hpp"
 #include "start_tiles.hpp"
+#include "startup_pages.hpp"
+#include "whats_new.hpp"
+#include "top_sites.hpp"
 #include "engagement.hpp"
 #include "search_presets.hpp"
+#include "shortcut_groups.hpp"
 #include "gtk_icons.hpp"
 
 #include <algorithm>
@@ -1421,11 +1427,10 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p>"
         << home_tip_html(cfg, home_next_tip_index()) << "</section>";
 
-    // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
+    // Top sites: the user's own tiles, then bookmarks and visited sites as chosen in Settings (top_sites.hpp).
     if (cfg.home_show_sites) {
         std::ostringstream tiles;
         size_t n = 0;
-        std::vector<std::string> seen;
         const std::vector<start_tiles::Tile> own = start_tiles::parse(cfg.home_pins);  // the user's own sites come first
         std::set<std::string> own_hosts;  // no automatic tile for a site the user already keeps
         for (const auto& t : own) own_hosts.insert(UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(t.url)));
@@ -1460,33 +1465,24 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
             ++n;
         };
         for (size_t i = 0; i < own.size(); ++i) add_tile(own[i].url, own[i].title, true, static_cast<int>(i));
-        for (const auto& page : bm.page_bookmarks()) {
-            if (n >= 8) break;
-            if (cfg.is_top_site_hidden(page.url) || is_own(page.url)) continue;  // removed with the x on its tile, or an own site
-            const std::string label = page.title.empty() ? page.url : page.title;
-            seen.push_back(PrivacyManager::extract_site_host(page.url));
-            add_tile(page.url, label, true);
-        }
-        if (pm) {
-            const auto& hist = pm->history();
-            for (auto it = hist.rbegin(); it != hist.rend() && n < 8; ++it) {
-                const std::string host = PrivacyManager::extract_site_host(*it);
-                if (host.empty() || std::find(seen.begin(), seen.end(), host) != seen.end()) continue;
-                if (cfg.is_top_site_hidden(host) || is_own(*it)) continue;
-                seen.push_back(host);
-                add_tile(*it, host);
-            }
-        }
+        std::vector<top_sites::Site> ranked;  // worked out from the history this window has; nothing is saved
+        if (pm && cfg.home_sites != "own")
+            ranked = top_sites::rank(pm->history(), pm->history_times(), static_cast<int64_t>(std::time(nullptr)), pm->history().size());
+        for (const auto& t : top_sites::choose(cfg.home_sites, static_cast<size_t>(cfg.home_sites_count), own.size(), bm.page_bookmarks(), ranked,
+                                               [&](const std::string& url) { return cfg.is_top_site_hidden(url) || is_own(url); }))
+            add_tile(t.url, t.label, t.bookmarked);
         const std::string add_site = own.size() < start_tiles::kMaxTiles ? start_tiles::add_button_html(n > 0, page_icon("plus")) : std::string();
         // The form is a child of the tile row: a sibling would take a grid cell of its own in the reskin layouts.
         if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << add_site << start_tiles::form_html() << "</nav>"
                        << "<div id=\"tile-undo\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden><span>Removed</span> <b id=\"tile-undo-msg\"></b> "
                           "<a href=\"#\" id=\"tile-undo-btn\">Undo</a></div>";
-        else out << "<div class=\"sites-none\"><p class=\"hint tiles-empty\">Sites you visit often will show up here.</p>" << add_site << start_tiles::form_html() << "</div>";
+        else out << "<div class=\"sites-none\"><p class=\"hint tiles-empty\">"
+                 << (cfg.home_sites == "own" ? "Add the sites you want to see here." : "Sites you visit often will show up here.") << "</p>" << add_site << start_tiles::form_html() << "</div>";
     }
 
     const std::string progress = ((eng && cfg.engagement_badges_enabled && !cfg.is_home_card_hidden("progress")) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
     std::ostringstream cards;
+    cards << whats_new::home_card_html(cfg);  // after an update: "Prowseir was updated", the first card
     // Switching help: a card naming the other browsers found on this computer (import_browsers, from data_import::detect_profiles()
     // in the port; nullptr or empty = no card) and a card for the setup walkthrough. Each hides with the usual "Hide this card" row.
     {
@@ -1515,7 +1511,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         << "<details class=\"card\"" << card_open << "><summary>Workspace tools</summary>"
         << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("type") << "</span><div class=\"grow\"><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, checklists, images and mind maps on one board.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://bookmarks/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("archive") << "</span><div class=\"grow\"><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
-        << "<a class=\"row home-link\" href=\"horeyeus://history/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("history") << "</span><div class=\"grow\"><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << " pages saved on this device</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"horeyeus://history/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("history") << "</span><div class=\"grow\"><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << (hist_cnt == 1 ? " page" : " pages") << "</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://downloads/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("storage") << "</span><div class=\"grow\"><span class=\"row-title\">Downloads</span><span class=\"row-desc\">Files saved from this session.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << home_hide_card_row("tools") << "</details>";
     if (cfg.home_show_driftline && !cfg.is_home_card_hidden("driftline")) cards
@@ -1552,10 +1548,12 @@ struct BookmarkPageRow {
 //   bookmark-edit:{"old_url":"...","title":"...","url":"..."}
 //   bookmark-keyword:{"url":"...","keyword":"wiki"}        sent after bookmark-edit when the keyword changed; url is the
 //                                                          bookmark's address after the edit; keyword "" clears it
+// The edit form (bookmark_form.hpp) sends edit, keyword, move in this order, each only for what changed.
 // duplicates: groups of two or more bookmark addresses that point at the same page (find_duplicate_bookmarks); nullptr = none to show.
 inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>& rows, const UserConfig& cfg,
                                              const std::set<std::string>* icon_hosts = nullptr,
-                                             const std::vector<std::vector<std::string>>* duplicates = nullptr) {
+                                             const std::vector<std::vector<std::string>>* duplicates = nullptr,
+                                             const std::string& backups_html = "") {
     const auto pal = cfg.palette();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -1569,13 +1567,9 @@ inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>&
 .copy{min-width:0;flex:1}.link{display:block;font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);text-decoration:none}.link:hover{color:var(--accent)}
 .url{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}.meta{font-size:12px;color:var(--muted)}
 .folder{margin:0 0 16px}.folder[hidden]{display:none}.folder>summary{cursor:pointer;font-weight:600;padding:8px 0;color:var(--fg)}
-.acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:none}.acts select{width:auto;max-width:180px}
-.editor{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1;min-width:0}.editor input{flex:1 1 200px;min-width:0}
-.editor .help{flex:0 0 100%;margin:0}
-.item[data-editing] .copy,.item[data-editing] .acts,.item[data-editing] .newfolder{display:none}.item:not([data-editing]) .editor{display:none}
-.newfolder{display:flex;align-items:center;gap:8px}.newfolder[hidden]{display:none}
+.acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:none}
 )LIBRARY"
-        << bookmark_icon_css() << "</style>" << bookmarks_bulk::style_html() << "<script>"
+        << bookmark_icon_css() << "</style>" << bookmarks_bulk::style_html() << bookmark_form::style_html() << "<script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
 function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
@@ -1586,7 +1580,7 @@ function updateLibrary(){const q=document.getElementById('library-search').value
  document.querySelectorAll('[data-group]').forEach(g=>{const rs=Array.from(g.querySelectorAll(':scope > [data-saved-page]'));rs.sort(cmp);let any=false;
   rs.forEach(row=>{g.appendChild(row);total++;const hit=row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);row.hidden=!hit;if(hit){shown++;any=true;}});
   const box=g.closest('details.folder');if(box){box.hidden=!any&&rs.length>0;if(q&&any)box.open=true;}});
- document.getElementById('library-status').textContent=shown+' of '+total+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
+ document.getElementById('library-status').textContent=shown+' of '+total+(total===1?' bookmark':' bookmarks');document.getElementById('library-empty').hidden=shown!==0;}
 function bmOpenAll(btn,go){const box=btn.closest('.folder-tools'),g=btn.closest('details.folder'),rows=g?Array.from(g.querySelectorAll('[data-saved-page]')).filter(r=>!r.hidden):[];
  const ask=box.querySelector('.open-ask'),b=box.querySelector('[data-open-all]');
  if(!go&&rows.length>10){ask.hidden=false;b.hidden=true;ask.querySelector('b').textContent=rows.length;return;}
@@ -1595,26 +1589,9 @@ function bmOpenAll(btn,go){const box=btn.closest('.folder-tools'),g=btn.closest(
 function bmOpenCancel(btn){const box=btn.closest('.folder-tools');box.querySelector('.open-ask').hidden=true;box.querySelector('[data-open-all]').hidden=false;}
 function toggleDups(){const p=document.getElementById('dup-panel'),b=document.getElementById('dup-btn');if(!p)return;p.hidden=!p.hidden;if(b)b.setAttribute('aria-expanded',p.hidden?'false':'true');if(!p.hidden)p.scrollIntoView({block:'nearest'});}
 function bmRow(el){return el.closest('[data-saved-page]');}
-function bmMoveTo(row,folder){post(BM_MOVE_MSG+':'+JSON.stringify({url:row.dataset.url,folder:folder}));}
-function bmMove(sel){const row=bmRow(sel),v=sel.value;sel.selectedIndex=0;if(!row)return;
- if(v==='new'){const nf=row.querySelector('.newfolder');if(nf){nf.hidden=false;const i=nf.querySelector('input');if(i)i.focus();}return;}
- if(v==='top')bmMoveTo(row,'');else if(v.startsWith('f:'))bmMoveTo(row,v.slice(2));}
-function bmNewFolder(btn){const row=bmRow(btn),i=row.querySelector('.newfolder input'),name=(i.value||'').replace(/[\u0000-\u001f]/g,' ').trim().slice(0,60);if(!name){i.focus();return;}bmMoveTo(row,name);}
-function bmCancelFolder(btn){const nf=btn.closest('.newfolder');if(nf)nf.hidden=true;}
-function bmEdit(btn,on){const row=bmRow(btn);if(!row)return;if(on){row.setAttribute('data-editing','');const t=row.querySelector('.editor [data-f=title]');if(t){t.focus();t.select();}}else{row.removeAttribute('data-editing');
-  row.querySelector('.editor [data-f=title]').value=row.dataset.title;row.querySelector('.editor [data-f=url]').value=row.dataset.url;row.querySelector('.editor [data-f=keyword]').value=row.dataset.keyword||'';const er=row.querySelector('.editor [role=alert]');if(er)er.textContent='';}}
-function bmKeywordOk(k){return k===''||/^[a-z0-9-]{1,20}$/.test(k);}
-function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=title]'),u=row.querySelector('.editor [data-f=url]'),kw=row.querySelector('.editor [data-f=keyword]'),er=row.querySelector('.editor [role=alert]');
- const title=t.value.trim(),url=u.value.trim(),keyword=kw.value.trim().toLowerCase();
- if(!url||/\s/.test(url)||/^(javascript|data|vbscript):/i.test(url)){if(er)er.textContent='Enter a web address without spaces.';u.focus();return;}
- if(!bmKeywordOk(keyword)){if(er)er.textContent='A keyword is one word of letters, digits and hyphens, up to 20 characters.';kw.focus();return;}
- post(BM_EDIT_MSG+':'+JSON.stringify({old_url:row.dataset.url,title:title,url:url}));
- if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG+':'+JSON.stringify({url:url,keyword:keyword}));
- row.dataset.url=url;row.dataset.title=title;row.dataset.keyword=keyword;const a=row.querySelector('.link');a.textContent=title||url;a.href=url;row.querySelector('.url').textContent=url;
- const kl=row.querySelector('[data-kw]');if(kl){kl.textContent='';if(keyword){const a=document.createElement('span'),b=document.createElement('span');a.textContent='Keyword:';b.textContent=keyword;kl.append(a,' ',b);}kl.hidden=!keyword;}if(er)er.textContent='';bmEdit(btn,false);}
 </script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button>)LIBRARY" << bookmarks_bulk::head_button_html(!rows.empty()) << R"LIBRARY(<button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
-        << rows.size() << " bookmarks</p></section>";
+        << bookmarks_bulk::count_text(rows.size()) << "</p></section>";
     // Duplicate groups (hidden until Find duplicates is pressed). Each address has its own Remove, the same message the list uses.
     {
         out << "<section id=\"dup-panel\" aria-label=\"Duplicate bookmarks\" hidden>";
@@ -1651,7 +1628,9 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     std::string move_options = "<option value=\"\" selected disabled>Move to folder</option><option value=\"top\">No folder (top level)</option>";
     for (const auto& f : folders) move_options += "<option value=\"f:" + html_escape(f) + "\">" + html_escape(f) + "</option>";
     move_options += "<option value=\"new\">New folder&hellip;</option>";
-    out << bookmarks_bulk::bar_html(move_options);
+    std::string form_folders;
+    for (const auto& f : folders) form_folders += "<option value=\"f:" + html_escape(f) + "\">" + html_escape(f) + "</option>";
+    out << bookmarks_bulk::bar_html(move_options) << bookmark_form::form_html(form_folders);
 
     size_t order = 0;
     auto row_html = [&](const BookmarkPageRow& page, size_t index) {
@@ -1664,19 +1643,11 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
           << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
           << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span>"
           << " <span class=\"meta\" data-kw" << (page.keyword.empty() ? " hidden" : "") << ">" << (page.keyword.empty() ? std::string() : "<span>Keyword:</span> <span>" + html_escape(page.keyword) + "</span>") << "</span></div>"
-          << "<div class=\"acts\"><select class=\"ctl-mid\" aria-label=\"Move to folder\" onchange=\"bmMove(this)\">" << move_options << "</select>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Edit bookmark: " << html_escape(shown) << "\" onclick=\"bmEdit(this,true)\">Edit</button>"
-          << "<button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark:" << html_escape(shown)
-          << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></div>"
-          << "<span class=\"newfolder\" hidden><input class=\"input\" type=\"text\" maxlength=\"60\" placeholder=\"Folder name\" aria-label=\"Folder name\" onkeydown=\"if(event.key==='Enter'){bmNewFolder(this);}else if(event.key==='Escape'){bmCancelFolder(this);}\">"
-          << "<button type=\"button\" class=\"btn btn-sm\" onclick=\"bmNewFolder(this)\">Move</button>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmCancelFolder(this)\">Cancel</button></span>"
-          << "<div class=\"editor\"><input class=\"input\" type=\"text\" data-f=\"title\" value=\"" << html_escape(page.title) << "\" placeholder=\"Title\" aria-label=\"Title\">"
-          << "<input class=\"input\" type=\"text\" data-f=\"url\" spellcheck=\"false\" value=\"" << html_escape(page.url) << "\" placeholder=\"Web address\" aria-label=\"Web address\">"
-          << "<input class=\"input\" type=\"text\" data-f=\"keyword\" maxlength=\"32\" spellcheck=\"false\" autocomplete=\"off\" value=\"" << html_escape(page.keyword) << "\" placeholder=\"Keyword\" aria-label=\"Keyword\">"
-          << "<button type=\"button\" class=\"btn btn-primary btn-sm\" onclick=\"bmSave(this)\">Save</button>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmEdit(this,false)\">Cancel</button><span class=\"muted\" role=\"alert\"></span>"
-          << "<p class=\"muted help\">Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it. Empty clears the keyword.</p></div></article>";
+          << "<div class=\"acts\">"
+          // Only where the browser handles the form's messages (page_messages.hpp: bookmark-edit is Linux only).
+          << (bookmarks_bulk::kDrawn ? "<button type=\"button\" class=\"btn btn-ghost btn-sm\" data-edit aria-label=\"Edit bookmark: " + html_escape(shown) + "\" onclick=\"bmEdit(this)\">Edit</button>" : std::string())
+          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark: " << html_escape(shown)
+          << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></div></article>";
         return r.str();
     };
     // Row order inside the page is the saved order, whatever the folder.
@@ -1696,10 +1667,10 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
         for (size_t i = 0; i < rows.size(); ++i) if (rows[i].folder == f) out << html_rows[i];
         out << "</div></details>";
     }
-    out << "</section>" << bookmarks_bulk::script_html() << "<div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
+    out << "</section>" << bookmark_form::script_html() << bookmarks_bulk::script_html() << "<div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? art::img("empty/search", pal.is_light, 220, 132) + "<p class=\"empty-title\">No matches</p><p class=\"muted\">Try a different title or address.</p>"
                   : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press " + shortcut_text("Ctrl+D") + " or click the star to save a page.</p>")
-        << "</div><footer>" << build_creator_arch_svg(pal.fg)
+        << "</div>" << backups_html << "<footer>" << build_creator_arch_svg(pal.fg)
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></main></body></html>";
     return out.str();
 }
@@ -1710,7 +1681,10 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
     std::vector<BookmarkPageRow> rows;
     for (const auto& page : bm.page_bookmarks()) rows.push_back({page.url, page.title, page.folder, page.added_at, page.keyword});
     const auto dups = find_duplicate_bookmarks(bm);
-    return build_bookmarks_page_html(rows, cfg, icon_hosts, &dups);
+    const std::string backups = bookmark_backups::kAutomatic
+        ? bookmark_backups::section_html(bookmark_backups::folder(bm.storage_dir()), rows.size())
+        : std::string();
+    return build_bookmarks_page_html(rows, cfg, icon_hosts, &dups, backups);
 }
 
 // ==================== SETTINGS PANES FOR THEMES AND RESKINS ====================
@@ -2024,6 +1998,34 @@ inline std::string logo_card_html(const UserConfig& cfg) {
            "<div class=\"art-grid logo-grid\">" + grid + "</div></div></div>";
 }
 
+// The two rows under "Top sites": what fills the start page tiles and how many there are. The messages do not load the
+// page again, so the script switches the number off and on itself.
+inline std::string home_sites_rows_html(const UserConfig& cfg) {
+    const bool on = cfg.home_show_sites;
+    const bool own = cfg.home_sites == "own";
+    const std::string first = "Turn on Top sites first.";
+    const std::string about_source = "Sites you added yourself always come first.";
+    const std::string about_count = "Sites you added are always all shown, even if there are more.";
+    const std::string unused_count = "Only used when Prowseir fills up the tiles.";
+    std::string source = settings_choice("cfg_home_sites", cfg.home_sites,
+                                         {{"bookmarks", "My bookmarks, then sites I visit most"}, {"visited", "Sites I visit most"}, {"own", "Only sites I added"}},
+                                         "Sites to show");
+    std::string count = settings_choice("cfg_home_sites_count", std::to_string(cfg.home_sites_count),
+                                        {{"4", "4"}, {"8", "8"}, {"12", "12"}, {"16", "16"}}, "Number of sites");
+    const size_t change = source.find("choose(this)");
+    if (change != std::string::npos) source.insert(change + 12, ";homeSitesSource(this)");
+    const size_t width = count.find("ctl-mid");
+    if (width != std::string::npos) count.replace(width, 7, "ctl-short");
+    source.insert(7, std::string(" style=\"width:300px;max-width:100%\"") + (on ? "" : " disabled"));  // 7: after "<select"
+    if (!on || own) count.insert(7, " disabled");
+    return settings_row("Sites to show", on ? about_source : first, "top sites tiles start page bookmarks visited most used own", source) +
+           settings_row("Number of sites", !on ? first : own ? unused_count : about_count, "top sites tiles number how many count start page", count) +
+           "<style>#start-page select:disabled{opacity:.6;cursor:default}</style>"
+           "<script>function homeSitesSource(el){const n=document.querySelector('#start-page [data-post=cfg_home_sites_count]');if(!n)return;"
+           "const own=el.value==='own',d=n.closest('.row').querySelector('.row-desc');n.disabled=own;"
+           "if(d)d.textContent=own?'" + unused_count + "':'" + about_count + "';}</script>";
+}
+
 inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << "<div class=\"card\" id=\"layout\" data-keywords=\"layout tabs toolbar tab position density new tab button\">" << card_title("display", "Layout") << ""
@@ -2038,8 +2040,11 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     o << "</div><div class=\"card\" id=\"start-page\" data-keywords=\"start page home greeting sites tools driftline background picture\">" << card_title("flag", "Start page") << ""
       << settings_row("Greeting", "", "greeting hello start page", settings_switch("cfg_home_show:greeting", cfg.home_show_greeting, "Show the greeting"))
       << settings_row("Tips", "One short tip under the search box", "tips hints start page", settings_switch("cfg_home_show:tips", cfg.show_tips, "Show tips on the start page"))
-      << settings_row("Top sites", "Your bookmarks and recent sites", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"))
-      << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
+      << settings_row("Top sites", "Tiles under the search box", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"));
+#if defined(__linux__) && !defined(__APPLE__)
+    o << home_sites_rows_html(cfg);
+#endif
+    o << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
       << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
       << settings_row("Hidden cards", "Cards you hid with Hide this card on the start page", "hidden cards show restore start page",
                       std::string("<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_show:cards:1');this.disabled=true;flashSaved()\"") +
@@ -2107,6 +2112,19 @@ inline std::string settings_zoom_select(double default_zoom) {
         opts.insert(opts.begin() + static_cast<std::ptrdiff_t>(at), {std::to_string(cur), std::to_string(cur) + "%"});
     }
     return settings_choice("cfg_zoom", std::to_string(cur), opts, "Default page zoom");
+}
+
+// Settings -> General -> "Keep history". Each choice carries the text the row "History" then shows.
+inline std::string history_keep_select_html(const std::string& current, bool something_saved) {
+    static const std::pair<const char*, const char*> kChoices[] = {
+        {"session", "Until I close Prowseir"}, {"7", "7 days"}, {"30", "30 days"}, {"90", "90 days"}, {"365", "1 year"},
+        {"max", "As long as there is room (5000 pages)"}};
+    std::string o = "<select id=\"hk-keep\" class=\"ctl-mid\" style=\"width:280px;max-width:100%\" aria-label=\"Keep history\" data-now=\"" +
+                    html_escape(current) + "\" data-saved=\"" + (something_saved ? "1" : "0") + "\" onchange=\"hkPick(this)\">";
+    for (const auto& [v, l] : kChoices)
+        o += std::string("<option value=\"") + v + "\" data-row=\"" + html_escape(history_keep::keep_text(v).row) + "\"" +
+             (current == v ? " selected" : "") + ">" + l + "</option>";
+    return o + "</select>";
 }
 
 inline std::string build_settings_page_html(const UserConfig& cfg,
@@ -2274,6 +2292,15 @@ const DEFAULT_BROWSER_MSG='set-default-browser';
 function setDefaultBrowser(){post(DEFAULT_BROWSER_MSG);const m=document.getElementById('defbrowser-msg');if(m)m.textContent=' Asked your system. Prowseir will say whether it worked.';}
 function rsAsk(on){const c=document.getElementById('rs-confirm'),b=document.getElementById('rs-ask');if(c)c.hidden=!on;if(b)b.hidden=on;}
 function rsDo(){post('cfg_reset_defaults');setTimeout(()=>location.reload(),500);}
+// Keep history. Going back to "until close" while something is saved asks first; nothing is posted before the answer.
+function hkPost(s){post('cfg_history_keep:'+s.value);s.dataset.now=s.value;if(s.value!=='session')s.dataset.saved='1';
+ const d=document.getElementById('hk-row');if(d)d.textContent=s.options[s.selectedIndex].dataset.row;flashSaved();}
+function hkPick(s){const a=document.getElementById('hk-ask');
+ if(s.value==='session'&&s.dataset.saved==='1'){a.hidden=false;a.querySelector('.btn:not(.btn-del)').focus();return;}
+ a.hidden=true;hkPost(s);}
+function hkAnswer(yes){const s=document.getElementById('hk-keep');document.getElementById('hk-ask').hidden=true;
+ if(yes){s.value='session';hkPost(s);s.dataset.saved='0';}else s.value=s.dataset.now;s.focus();}
+document.addEventListener('keydown',e=>{const a=document.getElementById('hk-ask');if(e.key==='Escape'&&a&&!a.hidden){e.preventDefault();hkAnswer(false);}});
 function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
 function kwField(r,k){const i=r.querySelector('[data-kw='+k+']');return i?i.value.trim():'';}
 function kwSay(m){const e=document.getElementById('kw-msg');if(e)e.textContent=m;}
@@ -2357,13 +2384,6 @@ document.addEventListener('DOMContentLoaded',()=>{
                                                 : UserConfig::custom_search_problem(cfg.custom_search_url)) + "</p>")
             << settings_row("New tabs open", "What a new tab shows", "new tab page blank start homepage",
                             settings_choice("cfg_newtab", cfg.new_tab_page, {{"home", "Start page"}, {"homepage", "Home page"}, {"blank", "Blank page"}}, "New tabs open"))
-            << settings_row("Reopen tabs from last time", "Opens the tabs you had when you closed Prowseir. Isolated and Tor tabs are never reopened.",
-                            "restore reopen session tabs startup continue last time", settings_switch("cfg_restore_tabs", cfg.restore_tabs, "Reopen tabs from last time"))
-            << settings_row("Open a specific page at start-up", "Leave empty for the usual start. Only http, https and horeyeus:// addresses work.",
-                            "startup start up launch open page specific address url",
-                            "<input id=\"cfg-startup\" class=\"ctl-wide\" type=\"url\" spellcheck=\"false\" placeholder=\"https://example.com/\" value=\"" +
-                                html_escape(UserConfig::valid_startup_url(cfg.startup_url) ? cfg.startup_url : std::string()) + "\" aria-label=\"Start-up page address\">"
-                                "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_startup_url:'+document.getElementById('cfg-startup').value.trim());flashSaved()\">Save</button>")
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>")
             << settings_row("Make Prowseir the default browser", "Links from other programs open in Prowseir. Prowseir asks your system, which may ask you to confirm.",
@@ -2377,7 +2397,11 @@ document.addEventListener('DOMContentLoaded',()=>{
                             "setup set up welcome onboarding first run again wizard tour walkthrough guide",
                             "<a class=\"btn\" href=\"horeyeus://onboarding/\">Set up Prowseir</a>");
     }
-    out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
+    const std::filesystem::path saved_data = pm && !pm->saved_dir().empty()
+        ? std::filesystem::path(pm->saved_dir()) : std::filesystem::path(UserConfig::data_root_dir()) / "saved_data";
+    const std::string keep = history_keep::shown(cfg.history_keep, cfg.synced_history_keep(), cfg.config_path());
+    out << "</div>" << startup_pages::card_html(cfg, card_title("power", "When Prowseir starts"), settings_row, settings_switch)
+        << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
         << settings_row("Downloads", "See saved files and progress (" + shortcut_text("Ctrl+J") + ")", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
         << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
                         "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +
@@ -2391,7 +2415,17 @@ document.addEventListener('DOMContentLoaded',()=>{
                         "remember keep downloads list history after closing restart save",
                         settings_switch("cfg_remember_downloads", cfg.remember_downloads, "Remember downloads after closing"))
 #endif
-        << settings_row("History", "Browsing history is saved on this device (up to 5000 pages). Clear it any time from History.", "history clear saved browsing device", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
+#if defined(__linux__) && !defined(__APPLE__)
+        << settings_row("Keep history",
+                        "Pages older than this are deleted by themselves. Pages without a known date, such as an imported history, stay until you delete them.",
+                        "history keep days save remember forget delete old automatically",
+                        history_keep_select_html(keep, keep != "session" || history_keep::saved(saved_data)))
+        << "<div id=\"hk-ask\" role=\"group\" aria-labelledby=\"hk-q\" hidden><p id=\"hk-q\"><strong>Delete the history saved on this computer?</strong></p>"
+           "<p class=\"muted\">Pages in open windows stay in their lists until you close them.</p>"
+           "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-del\" onclick=\"hkAnswer(true)\">Delete it</button>"
+           "<button type=\"button\" class=\"btn\" onclick=\"hkAnswer(false)\">Cancel</button></div></div>"
+#endif
+        << settings_row("History", "<span id=\"hk-row\">" + history_keep::keep_text(keep).row + "</span>", "history clear saved browsing device", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
         << settings_row("Share the current page", "Copy the address of the page you are viewing", "share url link copy", "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">Share current URL</button>")
         << "</div><div class=\"card\">" << card_title("sync", "Updates") << ""
         << settings_row("Update automatically", "Verify the SHA-256 checksum and update Prowseir when started from the desktop launcher",
@@ -2594,7 +2628,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "memory saver unload sleep discard idle tabs ram",
                         settings_choice("cfg_unload_minutes", std::to_string(UserConfig::valid_unload_idle_minutes(cfg.unload_idle_tabs_minutes) ? cfg.unload_idle_tabs_minutes : 0),
                                         {{"0", "Off"}, {"15", "After 15 minutes"}, {"30", "After 30 minutes"}, {"60", "After 1 hour"}}, "Free memory from tabs you haven't used"))
-        << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs.",
+        << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs. Prowseir always asks while files are downloading.",
                         "confirm close window tabs ask warn several many",
                         settings_switch("cfg_confirm_close", cfg.confirm_close_tabs, "Ask before closing a window with several tabs"))
         << settings_row("Make websites dark (experimental)", "Darkens pages that only come in a light theme. Some sites may look odd; turn it off if one does.",
@@ -2620,6 +2654,10 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "bookmarks bar toolbar favorites row shortcut",
                         settings_choice("cfg_bmbar_mode", cfg.bookmarks_bar_mode_effective(),
                                         {{"always", "Always"}, {"new_tab_only", "Only on the new tab page"}, {"never", "Never"}}, "Bookmarks bar"));
+#endif
+#if defined(__linux__) && !defined(__APPLE__)
+    // The card comes without its closing tag: the next "</div>" closes it, the one here closes "Tabs and windows".
+    out << "</div>" << external_links::card_html(cfg, card_title("mail", "Email links"));
 #endif
     out << "</div><div class=\"card\">" << card_title("type", "Writing") << ""
         << settings_row("Check spelling while I type", "Uses dictionaries installed on this computer. Nothing is sent anywhere.",
@@ -2748,32 +2786,13 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
     {
         keybinds::Keymap km;
         km.load(UserConfig::data_root_dir());
-        out << sec_open("shortcuts", "Shortcuts")
-            << "<div class=\"card\" data-keywords=\"keyboard shortcuts keybinds reset\">" << card_title("keyboard", "Keyboard shortcuts") << ""
-            << settings_row("Keyboard shortcuts", "See every shortcut on one page, or change them below.", "keyboard shortcuts show all list edit change keys",
-                            "<a class=\"btn\" href=\"horeyeus://shortcuts\">Show all</a><a class=\"btn\" href=\"#kb-edit\">Edit</a>")
-            << "<p class=\"muted\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys (Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. "
-            << "A shortcut already used elsewhere moves to the new action. " << (kShortcutsUseMacKeys ? "&#8984;1&hellip;9" : "Ctrl+1&hellip;9") << " always jump to a tab.</p>"
-            << settings_row("Shortcut preset", "Replace your shortcuts with a ready-made set. Firefox: " + shortcut_text("Ctrl+K") + " focuses the address bar, " + shortcut_text("Ctrl+Shift+P") + " opens an isolated tab, " + shortcut_text("Ctrl+Shift+Y") + " opens downloads.",
-                            "preset firefox chrome keyboard shortcuts keybinds switch layout",
-                            "<button type=\"button\" class=\"btn\" onclick=\"post('kb_preset:default');setTimeout(()=>location.reload(),150)\">Prowseir default</button>"
-                            "<button type=\"button\" class=\"btn\" onclick=\"post('kb_preset:firefox');setTimeout(()=>location.reload(),150)\">Firefox</button>")
-            << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">Reset all to defaults</button></div>"
-            << "<div class=\"card\" id=\"kb-edit\">";
-        for (const auto& a : keybinds::actions()) {
-            const auto list = km.combos(a.id);
-            std::string ctl = "<div class=\"kb-list\">";
-            if (list.empty()) ctl += "<span class=\"muted\">No shortcut</span>";
-            for (const auto& c : list) {
-                ctl += "<span class=\"pill kb-chip\" translate=\"no\"><kbd>" + html_escape(keybinds::display(c)) + "</kbd>"
-                       "<button type=\"button\" class=\"btn btn-ghost\" title=\"Remove shortcut\" aria-label=\"Remove shortcut " + html_escape(c) + "\" onclick=\"post('kb_del:" + std::string(a.id) + "|" + html_escape(c) + "')\">&times;</button></span>";
-            }
-            ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_record:" + std::string(a.id) + "')\">+ Add</button>";
-            if (km.overrides.count(a.id)) ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_reset:" + std::string(a.id) + "')\">Reset</button>";
-            ctl += "</div>";
-            out << settings_row(html_escape(a.label), km.overrides.count(a.id) ? "Changed" : "", std::string("shortcut keyboard ") + a.label, ctl);
-        }
-        out << "</div></section>";
+        out << sec_open("shortcuts", "Shortcuts") << shortcut_groups::card_style()
+            << "<div class=\"card\" id=\"kb-sets\" data-keywords=\"keyboard shortcuts keybinds reset\">" << card_title("keyboard", "Ready-made shortcuts")
+            << settings_row("Shortcut set", shortcut_groups::set_description(km),
+                            "preset firefox chrome keyboard shortcuts keybinds switch layout reset all defaults", shortcut_groups::set_control_html(km))
+            << shortcut_groups::set_question_html(km)
+            << "</div><div class=\"card\" id=\"kb-edit\" data-keywords=\"keyboard shortcuts keybinds\">" << shortcut_groups::card_body_html(km)
+            << "</div>" << shortcut_groups::card_script() << "</section>";
     }
 
     // ==================== ADVANCED ====================

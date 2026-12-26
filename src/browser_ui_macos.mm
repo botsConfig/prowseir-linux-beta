@@ -4531,7 +4531,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     const BOOL cmd = (NSApp.currentEvent.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
     [self openBookmarkAtIndex:sender.tag newTab:cmd];
 }
-- (void)onBookmarkMenuPick:(NSMenuItem*)it { [self openBookmarkAtIndex:it.tag newTab:NO]; }
+- (void)onBookmarkMenuPick:(NSMenuItem*)it {  // by address: the list can change while the menu is open
+    if ([it.representedObject isKindOfClass:[NSString class]]) self.impl->navigate(((NSString*)it.representedObject).UTF8String ?: "");
+}
 - (void)onBookmarkBarMore:(NSButton*)sender {
     auto* impl = self.impl;
     NSStackView* st = impl->bm_stack;
@@ -4550,7 +4552,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:title.c_str()] ?: @""
                                                     action:@selector(onBookmarkMenuPick:) keyEquivalent:@""];
         it.target = self;
-        it.tag = static_cast<NSInteger>(n.unsignedLongValue);
+        it.representedObject = [NSString stringWithUTF8String:bm.url.c_str()];
         it.toolTip = [NSString stringWithUTF8String:bm.url.c_str()];
         [m addItem:it];
     }
@@ -5062,7 +5064,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         } else {
             for (const auto& e : fills) {
                 const std::string who = e.username.empty() ? std::string("(no username)") : horeyeus::passkeys::sanitize_display_text(e.username, 40);
-                NSString* title = [NSString stringWithFormat:@"Fill password: %s", who.c_str()] ?: @"Fill password";
+                NSString* shownName = [NSString stringWithUTF8String:who.c_str()];  // UTF-8; "%s" would read it as MacRoman
+                NSString* title = shownName ? [NSString stringWithFormat:@"Fill password: %@", shownName] : @"Fill password";
                 addItem(title, @"key", @selector(onFillPassword:), -1).representedObject = [NSString stringWithUTF8String:e.id.c_str()] ?: @"";
             }
         }

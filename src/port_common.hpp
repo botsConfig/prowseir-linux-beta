@@ -7,13 +7,18 @@
 #include "community_api.hpp"
 #include "config.hpp"
 #include "download_log.hpp"
+#include "external_links.hpp"
 #include "extensions_manager.hpp"
+#include "history_keep.hpp"
 #include "keybinds.hpp"
 #include "page_actions.hpp"
 #include "platform.hpp"
 #include "search_presets.hpp"
+#include "session_edit.hpp"
 #include "site_modes.hpp"
 #include "start_tiles.hpp"
+#include "startup_pages.hpp"
+#include "top_sites.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -145,6 +150,9 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
     } else if (is("site_ask:")) {
         rules.ask = msg.substr(9) != "0";
         rules.save(data_root);
+    } else if (is("session-rename:") || is("session-drop-tab:")) {
+        // Saved sessions page (session_edit.hpp): rename a session or take one tab out of it.
+        r.toast = session_edit::apply(msg, (std::filesystem::path(data_root) / "sessions").string());
     } else if (is("cfg_beta:")) {
         // Layout controls (Settings -> Appearance -> Layout): any mix, for everyone.
         const std::string kv = msg.substr(9);
@@ -180,6 +188,20 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         }
         r.toast = a.message;
         r.pages_changed = true;  // also after a refusal: the form waits for the page to come back
+    } else if (is("cfg_home_sites:")) {
+        const std::string v = msg.substr(15);
+        if (!top_sites::valid_source(v)) return r;  // unknown value: nothing changes
+        cfg.home_sites = v;
+        cfg.chosen("home_sites");  // save() writes it
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_sites_count:")) {
+        const std::string v = msg.substr(21);
+        if (!top_sites::valid_count(v)) return r;
+        cfg.home_sites_count = std::stoi(v);
+        cfg.chosen("home_sites_count");
+        cfg.save();
+        r.pages_changed = true;
     } else if (is("cfg_home_bg:")) {
         const std::string v = msg.substr(12);
         cfg.home_background = v.empty() ? "" : UserConfig::sanitize_hex_color(v, "");
@@ -237,6 +259,13 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         cfg.page_animations = msg.substr(11) == "1";
         cfg.save();
         r.pages_changed = true;
+    } else if (is("cfg_release_seen:")) {
+        // What is new was seen (About page, or "Hide this card" on the start page). Only the id of this build counts, and
+        // neither page is loaded again.
+        const std::string v = msg.substr(17);
+        if (v.empty() || v != kBetaRelease) return r;
+        cfg.release_seen = v;
+        cfg.save();
     } else if (is("cfg_restore_tabs:")) {
         cfg.restore_tabs = msg.substr(17) == "1";
         cfg.save();
@@ -248,9 +277,20 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         if (eq == std::string::npos || !permission_defaults::set(cfg.permission_defaults, kv.substr(0, eq), kv.substr(eq + 1))) return r;
         cfg.save();
         r.toast = permission_defaults::blocked(cfg.permission_defaults, kv.substr(0, eq)) ? "Sites will be refused without asking" : "Sites can ask again";
+    } else if (is("cfg_email_links:")) {
+        if (!external_links::apply_choice(msg.substr(16), cfg.email_links, cfg.email_links_url)) return r;
+        cfg.save();
     } else if (is("cfg_newtab:")) {
         const std::string v = msg.substr(11);
         cfg.new_tab_page = (v == "blank" || v == "homepage") ? v : "home";
+        cfg.save();
+    } else if (is("cfg_startup_pages:")) {
+        std::string list;
+        if (msg.size() > 65536 || !startup_pages::read_list(msg.substr(18), list)) {
+            r.toast = "Not saved: an address cannot be used";
+            return r;
+        }
+        startup_pages::store(cfg, list);
         cfg.save();
     } else if (is("cfg_search_custom:")) {
         const std::string u = trimmed(msg.substr(18));
@@ -272,11 +312,18 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         r.toast = d.empty() ? "Downloads go to the Downloads folder" : "Downloads go to " + d;
     } else if (is("cfg_remember_downloads:")) {
         cfg.remember_downloads = msg.substr(23) == "1";
-        cfg.remember_downloads_synced = !cfg.remember_downloads;  // chosen here, so save() writes it
+        cfg.chosen("remember_downloads");  // so save() writes it
         cfg.save();
         if (download_log::on_switched()) download_log::on_switched()(cfg.remember_downloads);
         if (!cfg.remember_downloads) download_log::forget(data_root);
         r.toast = cfg.remember_downloads ? "Downloads will be remembered" : "Downloads will not be remembered";
+    } else if (is("cfg_history_keep:")) {
+        const std::string v = msg.substr(17);
+        if (!history_keep::valid(v)) return r;
+        cfg.history_keep = v;
+        cfg.chosen("history_keep");  // so save() writes it
+        cfg.save();
+        history_keep::apply(std::filesystem::path(data_root) / "saved_data", v, static_cast<int64_t>(std::time(nullptr)));
     } else if (is("cfg_store_url:") || is("cfg_forum_url:")) {
         const std::string u = trimmed(msg.substr(14));
         if (u.empty() || u.find_first_of("\r\n") != std::string::npos) return r;

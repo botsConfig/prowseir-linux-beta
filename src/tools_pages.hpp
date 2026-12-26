@@ -16,6 +16,8 @@
 #include "builtin_extra_pages.hpp"
 #include "clear_data_form.hpp"
 #include "passkeys.hpp"
+#include "session_edit.hpp"
+#include "shortcut_groups.hpp"
 #include "site_settings_cards.hpp"
 
 #include <algorithm>
@@ -404,89 +406,244 @@ inline std::string clear_data_html(const UserConfig* cfg = nullptr) {
 // "Edit shortcuts" opens the Shortcuts section of Settings (horeyeus://settings/?tab=shortcuts).
 inline std::string shortcuts_help_html(const std::string& rows_json, const UserConfig* cfg = nullptr) {
     namespace d = tools_pages_detail;
+    namespace sg = shortcut_groups;
+    struct Row {
+        const keybinds::Action* known;  // nullptr: a name the table of groups cannot place
+        size_t pos;
+        std::string name;
+        std::vector<std::string> keys;
+    };
+    const auto order = sg::sorted_actions();
     passkeys::Json root;
-    std::ostringstream rows;
-    size_t n = 0;
+    std::vector<Row> list;
     if (d::parse(rows_json, root) && root.is_array()) {
         for (const auto& it : root.items) {
             if (!it.is_object()) continue;
-            std::string action = it.get_string("action", it.get_string("label"));
-            if (action.empty()) continue;
-            std::vector<std::string> keys;
+            Row row{nullptr, order.size(), it.get_string("action", it.get_string("label")), {}};
+            if (row.name.empty()) continue;
             if (const passkeys::Json* k = it.find("keys")) {
-                if (k->is_string() && !k->string.empty()) keys.push_back(k->string);
-                else if (k->is_array()) for (const auto& c : k->items) if (c.is_string() && !c.string.empty()) keys.push_back(c.string);
+                if (k->is_string() && !k->string.empty()) row.keys.push_back(k->string);
+                else if (k->is_array()) for (const auto& c : k->items) if (c.is_string() && !c.string.empty()) row.keys.push_back(c.string);
             }
-            rows << "<tr data-shortcut><td>" << d::esc(action) << "</td><td>";
-            if (keys.empty()) rows << "<span class=\"muted\">No shortcut</span>";
-            for (size_t i = 0; i < keys.size(); ++i) rows << (i ? " " : "") << "<kbd>" << d::esc(keys[i]) << "</kbd>";
-            rows << "</td></tr>";
-            ++n;
+            row.known = sg::action_by_label(row.name);
+            if (row.known) row.pos = static_cast<size_t>(std::find(order.begin(), order.end(), row.known) - order.begin());
+            list.push_back(std::move(row));
         }
     }
+    std::stable_sort(list.begin(), list.end(), [](const Row& a, const Row& b) { return a.pos < b.pos; });
+    const size_t n = list.size();
     std::ostringstream body;
-    body << "<section class=\"card\"><div class=\"searchrow\"><input id=\"sc-q\" type=\"search\" placeholder=\"Search shortcuts\" "
-            "aria-label=\"Search shortcuts\" oninput=\"filterShortcuts()\">"
-            "<span class=\"badge\" id=\"sc-cnt\" style=\"flex:none;white-space:nowrap\">" << n << (n == 1 ? " shortcut" : " shortcuts") << "</span></div>";
+    body << "<style>.sc-h{font-size:16px;margin:24px 0 4px}.sc-t{table-layout:fixed}.sc-t td{overflow-wrap:anywhere}"
+            "@media print{.searchrow,.actions,.sc-t a{display:none}}</style>"
+            "<section class=\"card\"><div class=\"searchrow\"><input id=\"sc-q\" type=\"search\" placeholder=\"Search shortcuts\" "
+            "aria-label=\"Search shortcuts\" oninput=\"filterShortcuts()\" onkeydown=\"if(event.key==='Escape'){event.preventDefault();clearShortcuts()}\">"
+            "<span class=\"badge\" id=\"sc-cnt\" role=\"status\" style=\"flex:none;white-space:nowrap\">" << n << (n == 1 ? " shortcut" : " shortcuts") << "</span></div>";
+    std::string open;
+    auto close = [&] {
+        if (open.empty()) return;
+        body << "</tbody></table>" << (open == "Tabs" ? sg::tab_number_note() : std::string()) << "</section>";
+    };
+    for (const Row& row : list) {
+        const std::string title = row.known ? sg::group_of(row.known->id) : sg::kOther;
+        if (title != open) {
+            close();
+            open = title;
+            body << "<section data-sc-group><h2 class=\"sc-h\">" << title << "</h2><table class=\"sitegrid sc-t\">"
+                    "<colgroup><col style=\"width:44%\"><col><col style=\"width:96px\"></colgroup>"
+                    "<thead class=\"sr-only\"><tr><th>Action</th><th>Keys</th><th></th></tr></thead><tbody>";
+        }
+        std::string find, keys;
+        for (const auto& k : row.keys) {
+            find += (find.empty() ? "" : "|") + sg::find_text(k);
+            keys += (keys.empty() ? "" : " ") + shortcut_kbd(k);
+        }
+        body << "<tr data-shortcut><td>" << d::esc(row.name) << "</td><td data-find=\"" << d::esc(find) << "\">"
+             << (row.keys.empty() ? std::string("<span class=\"muted\">No shortcut</span>") : keys) << "</td><td>";
+        if (row.known)
+            body << "<a class=\"btn btn-ghost btn-sm\" href=\"horeyeus://settings/?tab=shortcuts#kb-" << d::esc(row.known->id)
+                 << "\" aria-label=\"Change the shortcut of " << d::esc(row.name) << "\">Change</a>";
+        body << "</td></tr>";
+    }
+    close();
     if (n == 0) {
         body << "<div class=\"empty\"><p class=\"empty-title\">No shortcuts to show</p></div>";
     } else {
-        body << "<div class=\"tablewrap\"><table class=\"sitegrid\"><thead><tr><th>Action</th><th>Keys</th></tr></thead><tbody>"
-             << rows.str() << "</tbody></table></div><div class=\"empty\" id=\"sc-none\" hidden><p class=\"empty-title\">No shortcut matches</p></div>";
+        body << "<div class=\"empty\" id=\"sc-none\" hidden><p class=\"empty-title\">No shortcut matches</p>"
+                "<a href=\"#\" onclick=\"clearShortcuts();return false\">Clear search</a></div>";
     }
     body << "</section>";
+    // ?q= fills the search field. It is only ever set as the value of the field, never written into the page.
     const std::string script =
-        "function filterShortcuts(){const q=(document.getElementById('sc-q').value||'').toLowerCase().trim();let n=0;"
-        "document.querySelectorAll('[data-shortcut]').forEach(function(r){const ok=!q||r.textContent.toLowerCase().indexOf(q)>=0;r.hidden=!ok;if(ok)n++;});"
-        "document.getElementById('sc-cnt').textContent=n+(n===1?' shortcut':' shortcuts');"
-        "const none=document.getElementById('sc-none');if(none)none.hidden=n>0;}";
+        "function filterShortcuts(){let q=(document.getElementById('sc-q').value||'').toLowerCase().trim();"
+        "if(q.length>1)q=q.replace(/\\+/g,' ').replace(/\\s+/g,' ').trim();let n=0,all=0;"
+        "document.querySelectorAll('[data-shortcut]').forEach(function(r){all++;const k=r.querySelector('[data-find]');"
+        "const ok=!q||r.cells[0].textContent.toLowerCase().indexOf(q)>=0||(!!k&&k.dataset.find.split('|').some(function(x){return x.indexOf(q)>=0;}));"
+        "r.hidden=!ok;if(ok)n++;});"
+        "document.querySelectorAll('[data-sc-group]').forEach(function(s){s.hidden=!s.querySelector('[data-shortcut]:not([hidden])');});"
+        "document.getElementById('sc-cnt').textContent=q?n+' of '+all+' shortcuts':all+(all===1?' shortcut':' shortcuts');"
+        "const none=document.getElementById('sc-none');if(none)none.hidden=n>0;}"
+        "function clearShortcuts(){const i=document.getElementById('sc-q');i.value='';filterShortcuts();i.focus();}"
+        "document.addEventListener('DOMContentLoaded',function(){let q='';"
+        "try{q=new URLSearchParams(location.search||window.__pageQuery||'').get('q')||'';}catch(_){}"
+        "if(q){document.getElementById('sc-q').value=q;filterShortcuts();}});";
     return d::page("Keyboard shortcuts", "Every action and the keys that run it",
                    "<a class=\"btn btn-primary\" href=\"horeyeus://settings/?tab=shortcuts\">Edit shortcuts</a>", body.str(), script,
                    "Keyboard shortcuts", cfg);
 }
 
 // ==================== A26: SAVED SESSIONS ====================
-// Sends: session-save:{name}, session-open:{name}, session-delete:{name} (after an in-page confirmation).
-inline std::string sessions_html(const std::vector<std::string>& names, const UserConfig* cfg = nullptr) {
+// Sends: session-save:{name}, session-open:{name}, session-delete:{name} (after an in-page confirmation),
+// session-rename:{name,to} and session-drop-tab:{name,index,url} (session_edit.hpp). The tabs of each session are read
+// from `dir` (empty = <data root>/sessions); ?show=<name> opens the tab list of that session.
+inline std::string sessions_html(const std::vector<std::string>& names, const UserConfig* cfg = nullptr,
+                                 const std::string& dir = "") {
     namespace d = tools_pages_detail;
+    namespace se = session_edit;
+    constexpr size_t kRowLimit = 200;
+    constexpr long long kClock = 1LL << 40;  // age_text takes two points in time; only their distance matters
+    const std::string root =
+        dir.empty() ? (std::filesystem::path(UserConfig::data_root_dir()) / "sessions").string() : dir;
+    size_t boxes = 0;
     auto row = [&](const std::string& name) {
+        const std::vector<SessionTab> tabs = load_named_session(root, name);
+        const std::string n = d::esc(name), id = std::to_string(boxes++);
         std::ostringstream r;
-        r << "<div class=\"row\" data-session data-name=\"" << d::esc(name) << "\"><div><strong class=\"s-name\">" << d::esc(name)
-          << "</strong></div><div class=\"actions\">"
-          << "<button type=\"button\" class=\"btn btn-sm\" onclick=\"openSession(this)\">Open</button>"
-          << "<button type=\"button\" class=\"btn btn-sm btn-del s-del\" onclick=\"askDelete(this)\">Delete</button>"
+        r << "<div class=\"s-one\" data-session data-name=\"" << n << "\" data-ask=\"" << d::esc(se::replace_question(name, tabs.size()))
+          << "\"><div class=\"row s-row\"><div><strong class=\"s-name\">" << n << "</strong>";
+        if (tabs.empty()) {
+            r << "<span class=\"row-desc\">This session cannot be read</span>";
+        } else {
+            r << "<form class=\"s-edit\" onsubmit=\"return saveName(this)\" onkeydown=\"if(event.key==='Escape'){event.preventDefault();cancelName(this);}\" hidden>"
+                 "<input type=\"text\" maxlength=\"80\" aria-label=\"New name for " << n << "\">"
+                 "<button type=\"submit\" class=\"btn btn-sm btn-primary\">Save</button>"
+                 "<button type=\"button\" class=\"btn btn-sm btn-ghost\" onclick=\"cancelName(this)\">Cancel</button>"
+                 "<p role=\"alert\" style=\"flex:0 0 100%;margin:0;font-size:13px;color:var(--danger)\" hidden></p></form>";
+            const long long age = se::age_seconds(se::file_of(root, name));
+            r << "<span class=\"row-desc\">" << se::count_text(tabs.size());
+            if (age >= 0) r << ", saved " << d::age_text(kClock, kClock - age);
+            r << "</span>";
+            const std::string sites = se::summary(tabs);
+            if (!sites.empty()) r << "<span class=\"row-desc\">" << d::esc(sites) << "</span>";
+        }
+        r << "</div><div class=\"actions\">";
+        if (!tabs.empty()) {
+            r << "<button type=\"button\" class=\"btn btn-sm\" aria-label=\"Open session " << n << "\" onclick=\"openSession(this)\">Open</button>"
+              << "<button type=\"button\" class=\"btn btn-sm btn-ghost s-show\" aria-label=\"Show the tabs of " << n
+              << "\" aria-expanded=\"false\" aria-controls=\"s-box-" << id << "\" onclick=\"toggleTabs(this)\">Show tabs</button>"
+              << "<button type=\"button\" class=\"btn btn-sm btn-ghost s-ren\" aria-label=\"Rename session " << n << "\" onclick=\"editName(this)\">Rename</button>";
+        }
+        r << "<button type=\"button\" class=\"btn btn-sm btn-del s-del\" aria-label=\"Delete session " << n << "\" onclick=\"askDelete(this)\">Delete</button>"
           << "<span class=\"confirm\"><span>Delete this session?</span>"
           << "<button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"confirmDelete(this)\">Yes, delete</button>"
           << "<button type=\"button\" class=\"btn btn-sm\" onclick=\"cancelDelete(this)\">Cancel</button></span>"
           << "</div></div>";
+        if (!tabs.empty()) {
+            r << "<div class=\"s-box\" id=\"s-box-" << id << "\" hidden>";
+            for (size_t i = 0; i < tabs.size() && i < kRowLimit; ++i) {
+                const std::string address = se::visible_url(tabs[i].url), title = se::visible_title(tabs[i]);
+                const std::string shown = d::esc(title.empty() ? address : title);
+                r << "<div class=\"row\" data-tab data-i=\"" << i << "\" data-url=\"" << d::esc(address) << "\"><div>";
+                if (se::linkable(tabs[i].url))
+                    r << "<a class=\"row-title\" target=\"_blank\" rel=\"noopener\" href=\"" << d::esc(address) << "\">" << shown << "</a>";
+                else
+                    r << "<span class=\"row-title\">" << shown << "</span>";
+                if (!title.empty()) {
+                    const std::string site = se::site_of(tabs[i].url);
+                    r << "<span class=\"row-desc\">" << d::esc(site.empty() ? address : site) << "</span>";
+                }
+                r << "</div>";
+                if (tabs[i].pinned) r << "<span class=\"badge\">Pinned</span>";
+                r << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Remove from this session: " << shown
+                  << "\" onclick=\"removeTab(this)\"" << (tabs.size() == 1 ? " disabled title=\"Delete the session instead\"" : "")
+                  << ">Remove</button></div>";
+            }
+            if (tabs.size() > kRowLimit) r << "<p class=\"muted\">and " << tabs.size() - kRowLimit << " more</p>";
+            if (tabs.size() == 1) r << "<p class=\"muted\">Delete the session instead of removing its last tab.</p>";
+            r << "<div class=\"s-replace\"><button type=\"button\" class=\"btn btn-sm s-repl\" onclick=\"askReplace(this)\">Replace with my open tabs</button>"
+              << "<div class=\"s-ask\" role=\"group\" aria-labelledby=\"s-q-" << id << "\" hidden><span id=\"s-q-" << id << "\" role=\"status\">"
+              << d::esc(se::replace_question(name, tabs.size())) << "</span>"
+              << "<button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"replaceTabs(this)\">Replace the tabs</button>"
+              << "<button type=\"button\" class=\"btn btn-sm\" data-cancel onclick=\"cancelReplace(this)\">Cancel</button></div></div></div>";
+        }
+        r << "</div>";
         return r.str();
     };
     std::ostringstream body;
-    body << "<section class=\"card\"><h2>Save current tabs</h2><div class=\"searchrow\">"
+    body << "<style>.s-row{border-bottom:0}.s-one{border-bottom:1px solid var(--border)}.s-one:last-child{border-bottom:0}"
+            ".s-box{padding:0 0 12px 16px}.s-box .row{padding:8px 0}.s-box a.row-title{color:var(--fg);text-decoration:none}"
+            ".s-box a.row-title:hover{color:var(--accent)}.s-box .row-title,.s-box .row-desc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+            ".s-ask{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0}.s-ask[hidden],.s-edit[hidden]{display:none}"
+            ".s-edit{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.s-edit input{flex:1 1 200px;width:auto}"
+            "@media(max-width:640px){.s-row{flex-wrap:wrap}}</style>"
+         << "<section class=\"card\"><h2>Save current tabs</h2><div class=\"searchrow\">"
             "<input id=\"s-name\" type=\"text\" maxlength=\"80\" placeholder=\"Save current tabs as&hellip;\" aria-label=\"Session name\" "
-            "oninput=\"updateSave()\" onkeydown=\"if(event.key==='Enter')saveSession()\">"
-            "<button type=\"button\" class=\"btn btn-primary\" id=\"s-save\" onclick=\"saveSession()\" disabled style=\"flex:none\">Save</button></div></section>"
+            "oninput=\"updateSave()\" onkeydown=\"if(event.key==='Enter'){event.preventDefault();saveSession();}\">"
+            "<button type=\"button\" class=\"btn btn-primary\" id=\"s-save\" onclick=\"saveSession()\" disabled style=\"flex:none\">Save</button></div>"
+            "<div class=\"s-ask\" id=\"s-over\" role=\"group\" aria-labelledby=\"s-over-q\" hidden><span id=\"s-over-q\" role=\"status\"></span>"
+            "<button type=\"button\" class=\"btn btn-sm btn-del\" onclick=\"overwriteSession()\">Replace the tabs</button>"
+            "<button type=\"button\" class=\"btn btn-sm\" id=\"s-over-no\" onclick=\"cancelOverwrite()\">Cancel</button></div>"
+            "<p class=\"muted\" style=\"margin:0\">Isolated, Tor and Driftline tabs are never saved.</p></section>"
          << "<section class=\"card\"><h2>Saved sessions</h2><div id=\"s-list\">";
-    for (const auto& n : names) if (!n.empty()) body << row(n);
     bool any = false;
-    for (const auto& n : names) if (!n.empty()) any = true;
+    for (const auto& n : names) {
+        if (n.empty()) continue;
+        body << row(n);
+        any = true;
+    }
     body << "</div><div class=\"empty\" id=\"s-empty\"" << (any ? " hidden" : "")
          << "><p class=\"empty-title\">No saved sessions yet</p><p class=\"muted\">Save your open tabs to bring them back later.</p></div>"
-         << "</section><template id=\"s-tpl\">" << row("") << "</template>";
-    const std::string script =
-        "function updateSave(){document.getElementById('s-save').disabled=!document.getElementById('s-name').value.trim();}"
-        "function syncEmpty(){document.getElementById('s-empty').hidden=!!document.querySelector('#s-list [data-session]');}"
-        "function saveSession(){const i=document.getElementById('s-name');const name=i.value.trim();if(!name)return;"
-        "post('session-save:'+JSON.stringify({name:name}));"
-        "let have=false;document.querySelectorAll('#s-list [data-session]').forEach(function(r){if(r.dataset.name===name)have=true;});"
-        "if(!have){const n=document.getElementById('s-tpl').content.firstElementChild.cloneNode(true);n.dataset.name=name;"
-        "n.querySelector('.s-name').textContent=name;document.getElementById('s-list').appendChild(n);}"
-        "i.value='';updateSave();syncEmpty();}"
-        "function rowOf(b){return b.closest('[data-session]');}"
-        "function openSession(b){post('session-open:'+JSON.stringify({name:rowOf(b).dataset.name}));}"
-        "function askDelete(b){const r=rowOf(b);b.hidden=true;r.querySelector('.confirm').classList.add('show');}"
-        "function cancelDelete(b){const r=rowOf(b);r.querySelector('.confirm').classList.remove('show');r.querySelector('.s-del').hidden=false;}"
-        "function confirmDelete(b){const r=rowOf(b);post('session-delete:'+JSON.stringify({name:r.dataset.name}));r.remove();syncEmpty();}";
+         << "</section>";
+    // cleanName follows sanitize_session_name, so that the page knows which name the browser will use.
+    const std::string script = R"JS(
+function rows(){return Array.from(document.querySelectorAll('#s-list [data-session]'));}
+function findRow(name){return rows().find(function(r){return r.dataset.name===name;});}
+function rowOf(b){return b.closest('[data-session]');}
+function cleanName(s){let t='';for(const ch of s){const c=ch.codePointAt(0);
+if(c<32||(c>=127&&c<160)||(c>=0x2028&&c<=0x202e)||(c>=0xd800&&c<=0xdfff)||'/\\:*?"<>|'.indexOf(ch)>=0)continue;t+=ch;}
+t=t.replace(/^[ \t\n\r\f\v.]+/,'');let o='',n=0;
+for(const ch of t){const c=ch.codePointAt(0);n+=c<128?1:c<2048?2:c<65536?3:4;if(n>60)break;o+=ch;}
+return o.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v.]+$/g,'');}
+// The page is loaded again after a change; its address says which list to open then.
+function setShow(name){try{history.replaceState(null,'','?show='+encodeURIComponent(name).replace(/'/g,'%27'));}catch(_){}}
+function updateSave(){document.getElementById('s-save').disabled=!document.getElementById('s-name').value.trim();document.getElementById('s-over').hidden=true;}
+function syncEmpty(){document.getElementById('s-empty').hidden=!!document.querySelector('#s-list [data-session]');}
+function saveSession(){const i=document.getElementById('s-name');const name=i.value.trim();if(!name)return;
+const have=findRow(cleanName(name));
+if(have){const q=document.getElementById('s-over');q.dataset.name=have.dataset.name;document.getElementById('s-over-q').textContent=have.dataset.ask;
+q.hidden=false;document.getElementById('s-over-no').focus();return;}
+post('session-save:'+JSON.stringify({name:name}));i.value='';updateSave();}
+function overwriteSession(){const name=document.getElementById('s-over').dataset.name;setShow(name);
+post('session-save:'+JSON.stringify({name:name,replace:'1'}));document.getElementById('s-name').value='';updateSave();}
+function cancelOverwrite(){document.getElementById('s-over').hidden=true;document.getElementById('s-name').focus();}
+function openSession(b){post('session-open:'+JSON.stringify({name:rowOf(b).dataset.name}));}
+function askDelete(b){const r=rowOf(b);b.hidden=true;r.querySelector('.confirm').classList.add('show');}
+function cancelDelete(b){const r=rowOf(b);r.querySelector('.confirm').classList.remove('show');r.querySelector('.s-del').hidden=false;}
+function confirmDelete(b){const r=rowOf(b);post('session-delete:'+JSON.stringify({name:r.dataset.name}));r.remove();syncEmpty();}
+function openTabs(r,on){const box=r.querySelector('.s-box');if(!box)return;const b=r.querySelector('.s-show');
+box.hidden=!on;b.textContent=on?'Hide tabs':'Show tabs';b.setAttribute('aria-expanded',on?'true':'false');
+b.setAttribute('aria-label',(on?'Hide':'Show')+' the tabs of '+r.dataset.name);
+if(!on){box.querySelector('.s-ask').hidden=true;box.querySelector('.s-repl').hidden=false;}}
+function toggleTabs(b){const r=rowOf(b);const on=r.querySelector('.s-box').hidden;rows().forEach(function(x){if(x!==r)openTabs(x,false);});openTabs(r,on);}
+function showName(r,edit){r.querySelector('.s-edit').hidden=!edit;r.querySelector('.s-name').hidden=edit;r.querySelector('.actions').hidden=edit;}
+function nameError(f,text){const p=f.querySelector('[role=alert]');p.textContent=text;p.hidden=!text;}
+function editName(b){const r=rowOf(b);const f=r.querySelector('.s-edit');const i=f.querySelector('input');
+showName(r,true);nameError(f,'');i.value=r.dataset.name;i.focus();i.select();}
+function cancelName(b){const r=rowOf(b);showName(r,false);r.querySelector('.s-ren').focus();}
+function saveName(f){const r=rowOf(f);const old=r.dataset.name;const to=cleanName(f.querySelector('input').value);
+if(!to){nameError(f,'Enter a name.');return false;}
+if(to===old){cancelName(f);return false;}
+const low=to.toLowerCase();
+if(rows().some(function(x){return x!==r&&x.dataset.name.toLowerCase()===low;})){nameError(f,'There is already a session with this name');return false;}
+setShow(to);post('session-rename:'+JSON.stringify({name:old,to:to}));return false;}
+function removeTab(b){const t=b.closest('[data-tab]');const name=rowOf(b).dataset.name;b.disabled=true;setShow(name);
+post('session-drop-tab:'+JSON.stringify({name:name,index:Number(t.dataset.i),url:t.dataset.url}));}
+function askReplace(b){b.hidden=true;const q=b.parentNode.querySelector('.s-ask');q.hidden=false;q.querySelector('[data-cancel]').focus();}
+function cancelReplace(b){const w=b.closest('.s-replace');w.querySelector('.s-ask').hidden=true;const a=w.querySelector('.s-repl');a.hidden=false;a.focus();}
+function replaceTabs(b){const name=rowOf(b).dataset.name;setShow(name);post('session-save:'+JSON.stringify({name:name,replace:'1'}));}
+document.addEventListener('DOMContentLoaded',function(){let n=null;
+try{n=new URLSearchParams(location.search||window.__pageQuery||'').get('show');}catch(_){}
+const r=n===null?null:findRow(n);if(!r||!r.querySelector('.s-box'))return;openTabs(r,true);r.scrollIntoView({block:'start'});});
+)JS";
     return d::page("Saved sessions", "Save your open tabs and bring them back later", "<a class=\"btn\" href=\"horeyeus://home/\">Start page</a>",
                    body.str(), script, "Sessions", cfg);
 }

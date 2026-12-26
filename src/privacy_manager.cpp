@@ -2,6 +2,7 @@
 #include "privacy_manager.hpp"
 
 #include "config.hpp"
+#include "history_keep.hpp"
 #include "js_payloads.hpp"
 #include "platform.hpp"
 #if defined(__linux__)
@@ -146,35 +147,24 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
         }
     }
 
-    // Restore history if present
+    // Restore history if present; with a time chosen under "Keep history", pages older than that are deleted first.
     {
         history_.clear();
-        std::ifstream in(fs::path(saved_dir_) / "history.txt");
-        std::string line;
-        while (std::getline(in, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (!line.empty()) history_.push_back(line);
-            if (history_.size() > kMaxHistory) history_.erase(history_.begin());
+        history_times_.clear();
+        unwritten_ = 0;
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        pruned_for_ = keep_setting();
+        pruned_day_ = now / 86400;
+        if (history_keep::keeps(pruned_for_)) {
+            history_keep::rewrite(saved_dir_, [&](std::vector<history_keep::Entry> entries) {
+                return history_keep::prune(std::move(entries), now, keep_setting());
+            });
         }
-        // history_times.txt ("<unix>\t<url>" per line) is a sidecar: history.txt keeps its old plain format so an
-        // older build still reads it. Times are matched back by URL in order; anything unmatched stays 0.
-        std::map<std::string, std::deque<int64_t>> times_by_url;
-        std::ifstream tin(fs::path(saved_dir_) / "history_times.txt");
-        while (std::getline(tin, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            const size_t tab = line.find('\t');
-            if (tab == std::string::npos || tab == 0) continue;
-            char* end = nullptr;
-            const long long v = std::strtoll(line.c_str(), &end, 10);
-            if (end != line.c_str() + tab) continue;
-            times_by_url[line.substr(tab + 1)].push_back(v);
-        }
-        history_times_.assign(history_.size(), 0);
-        for (size_t i = 0; i < history_.size(); ++i) {
-            auto it = times_by_url.find(history_[i]);
-            if (it == times_by_url.end() || it->second.empty()) continue;
-            history_times_[i] = it->second.front();
-            it->second.pop_front();
+        std::vector<history_keep::Entry> entries = history_keep::read(saved_dir_);
+        const size_t first = entries.size() > kMaxHistory ? entries.size() - kMaxHistory : 0;
+        for (size_t i = first; i < entries.size(); ++i) {
+            history_.push_back(std::move(entries[i].url));
+            history_times_.push_back(entries[i].time);
         }
     }
 
@@ -413,17 +403,106 @@ void PrivacyManager::record_history(const std::string& url) {
 
 void PrivacyManager::record_history_at(const std::string& url, int64_t visited_unix) {
     if (url.empty() || url.rfind("about:", 0) == 0) return;
-    if (!history_.empty() && history_.back() == url) return;
-    history_times_.resize(history_.size(), 0);
-    history_.push_back(url);
-    history_times_.push_back(visited_unix > 0 ? visited_unix : 0);
-    if (history_.size() > kMaxHistory) {
-        history_.erase(history_.begin());
-        history_times_.erase(history_times_.begin());
+    if (history_.empty() || history_.back() != url) {
+        history_times_.resize(history_.size(), 0);
+        history_.push_back(url);
+        history_times_.push_back(visited_unix > 0 ? visited_unix : 0);
+        ++unwritten_;
+        if (history_.size() > kMaxHistory) {
+            history_.erase(history_.begin());
+            history_times_.erase(history_times_.begin());
+        }
+        unwritten_ = std::min(unwritten_, history_.size());
     }
+    keep_new_pages();
+}
+
+std::string PrivacyManager::keep_setting() const {
+    if (saved_dir_.empty()) return "session";
+    return history_keep::stored_setting(fs::path(saved_dir_).parent_path() / "config.ini");
+}
+
+// Nothing is written while the setting is session. The first page after a time was chosen also writes the pages visited
+// before it; a new setting and the first page of a new day delete what is too old.
+void PrivacyManager::keep_new_pages() {
+    if (saved_dir_.empty()) return;
+    const std::string keep = keep_setting();
+    if (!history_keep::keeps(keep)) {
+        pruned_for_ = keep;
+        return;
+    }
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if (keep != pruned_for_ || now / 86400 != pruned_day_) {
+        drop_from_memory([&](const std::string&, int64_t t) { return history_keep::expired(t, now, keep); });
+        history_keep::rewrite(saved_dir_, [&](std::vector<history_keep::Entry> entries) {
+            return history_keep::prune(std::move(entries), now, keep_setting());
+        });
+        pruned_for_ = keep;
+        pruned_day_ = now / 86400;
+    }
+    if (unwritten_ == 0) return;
+    std::vector<history_keep::Entry> fresh;
+    for (size_t i = history_.size() - unwritten_; i < history_.size(); ++i) fresh.push_back({history_[i], history_times_[i]});
+    if (history_keep::append(saved_dir_, fresh, [this] { return history_keep::keeps(keep_setting()); })) unwritten_ = 0;
+}
+
+size_t PrivacyManager::drop_from_memory(const std::function<bool(const std::string&, int64_t)>& drop) {
+    history_times_.resize(history_.size(), 0);
+    const size_t first_unwritten = history_.size() - std::min(unwritten_, history_.size());
+    size_t w = 0;
+    for (size_t i = 0; i < history_.size(); ++i) {
+        if (drop(history_[i], history_times_[i])) {
+            if (i >= first_unwritten && unwritten_ > 0) --unwritten_;
+            continue;
+        }
+        if (w != i) {
+            history_[w] = std::move(history_[i]);
+            history_times_[w] = history_times_[i];
+        }
+        ++w;
+    }
+    const size_t removed = history_.size() - w;
+    history_.resize(w);
+    history_times_.resize(w);
+    return removed;
+}
+
+// The file is changed on its own: it may hold pages of other windows, and with the setting session the pages of this
+// window must not get into it.
+size_t PrivacyManager::forget_history(const std::function<bool(const std::string&, int64_t)>& drop) {
+    const size_t in_memory = drop_from_memory(drop);
+    size_t in_file = 0;
+    if (!saved_dir_.empty()) {
+        history_keep::rewrite(saved_dir_, [&](std::vector<history_keep::Entry> entries) {
+            const size_t before = entries.size();
+            entries = history_keep::without(std::move(entries),
+                                            [&](const history_keep::Entry& e) { return drop(e.url, e.time); });
+            in_file = before - entries.size();
+            return history_keep::prune(std::move(entries), static_cast<int64_t>(std::time(nullptr)), keep_setting());
+        });
+    }
+    return std::max(in_memory, in_file);
 }
 
 size_t PrivacyManager::import_history(const std::vector<std::string>& urls) {
+    // Only the imported pages are added to the file, before what is there, and only as many as still fit.
+    if (!saved_dir_.empty()) {
+        std::error_code ec;
+        fs::create_directories(saved_dir_, ec);
+        history_keep::rewrite(saved_dir_, [&](std::vector<history_keep::Entry> entries) {
+            std::set<std::string> there;
+            for (const auto& e : entries) there.insert(e.url);
+            std::vector<history_keep::Entry> add;
+            for (const auto& url : urls) {
+                if (!history_keep::writable(url) || url.rfind("about:", 0) == 0) continue;
+                if (there.insert(url).second) add.push_back({url, 0});
+            }
+            const size_t left = entries.size() < kMaxHistory ? kMaxHistory - entries.size() : 0;
+            if (add.size() > left) add.erase(add.begin(), add.end() - static_cast<std::ptrdiff_t>(left));
+            entries.insert(entries.begin(), add.begin(), add.end());
+            return history_keep::prune(std::move(entries), static_cast<int64_t>(std::time(nullptr)), keep_setting());
+        });
+    }
     std::set<std::string> seen(history_.begin(), history_.end());
     std::vector<std::string> fresh;
     for (const auto& url : urls) {
@@ -439,54 +518,37 @@ size_t PrivacyManager::import_history(const std::vector<std::string>& urls) {
     history_times_.resize(history_.size(), 0);
     history_.insert(history_.begin(), fresh.begin(), fresh.end());
     history_times_.insert(history_times_.begin(), fresh.size(), 0);
-    persist_history();
     return fresh.size();
 }
 
+// "Save all session data": the file and this window together, without repeats.
 void PrivacyManager::persist_history() const {
     if (saved_dir_.empty()) return;
     std::error_code ec;
     fs::create_directories(saved_dir_, ec);
-    std::ofstream out(fs::path(saved_dir_) / "history.txt", std::ios::trunc);
-    for (const auto& u : history_) out << u << "\n";
-    std::ofstream tout(fs::path(saved_dir_) / "history_times.txt", std::ios::trunc);
-    for (size_t i = 0; i < history_.size(); ++i) {
-        const int64_t t = i < history_times_.size() ? history_times_[i] : 0;
-        if (t > 0) tout << t << '\t' << history_[i] << "\n";
-    }
+    history_keep::rewrite(saved_dir_, [&](std::vector<history_keep::Entry> entries) {
+        std::set<std::pair<std::string, int64_t>> there;
+        for (const auto& e : entries) there.emplace(e.url, e.time);
+        for (size_t i = 0; i < history_.size(); ++i) {
+            const int64_t t = history_time(i);
+            if (there.emplace(history_[i], t).second) entries.push_back({history_[i], t});
+        }
+        std::stable_sort(entries.begin(), entries.end(),
+                         [](const history_keep::Entry& a, const history_keep::Entry& b) { return a.time < b.time; });
+        return history_keep::prune(std::move(entries), static_cast<int64_t>(std::time(nullptr)), keep_setting());
+    });
+    unwritten_ = 0;
 }
 
 void PrivacyManager::clear_history() {
     history_.clear();
     history_times_.clear();
-    std::error_code ec;
-    if (!saved_dir_.empty()) {
-        fs::remove(fs::path(saved_dir_) / "history.txt", ec);
-        fs::remove(fs::path(saved_dir_) / "history_times.txt", ec);
-    }
+    unwritten_ = 0;
+    if (!saved_dir_.empty()) history_keep::remove_files(saved_dir_);
 }
 
 size_t PrivacyManager::clear_history_since(int64_t since_unix) {
-    history_times_.resize(history_.size(), 0);
-    size_t removed = 0;
-    std::vector<std::string> kept;
-    std::vector<int64_t> kept_times;
-    kept.reserve(history_.size());
-    kept_times.reserve(history_.size());
-    for (size_t i = 0; i < history_.size(); ++i) {
-        const bool drop = since_unix <= 0 || (history_times_[i] > 0 && history_times_[i] >= since_unix);
-        if (drop) {
-            ++removed;
-        } else {
-            kept.push_back(std::move(history_[i]));
-            kept_times.push_back(history_times_[i]);
-        }
-    }
-    if (removed == 0) return 0;
-    history_ = std::move(kept);
-    history_times_ = std::move(kept_times);
-    persist_history();
-    return removed;
+    return forget_history([since_unix](const std::string&, int64_t t) { return since_unix <= 0 || (t > 0 && t >= since_unix); });
 }
 
 namespace {
@@ -580,41 +642,14 @@ size_t PrivacyManager::remove_history_for_host(const std::string& host) {
     };
     const std::string target = key(extract_site_host(host).empty() ? host : extract_site_host(host));
     if (target.empty()) return 0;
-    history_times_.resize(history_.size(), 0);
-    size_t w = 0;
-    for (size_t i = 0; i < history_.size(); ++i) {
-        const std::string h = key(extract_site_host(history_[i]));
-        if (!h.empty() && host_matches_suffix(h, target)) continue;
-        if (w != i) {
-            history_[w] = std::move(history_[i]);
-            history_times_[w] = history_times_[i];
-        }
-        ++w;
-    }
-    const size_t removed = history_.size() - w;
-    if (removed == 0) return 0;
-    history_.resize(w);
-    history_times_.resize(w);
-    persist_history();
-    return removed;
+    return forget_history([&](const std::string& url, int64_t) {
+        const std::string h = key(extract_site_host(url));
+        return !h.empty() && host_matches_suffix(h, target);
+    });
 }
 
 bool PrivacyManager::remove_history_entry(const std::string& url) {
-    history_times_.resize(history_.size(), 0);
-    size_t w = 0;
-    for (size_t i = 0; i < history_.size(); ++i) {
-        if (history_[i] == url) continue;
-        if (w != i) {
-            history_[w] = std::move(history_[i]);
-            history_times_[w] = history_times_[i];
-        }
-        ++w;
-    }
-    if (w == history_.size()) return false;
-    history_.resize(w);
-    history_times_.resize(w);
-    persist_history();
-    return true;
+    return forget_history([&](const std::string& u, int64_t) { return u == url; }) > 0;
 }
 
 // ==================== SAVED SITES INDEX ====================
