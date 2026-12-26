@@ -3,6 +3,7 @@
 
 #include "platform.hpp"
 #include "beta_layouts.hpp"
+#include "history_keep.hpp"
 #include "permission_defaults.hpp"
 
 #include <algorithm>
@@ -275,6 +276,8 @@ struct UserConfig {
     bool ask_download_location = false; // ask where to save each download (Settings -> General)
     bool remember_downloads = false;    // keep the downloads list after closing (download_log.hpp)
     mutable bool remember_downloads_synced = false;  // its value at the last read or write of config.ini (see save)
+    std::string history_keep = "session";  // how long visited addresses stay on disk (history_keep.hpp)
+    mutable std::string history_keep_synced = "session";  // as remember_downloads_synced
 
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
@@ -433,6 +436,8 @@ struct UserConfig {
         fresh.beta.voted = beta.voted;
         fresh.autofill_profile = autofill_profile;  // the saved address is data, not a setting
         fresh.home_pins = home_pins;  // so are the own sites on the start page
+        fresh.history_keep = history_keep;  // the reset promises that the history stays
+        fresh.history_keep_synced = history_keep_synced;
         *this = fresh;
         remember_downloads_synced = true;  // a reset is a choice made here: save() writes it
     }
@@ -1277,6 +1282,8 @@ struct UserConfig {
                 ask_download_location = (v == "1" || v == "true" || v == "on");
             } else if (k == "remember_downloads") {
                 remember_downloads = (v == "1" || v == "true" || v == "on");
+            } else if (k == "history_keep") {
+                history_keep = history_keep::valid(v) ? v : "session";
             } else if (k == "startup_url") {
                 startup_url = valid_startup_url(v) ? v : "";
             } else if (k == "spell_check") {
@@ -1396,6 +1403,7 @@ struct UserConfig {
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "remember_downloads=" << (remember_downloads ? "1" : "0") << "\n"
+            << "history_keep=" << history_keep << "\n"
             << "startup_url=" << startup_url << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
@@ -1435,6 +1443,7 @@ struct UserConfig {
         ss << in.rdbuf();
         import_config_text(ss.str());
         remember_downloads_synced = remember_downloads;
+        history_keep_synced = history_keep;
     }
 
     void save(const std::string& override_path = "") const {
@@ -1450,6 +1459,11 @@ struct UserConfig {
             keep_downloads = on_disk.remember_downloads;
         }
         remember_downloads_synced = remember_downloads;
+        // The same for "Keep history": a window with an old value cannot switch it on or off again.
+        std::string keep_history = history_keep;
+        if (history_keep == history_keep_synced && std::filesystem::exists(p, ec))
+            keep_history = history_keep::stored_setting(p);
+        history_keep_synced = history_keep;
         // The file holds a postal address, search keywords and start-up address: write it privately.
         // On Linux/macOS the content goes to a sibling file created owner-only (0600), then replaces
         // config.ini by rename, so it is never readable by others, even briefly, and an old 0644 file
@@ -1526,6 +1540,7 @@ struct UserConfig {
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "remember_downloads=" << (keep_downloads ? "1" : "0") << "\n"
+            << "history_keep=" << keep_history << "\n"
             << "startup_url=" << startup_url << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"

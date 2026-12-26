@@ -1515,7 +1515,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         << "<details class=\"card\"" << card_open << "><summary>Workspace tools</summary>"
         << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("type") << "</span><div class=\"grow\"><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, checklists, images and mind maps on one board.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://bookmarks/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("archive") << "</span><div class=\"grow\"><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
-        << "<a class=\"row home-link\" href=\"horeyeus://history/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("history") << "</span><div class=\"grow\"><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << " pages saved on this device</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"horeyeus://history/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("history") << "</span><div class=\"grow\"><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << (hist_cnt == 1 ? " page" : " pages") << "</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://downloads/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("storage") << "</span><div class=\"grow\"><span class=\"row-title\">Downloads</span><span class=\"row-desc\">Files saved from this session.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << home_hide_card_row("tools") << "</details>";
     if (cfg.home_show_driftline && !cfg.is_home_card_hidden("driftline")) cards
@@ -2109,6 +2109,19 @@ inline std::string settings_zoom_select(double default_zoom) {
     return settings_choice("cfg_zoom", std::to_string(cur), opts, "Default page zoom");
 }
 
+// Settings -> General -> "Keep history". Each choice carries the text the row "History" then shows.
+inline std::string history_keep_select_html(const std::string& current, bool something_saved) {
+    static const std::pair<const char*, const char*> kChoices[] = {
+        {"session", "Until I close Prowseir"}, {"7", "7 days"}, {"30", "30 days"}, {"90", "90 days"}, {"365", "1 year"},
+        {"max", "As long as there is room (5000 pages)"}};
+    std::string o = "<select id=\"hk-keep\" class=\"ctl-mid\" style=\"width:280px;max-width:100%\" aria-label=\"Keep history\" data-now=\"" +
+                    html_escape(current) + "\" data-saved=\"" + (something_saved ? "1" : "0") + "\" onchange=\"hkPick(this)\">";
+    for (const auto& [v, l] : kChoices)
+        o += std::string("<option value=\"") + v + "\" data-row=\"" + html_escape(history_keep::keep_text(v).row) + "\"" +
+             (current == v ? " selected" : "") + ">" + l + "</option>";
+    return o + "</select>";
+}
+
 inline std::string build_settings_page_html(const UserConfig& cfg,
                                             const ExtensionsManager& exts,
                                             const std::string& initial_tab = "general",
@@ -2274,6 +2287,15 @@ const DEFAULT_BROWSER_MSG='set-default-browser';
 function setDefaultBrowser(){post(DEFAULT_BROWSER_MSG);const m=document.getElementById('defbrowser-msg');if(m)m.textContent=' Asked your system. Prowseir will say whether it worked.';}
 function rsAsk(on){const c=document.getElementById('rs-confirm'),b=document.getElementById('rs-ask');if(c)c.hidden=!on;if(b)b.hidden=on;}
 function rsDo(){post('cfg_reset_defaults');setTimeout(()=>location.reload(),500);}
+// Keep history. Going back to "until close" while something is saved asks first; nothing is posted before the answer.
+function hkPost(s){post('cfg_history_keep:'+s.value);s.dataset.now=s.value;if(s.value!=='session')s.dataset.saved='1';
+ const d=document.getElementById('hk-row');if(d)d.textContent=s.options[s.selectedIndex].dataset.row;flashSaved();}
+function hkPick(s){const a=document.getElementById('hk-ask');
+ if(s.value==='session'&&s.dataset.saved==='1'){a.hidden=false;a.querySelector('.btn:not(.btn-del)').focus();return;}
+ a.hidden=true;hkPost(s);}
+function hkAnswer(yes){const s=document.getElementById('hk-keep');document.getElementById('hk-ask').hidden=true;
+ if(yes){s.value='session';hkPost(s);s.dataset.saved='0';}else s.value=s.dataset.now;s.focus();}
+document.addEventListener('keydown',e=>{const a=document.getElementById('hk-ask');if(e.key==='Escape'&&a&&!a.hidden){e.preventDefault();hkAnswer(false);}});
 function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
 function kwField(r,k){const i=r.querySelector('[data-kw='+k+']');return i?i.value.trim():'';}
 function kwSay(m){const e=document.getElementById('kw-msg');if(e)e.textContent=m;}
@@ -2377,6 +2399,9 @@ document.addEventListener('DOMContentLoaded',()=>{
                             "setup set up welcome onboarding first run again wizard tour walkthrough guide",
                             "<a class=\"btn\" href=\"horeyeus://onboarding/\">Set up Prowseir</a>");
     }
+    const std::filesystem::path saved_data = pm && !pm->saved_dir().empty()
+        ? std::filesystem::path(pm->saved_dir()) : std::filesystem::path(UserConfig::data_root_dir()) / "saved_data";
+    const std::string keep = history_keep::shown(cfg.history_keep, cfg.history_keep_synced, cfg.config_path());
     out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
         << settings_row("Downloads", "See saved files and progress (" + shortcut_text("Ctrl+J") + ")", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
         << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
@@ -2391,7 +2416,17 @@ document.addEventListener('DOMContentLoaded',()=>{
                         "remember keep downloads list history after closing restart save",
                         settings_switch("cfg_remember_downloads", cfg.remember_downloads, "Remember downloads after closing"))
 #endif
-        << settings_row("History", "Browsing history is saved on this device (up to 5000 pages). Clear it any time from History.", "history clear saved browsing device", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
+#if defined(__linux__) && !defined(__APPLE__)
+        << settings_row("Keep history",
+                        "Pages older than this are deleted by themselves. Pages without a known date, such as an imported history, stay until you delete them.",
+                        "history keep days save remember forget delete old automatically",
+                        history_keep_select_html(keep, keep != "session" || history_keep::saved(saved_data)))
+        << "<div id=\"hk-ask\" role=\"group\" aria-labelledby=\"hk-q\" hidden><p id=\"hk-q\"><strong>Delete the history saved on this computer?</strong></p>"
+           "<p class=\"muted\">Pages in open windows stay in their lists until you close them.</p>"
+           "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-del\" onclick=\"hkAnswer(true)\">Delete it</button>"
+           "<button type=\"button\" class=\"btn\" onclick=\"hkAnswer(false)\">Cancel</button></div></div>"
+#endif
+        << settings_row("History", "<span id=\"hk-row\">" + history_keep::keep_text(keep).row + "</span>", "history clear saved browsing device", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
         << settings_row("Share the current page", "Copy the address of the page you are viewing", "share url link copy", "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">Share current URL</button>")
         << "</div><div class=\"card\">" << card_title("sync", "Updates") << ""
         << settings_row("Update automatically", "Verify the SHA-256 checksum and update Prowseir when started from the desktop launcher",

@@ -769,7 +769,12 @@ document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;var m
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/searching", pal.is_light, 112, 91)
         << "<div><h1>History</h1>"
-        << "<div class=\"muted\">Isolated and Tor tabs are never recorded.</div></div></div>"
+        << "<div class=\"muted\">Isolated and Tor tabs are never recorded. <span>"
+        << history_keep::keep_text(history_keep::shown(cfg.history_keep, cfg.history_keep_synced, cfg.config_path())).header << "</span>"
+#if defined(__linux__) && !defined(__APPLE__)
+        << " <a href=\"horeyeus://settings/?tab=general#downloads\" style=\"color:var(--accent)\" aria-label=\"Change how long history is kept\">Change</a>"
+#endif
+        << "</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
         // The menu stays outside any .card: "Angled" corners clip cards.
