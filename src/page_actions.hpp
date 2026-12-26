@@ -109,7 +109,8 @@ inline const std::vector<std::string>& live_page_messages() {
         "cfg_perm_default:",
         "tabs-",
         "top-site-hide:",  // the tile is hidden in the page; a reload would take its 5 second Undo away
-        "cfg_remember_downloads:"};
+        "cfg_remember_downloads:",
+        "cfg_home_sites"};  // both start page tile rows: the settings page keeps the chosen value
     return k;
 }
 
