@@ -884,7 +884,7 @@ static int run_pkg2_round2_tests() {
     // ---- B89: shortcuts from settings ----
     {
         const std::string html = horeyeus::build_settings_page_html(cfg, em, "shortcuts", &pm);
-        CHECK(pkg2_has(html, "href=\"horeyeus://shortcuts\">Show all</a>") && pkg2_has(html, "href=\"#kb-edit\">Edit</a>") && pkg2_has(html, "id=\"kb-edit\""), "B89: Show all and Edit are in the Shortcuts section");
+        CHECK(pkg2_has(html, "href=\"horeyeus://shortcuts/\">Show all on one page to read or print</a>") && pkg2_has(html, "id=\"kb-q\"") && pkg2_has(html, "id=\"kb-edit\""), "B89: the page with all shortcuts and the search are in the Shortcuts section");
     }
 
     // ---- B90: restore wording ----
