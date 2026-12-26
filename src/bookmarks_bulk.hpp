@@ -214,7 +214,7 @@ inline std::string style_html() {
 </style>)CSS";
 }
 
-// Goes after the saved pages; uses the page's own post(), bmEdit() and updateLibrary(). It also puts the tick box of
+// Goes after the saved pages; uses the page's own post(), bmCloseForm() and updateLibrary(). It also puts the tick box of
 // each folder into the folder's heading.
 inline std::string script_html() {
     if (!kDrawn) return std::string();
@@ -309,7 +309,7 @@ window.bmPick=function(on){
  closeAsk();
  if(on){
   if(!rows().length)return;
-  rows().forEach(r=>{if(r.hasAttribute('data-editing'))bmEdit(r,false);r.querySelector('.newfolder').hidden=true;});
+  bmCloseForm();
   if(document.activeElement===pick)setTimeout(()=>all.focus(),0);
  }else{rows().forEach(r=>tick(r).checked=false);last=null;}
  main.toggleAttribute('data-picking',on);bar.hidden=!on;pick.hidden=on;pick.setAttribute('aria-pressed',on?'true':'false');
@@ -337,7 +337,7 @@ document.addEventListener('keydown',e=>{
  const m=document.querySelector('.fold-menu[open]');
  if(m){e.preventDefault();m.open=false;m.querySelector('summary').focus();}
  else if(asked){e.preventDefault();if(!busy)closeAsk(true);}
- else if(picking()&&!e.target.closest('.editor,.newfolder')){e.preventDefault();endPicking();}
+ else if(picking()&&!e.target.closest('.bm-form')){e.preventDefault();endPicking();}
 });
 const search=window.updateLibrary;window.updateLibrary=function(){search();if(picking())refresh();};
 if(/[?&]select=1(&|$)/.test(location.search||window.__pageQuery||''))bmPick(true);

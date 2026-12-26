@@ -2,6 +2,7 @@
 // Builds the HTML of the built-in horeyeus:// pages: start page (classic and reskin layouts), bookmarks,
 // settings, reskin chooser and first-run onboarding. Shared by all three ports (GTK, macOS, Windows).
 
+#include "bookmark_form.hpp"
 #include "bookmarks.hpp"
 #include "bookmarks_bulk.hpp"
 #include "builtin_extra_pages.hpp"
@@ -1546,6 +1547,7 @@ struct BookmarkPageRow {
 //   bookmark-edit:{"old_url":"...","title":"...","url":"..."}
 //   bookmark-keyword:{"url":"...","keyword":"wiki"}        sent after bookmark-edit when the keyword changed; url is the
 //                                                          bookmark's address after the edit; keyword "" clears it
+// The edit form (bookmark_form.hpp) sends edit, keyword, move in this order, each only for what changed.
 // duplicates: groups of two or more bookmark addresses that point at the same page (find_duplicate_bookmarks); nullptr = none to show.
 inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>& rows, const UserConfig& cfg,
                                              const std::set<std::string>* icon_hosts = nullptr,
@@ -1564,13 +1566,9 @@ inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>&
 .copy{min-width:0;flex:1}.link{display:block;font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);text-decoration:none}.link:hover{color:var(--accent)}
 .url{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}.meta{font-size:12px;color:var(--muted)}
 .folder{margin:0 0 16px}.folder[hidden]{display:none}.folder>summary{cursor:pointer;font-weight:600;padding:8px 0;color:var(--fg)}
-.acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:none}.acts select{width:auto;max-width:180px}
-.editor{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1;min-width:0}.editor input{flex:1 1 200px;min-width:0}
-.editor .help{flex:0 0 100%;margin:0}
-.item[data-editing] .copy,.item[data-editing] .acts,.item[data-editing] .newfolder{display:none}.item:not([data-editing]) .editor{display:none}
-.newfolder{display:flex;align-items:center;gap:8px}.newfolder[hidden]{display:none}
+.acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:none}
 )LIBRARY"
-        << bookmark_icon_css() << "</style>" << bookmarks_bulk::style_html() << "<script>"
+        << bookmark_icon_css() << "</style>" << bookmarks_bulk::style_html() << bookmark_form::style_html() << "<script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
 function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
@@ -1590,23 +1588,6 @@ function bmOpenAll(btn,go){const box=btn.closest('.folder-tools'),g=btn.closest(
 function bmOpenCancel(btn){const box=btn.closest('.folder-tools');box.querySelector('.open-ask').hidden=true;box.querySelector('[data-open-all]').hidden=false;}
 function toggleDups(){const p=document.getElementById('dup-panel'),b=document.getElementById('dup-btn');if(!p)return;p.hidden=!p.hidden;if(b)b.setAttribute('aria-expanded',p.hidden?'false':'true');if(!p.hidden)p.scrollIntoView({block:'nearest'});}
 function bmRow(el){return el.closest('[data-saved-page]');}
-function bmMoveTo(row,folder){post(BM_MOVE_MSG+':'+JSON.stringify({url:row.dataset.url,folder:folder}));}
-function bmMove(sel){const row=bmRow(sel),v=sel.value;sel.selectedIndex=0;if(!row)return;
- if(v==='new'){const nf=row.querySelector('.newfolder');if(nf){nf.hidden=false;const i=nf.querySelector('input');if(i)i.focus();}return;}
- if(v==='top')bmMoveTo(row,'');else if(v.startsWith('f:'))bmMoveTo(row,v.slice(2));}
-function bmNewFolder(btn){const row=bmRow(btn),i=row.querySelector('.newfolder input'),name=(i.value||'').replace(/[\u0000-\u001f]/g,' ').trim().slice(0,60);if(!name){i.focus();return;}bmMoveTo(row,name);}
-function bmCancelFolder(btn){const nf=btn.closest('.newfolder');if(nf)nf.hidden=true;}
-function bmEdit(btn,on){const row=bmRow(btn);if(!row)return;if(on){row.setAttribute('data-editing','');const t=row.querySelector('.editor [data-f=title]');if(t){t.focus();t.select();}}else{row.removeAttribute('data-editing');
-  row.querySelector('.editor [data-f=title]').value=row.dataset.title;row.querySelector('.editor [data-f=url]').value=row.dataset.url;row.querySelector('.editor [data-f=keyword]').value=row.dataset.keyword||'';const er=row.querySelector('.editor [role=alert]');if(er)er.textContent='';}}
-function bmKeywordOk(k){return k===''||/^[a-z0-9-]{1,20}$/.test(k);}
-function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=title]'),u=row.querySelector('.editor [data-f=url]'),kw=row.querySelector('.editor [data-f=keyword]'),er=row.querySelector('.editor [role=alert]');
- const title=t.value.trim(),url=u.value.trim(),keyword=kw.value.trim().toLowerCase();
- if(!url||/\s/.test(url)||/^(javascript|data|vbscript):/i.test(url)){if(er)er.textContent='Enter a web address without spaces.';u.focus();return;}
- if(!bmKeywordOk(keyword)){if(er)er.textContent='A keyword is one word of letters, digits and hyphens, up to 20 characters.';kw.focus();return;}
- post(BM_EDIT_MSG+':'+JSON.stringify({old_url:row.dataset.url,title:title,url:url}));
- if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG+':'+JSON.stringify({url:url,keyword:keyword}));
- row.dataset.url=url;row.dataset.title=title;row.dataset.keyword=keyword;const a=row.querySelector('.link');a.textContent=title||url;a.href=url;row.querySelector('.url').textContent=url;
- const kl=row.querySelector('[data-kw]');if(kl){kl.textContent='';if(keyword){const a=document.createElement('span'),b=document.createElement('span');a.textContent='Keyword:';b.textContent=keyword;kl.append(a,' ',b);}kl.hidden=!keyword;}if(er)er.textContent='';bmEdit(btn,false);}
 </script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button>)LIBRARY" << bookmarks_bulk::head_button_html(!rows.empty()) << R"LIBRARY(<button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
         << rows.size() << " bookmarks</p></section>";
@@ -1646,7 +1627,9 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     std::string move_options = "<option value=\"\" selected disabled>Move to folder</option><option value=\"top\">No folder (top level)</option>";
     for (const auto& f : folders) move_options += "<option value=\"f:" + html_escape(f) + "\">" + html_escape(f) + "</option>";
     move_options += "<option value=\"new\">New folder&hellip;</option>";
-    out << bookmarks_bulk::bar_html(move_options);
+    std::string form_folders;
+    for (const auto& f : folders) form_folders += "<option value=\"f:" + html_escape(f) + "\">" + html_escape(f) + "</option>";
+    out << bookmarks_bulk::bar_html(move_options) << bookmark_form::form_html(form_folders);
 
     size_t order = 0;
     auto row_html = [&](const BookmarkPageRow& page, size_t index) {
@@ -1659,19 +1642,9 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
           << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
           << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span>"
           << " <span class=\"meta\" data-kw" << (page.keyword.empty() ? " hidden" : "") << ">" << (page.keyword.empty() ? std::string() : "<span>Keyword:</span> <span>" + html_escape(page.keyword) + "</span>") << "</span></div>"
-          << "<div class=\"acts\"><select class=\"ctl-mid\" aria-label=\"Move to folder\" onchange=\"bmMove(this)\">" << move_options << "</select>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Edit bookmark: " << html_escape(shown) << "\" onclick=\"bmEdit(this,true)\">Edit</button>"
-          << "<button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark:" << html_escape(shown)
-          << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></div>"
-          << "<span class=\"newfolder\" hidden><input class=\"input\" type=\"text\" maxlength=\"60\" placeholder=\"Folder name\" aria-label=\"Folder name\" onkeydown=\"if(event.key==='Enter'){bmNewFolder(this);}else if(event.key==='Escape'){bmCancelFolder(this);}\">"
-          << "<button type=\"button\" class=\"btn btn-sm\" onclick=\"bmNewFolder(this)\">Move</button>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmCancelFolder(this)\">Cancel</button></span>"
-          << "<div class=\"editor\"><input class=\"input\" type=\"text\" data-f=\"title\" value=\"" << html_escape(page.title) << "\" placeholder=\"Title\" aria-label=\"Title\">"
-          << "<input class=\"input\" type=\"text\" data-f=\"url\" spellcheck=\"false\" value=\"" << html_escape(page.url) << "\" placeholder=\"Web address\" aria-label=\"Web address\">"
-          << "<input class=\"input\" type=\"text\" data-f=\"keyword\" maxlength=\"32\" spellcheck=\"false\" autocomplete=\"off\" value=\"" << html_escape(page.keyword) << "\" placeholder=\"Keyword\" aria-label=\"Keyword\">"
-          << "<button type=\"button\" class=\"btn btn-primary btn-sm\" onclick=\"bmSave(this)\">Save</button>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmEdit(this,false)\">Cancel</button><span class=\"muted\" role=\"alert\"></span>"
-          << "<p class=\"muted help\">Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it. Empty clears the keyword.</p></div></article>";
+          << "<div class=\"acts\"><button type=\"button\" class=\"btn btn-ghost btn-sm\" data-edit aria-label=\"Edit bookmark: " << html_escape(shown) << "\" onclick=\"bmEdit(this)\">Edit</button>"
+          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark: " << html_escape(shown)
+          << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></div></article>";
         return r.str();
     };
     // Row order inside the page is the saved order, whatever the folder.
@@ -1691,7 +1664,7 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
         for (size_t i = 0; i < rows.size(); ++i) if (rows[i].folder == f) out << html_rows[i];
         out << "</div></details>";
     }
-    out << "</section>" << bookmarks_bulk::script_html() << "<div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
+    out << "</section>" << bookmark_form::script_html() << bookmarks_bulk::script_html() << "<div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? art::img("empty/search", pal.is_light, 220, 132) + "<p class=\"empty-title\">No matches</p><p class=\"muted\">Try a different title or address.</p>"
                   : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press " + shortcut_text("Ctrl+D") + " or click the star to save a page.</p>")
         << "</div>" << backups_html << "<footer>" << build_creator_arch_svg(pal.fg)

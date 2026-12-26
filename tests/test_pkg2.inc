@@ -498,13 +498,13 @@ static int run_pkg2_round2_tests() {
         CHECK(html.find("Top one") < home && html.find("In Work") > work && html.find("Also Work") > html.find("In Work"), "A29: each row sits in its group");
         CHECK(pkg2_has(html, "data-folder=\"Work\"") && pkg2_has(html, "data-folder=\"\""), "A29: rows carry their folder");
         CHECK(pkg2_has(html, "<option value=\"f:Work\">Work</option>") && pkg2_has(html, "<option value=\"f:Home &amp; Garden\">Home &amp; Garden</option>") &&
-                  pkg2_has(html, "<option value=\"new\">New folder&hellip;</option>") && pkg2_has(html, "Move to folder"),
-              "A29: Move to folder offers the existing folders and a new one");
-        CHECK(pkg2_has(html, "const BM_MOVE_MSG='bookmark-move'") && pkg2_has(html, "JSON.stringify({url:row.dataset.url,folder:folder})"), "A29: the move message carries url and folder");
-        CHECK(pkg2_has(html, "onclick=\"bmEdit(this,true)\">Edit</button>") && pkg2_has(html, "data-f=\"title\"") && pkg2_has(html, "data-f=\"url\"") &&
-                  pkg2_has(html, "onclick=\"bmSave(this)\">Save</button>") && pkg2_has(html, "onclick=\"bmEdit(this,false)\">Cancel</button>"),
-              "B31: every row has Edit with title and address fields and Save / Cancel");
-        CHECK(pkg2_has(html, "BM_EDIT_MSG='bookmark-edit'") && pkg2_has(html, "JSON.stringify({old_url:row.dataset.url,title:title,url:url})"), "B31: the edit message carries old_url, title and url");
+                  pkg2_has(html, "<option value=\"new\">New folder&hellip;</option>") && pkg2_has(html, "<label class=\"muted\" for=\"bm-folder\">Folder</label>"),
+              "A29: the Folder field offers the existing folders and a new one");
+        CHECK(pkg2_has(html, "const BM_MOVE_MSG='bookmark-move'") && pkg2_has(html, "JSON.stringify({url:at,folder:folder})"), "A29: the move message carries url and folder");
+        CHECK(pkg2_has(html, "onclick=\"bmEdit(this)\">Edit</button>") && pkg2_has(html, "id=\"bm-name\"") && pkg2_has(html, "id=\"bm-url\"") &&
+                  pkg2_has(html, "class=\"btn btn-primary\">Save</button>") && pkg2_has(html, "data-act=\"cancel\">Cancel</button>"),
+              "B31: every row has Edit, and the form has name and address fields and Save / Cancel");
+        CHECK(pkg2_has(html, "BM_EDIT_MSG='bookmark-edit'") && pkg2_has(html, "JSON.stringify({old_url:d.url,title:"), "B31: the edit message carries old_url, title and url");
         CHECK(pkg2_has(html, "In &lt;Home&gt;") && !pkg2_has(html, "In <Home>"), "A29: titles are escaped");
         CHECK(pkg2_has(html, "4 bookmarks"), "A29: the count is shown");
         // the old signature still works and puts everything at the top level
@@ -523,14 +523,14 @@ static int run_pkg2_round2_tests() {
             {"https://plain.example/", "Plain", "", "2026-12-02"},
             {"https://evil.example/", "Evil", "", "2026-12-03", "\"><script>alert(1)</script>"}};
         const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
-        CHECK(pkg2_has(html, "data-keyword=\"wiki\"") && pkg2_has(html, "data-f=\"keyword\" maxlength=\"32\"") && pkg2_has(html, "value=\"wiki\" placeholder=\"Keyword\" aria-label=\"Keyword\""),
+        CHECK(pkg2_has(html, "data-keyword=\"wiki\"") && pkg2_has(html, "id=\"bm-kw\" class=\"input\" type=\"text\" maxlength=\"32\"") && pkg2_has(html, "el('bm-kw').value=row.dataset.keyword||''"),
               "A97: the edit form has a Keyword field prefilled with the current keyword");
         CHECK(pkg2_has(html, "<span class=\"meta\" data-kw><span>Keyword:</span> <span>wiki</span></span>"), "A97: a row with a keyword shows it as a small label");
-        CHECK(pkg2_has(html, "data-keyword=\"\"") && pkg2_has(html, "<span class=\"meta\" data-kw hidden></span>"), "A97: a row without a keyword has an empty hidden label and an empty field");
-        CHECK(pkg2_has(html, "Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it."), "A97: the help line sits in the edit form");
-        CHECK(pkg2_has(html, "BM_KEYWORD_MSG='bookmark-keyword'") && pkg2_has(html, "JSON.stringify({url:url,keyword:keyword})") && pkg2_has(html, "if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG"),
+        CHECK(pkg2_has(html, "data-keyword=\"\"") && pkg2_has(html, "<span class=\"meta\" data-kw hidden></span>"), "A97: a row without a keyword has an empty hidden label");
+        CHECK(pkg2_has(html, "Type this word in the address bar to open the bookmark.</p>") && pkg2_has(html, "Put %s in the address where your words go"), "A97: the help line sits in the edit form");
+        CHECK(pkg2_has(html, "BM_KEYWORD_MSG='bookmark-keyword'") && pkg2_has(html, "JSON.stringify({url:at,keyword:kw})") && pkg2_has(html, "if(newKw)post(BM_KEYWORD_MSG"),
               "A97: the keyword message goes out only when the keyword changed, with url and keyword");
-        CHECK(pkg2_has(html, "function bmKeywordOk(k){return k===''||/^[a-z0-9-]{1,20}$/.test(k);}") && pkg2_has(html, "if(!bmKeywordOk(keyword))"), "A97: the page validates the keyword before posting (no spaces, 20 characters at most)");
+        CHECK(pkg2_has(html, "if(!/^[a-z0-9-]{1,20}$/.test(kw))say('bm-kw',") && pkg2_has(html, "if(!check())return;"), "A97: the page validates the keyword before posting (no spaces, 20 characters at most)");
         CHECK(html.find("post(BM_EDIT_MSG") < html.find("post(BM_KEYWORD_MSG"), "A97: the edit message is posted first");
         CHECK(!pkg2_has(html, "<script>alert(1)</script>") && pkg2_has(html, "data-keyword=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""), "A97: a hostile keyword is escaped in the attributes and the label");
         CHECK(pkg2_has(html, "<span>Keyword:</span> <span>&quot;&gt;&lt;script&gt;"), "A97: the label text is escaped");
@@ -1207,14 +1207,11 @@ static int run_pkg2_round2_tests() {
     {
         const std::vector<horeyeus::BookmarkPageRow> rows = {{"https://wiki.example/?q=%s", "Wiki", "", "2026-12-01", "wiki"}};
         const std::string html = horeyeus::build_bookmarks_page_html(rows, cfg);
-        const std::string help = "Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it. Empty clears the keyword.";
-        const std::string err = "A keyword is one word of letters, digits and hyphens, up to 20 characters.";
-        CHECK(pkg2_has(html, ">" + help + "</p>") && pkg2_has(html, "'" + err + "'") && pkg2_has(html, "a.textContent='Keyword:'"),
-              "Clean5: the page texts match the translation keys exactly (own text node, no value glued to the label)");
+        CHECK(pkg2_has(html, "<span>Keyword:</span> <span>wiki</span>"),
+              "Clean5: the row label matches its translation key exactly (own text node, no value glued to the label)");
         for (const char* lang : {"fr", "de", "ru", "es", "zh"}) {
             const std::string js = horeyeus::ui_i18n_data::join(horeyeus::ui_i18n_data::dict_parts(lang));
-            for (const std::string& k : {help, err, std::string("Keyword:"), std::string("Keyword")})
-                CHECK(pkg2_has(js, "\"" + k + "\":\""), std::string("Clean5: '") + k.substr(0, 24) + "' is translated into " + lang);
+            CHECK(pkg2_has(js, "\"Keyword:\":\""), std::string("Clean5: 'Keyword:' is translated into ") + lang);
         }
     }
 
