@@ -17,6 +17,7 @@
 #include "ui_keys.hpp"
 #include "ui_sugg.hpp"
 #include "site_prefs.hpp"
+#include "permission_defaults.hpp"
 #include "tools_pages.hpp"
 #include "about_page.hpp"
 #include "ui_data.hpp"  // [data] pure helpers of the data-page wiring
@@ -1264,6 +1265,7 @@ std::deque<PermPending> g_perm_queue;
 // was told "granted". Its notifications must still show for this page: (view, host) pairs allowed for the current document.
 // Dropped when the view commits another page or goes away (perm_drop_view).
 std::set<std::pair<WebKitWebView*, std::string>> g_notif_session_allow;
+std::set<std::pair<std::string, std::string>> g_perm_default_named;  // (host, kind) already announced as refused; memory only
 GtkWidget* g_perm_bar = nullptr;
 GtkWidget* g_perm_lbl = nullptr;
 GtkWidget* g_perm_remember = nullptr;
@@ -5727,6 +5729,18 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
                 if (p == Perm::Block) any_block = true;
                 if (p != Perm::Allow) all_allow = false;
             }
+        }
+        // "Never ask me for this": refused before the question bar; the message comes once per site and kind.
+        std::vector<Perm> answers;
+        for (const auto& k : kinds) answers.push_back(store ? g_site_prefs.permission(host, k) : Perm::Ask);
+        if (permission_defaults::refuse(kinds, answers, app->config_.permission_defaults)) {
+            bool first_time = false;
+            for (const auto& k : kinds) first_time = g_perm_default_named.insert({host, k}).second || first_time;
+            if (first_time)
+                app->show_status_toast_action(permission_defaults::notice_text(tab->isolated ? std::string() : host, what), "Change",
+                                              [app]() { app->open_tab("horeyeus://settings/?tab=privacy#site-asks", true); }, 7000);
+            perm_call("webkit_permission_request_deny", request);
+            return 1;
         }
         if (any_block) { perm_call("webkit_permission_request_deny", request); return 1; }
         if (all_allow) { perm_call("webkit_permission_request_allow", request); return 1; }

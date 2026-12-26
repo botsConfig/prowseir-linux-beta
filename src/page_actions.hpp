@@ -105,7 +105,8 @@ inline const std::vector<std::string>& live_page_messages() {
         "history-remove:", "history-export:", "download-open:", "download-show:", "download-copy-link:", "download-retry:",
         "cfg_search_custom:",
         "cfg_clear_cookies_exit:", "cfg_restore_tabs:", "cfg_debuglogs:",
-        "site-pref-"};
+        "site-pref-",
+        "cfg_perm_default:"};
     return k;
 }
 

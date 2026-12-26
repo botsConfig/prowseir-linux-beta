@@ -231,6 +231,12 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         cfg.save();
         if (!cfg.restore_tabs) save_open_tabs(cfg, {}, data_root);  // forget the saved list
         r.toast = cfg.restore_tabs ? "Tabs will reopen next time (never Tor or isolated tabs)" : "Tabs will not reopen";
+    } else if (is("cfg_perm_default:")) {
+        const std::string kv = msg.substr(17);
+        const size_t eq = kv.find('=');
+        if (eq == std::string::npos || !permission_defaults::set(cfg.permission_defaults, kv.substr(0, eq), kv.substr(eq + 1))) return r;
+        cfg.save();
+        r.toast = permission_defaults::blocked(cfg.permission_defaults, kv.substr(0, eq)) ? "Sites will be refused without asking" : "Sites can ask again";
     } else if (is("cfg_newtab:")) {
         const std::string v = msg.substr(11);
         cfg.new_tab_page = (v == "blank" || v == "homepage") ? v : "home";
