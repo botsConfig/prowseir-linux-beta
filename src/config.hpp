@@ -4,6 +4,7 @@
 #include "platform.hpp"
 #include "beta_layouts.hpp"
 #include "permission_defaults.hpp"
+#include "release_info.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -257,6 +258,7 @@ struct UserConfig {
     std::string home_pins;            // the user's own start page tiles, one per line: address TAB name (start_tiles.hpp)
     bool show_tips = true;            // one short tip under the start page search box; "Hide tips" turns it off
     std::string hidden_home_cards;    // start page cards the user hid with "Hide this card": ids tools, driftline, progress, extensions; comma list
+    std::string release_seen;         // the beta release whose news the user has seen (whats_new.hpp); "" = none
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
     bool clear_cookies_on_exit = false;   // delete cookies when Prowseir closes, except for cookie_keep_sites (off by default)
     std::string cookie_keep_sites;        // hosts whose cookies stay (and their subdomains): lower-case, comma separated, "" = none
@@ -433,6 +435,7 @@ struct UserConfig {
         fresh.beta.voted = beta.voted;
         fresh.autofill_profile = autofill_profile;  // the saved address is data, not a setting
         fresh.home_pins = home_pins;  // so are the own sites on the start page
+        fresh.release_seen = release_seen;  // a reset does not announce the same release again
         *this = fresh;
         remember_downloads_synced = true;  // a reset is a choice made here: save() writes it
     }
@@ -1270,6 +1273,8 @@ struct UserConfig {
                 hidden_home_cards = without_switch_cards(v, &tools_listed, &driftline_listed);
                 if (tools_listed) home_show_tools = false;
                 if (driftline_listed) home_show_driftline = false;
+            } else if (k == "release_seen") {
+                release_seen = valid_release_id(v) ? v : std::string();
             } else if (k == "search_keywords") {
                 std::string text = unescape_config_line(v);
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
@@ -1393,6 +1398,7 @@ struct UserConfig {
             << "home_pins=" << escape_config_line(home_pins) << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
+            << "release_seen=" << release_seen << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "remember_downloads=" << (remember_downloads ? "1" : "0") << "\n"
@@ -1430,6 +1436,7 @@ struct UserConfig {
     void load(const std::string& override_path = "") {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::ifstream in(p);
+        if (std::error_code ec; !std::filesystem::exists(p, ec)) release_seen = kBetaRelease;  // a new profile: nothing is news
         if (!in) return;
         std::ostringstream ss;
         ss << in.rdbuf();
@@ -1523,6 +1530,7 @@ struct UserConfig {
             << "home_pins=" << escape_config_line(home_pins) << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
+            << "release_seen=" << release_seen << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
             << "remember_downloads=" << (keep_downloads ? "1" : "0") << "\n"

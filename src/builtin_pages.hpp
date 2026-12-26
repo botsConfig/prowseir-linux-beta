@@ -19,6 +19,7 @@
 #include "page_art.hpp"
 #include "privacy_checkup.hpp"
 #include "start_tiles.hpp"
+#include "whats_new.hpp"
 #include "engagement.hpp"
 #include "search_presets.hpp"
 #include "gtk_icons.hpp"
@@ -1487,6 +1488,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
 
     const std::string progress = ((eng && cfg.engagement_badges_enabled && !cfg.is_home_card_hidden("progress")) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
     std::ostringstream cards;
+    cards << whats_new::home_card_html(cfg);  // after an update: "Prowseir was updated", the first card
     // Switching help: a card naming the other browsers found on this computer (import_browsers, from data_import::detect_profiles()
     // in the port; nullptr or empty = no card) and a card for the setup walkthrough. Each hides with the usual "Hide this card" row.
     {

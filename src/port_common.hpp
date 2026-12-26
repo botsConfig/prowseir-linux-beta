@@ -237,6 +237,13 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         cfg.page_animations = msg.substr(11) == "1";
         cfg.save();
         r.pages_changed = true;
+    } else if (is("cfg_release_seen:")) {
+        // What is new was seen (About page, or "Hide this card" on the start page). Only the id of this build counts, and
+        // neither page is loaded again.
+        const std::string v = msg.substr(17);
+        if (v.empty() || v != kBetaRelease) return r;
+        cfg.release_seen = v;
+        cfg.save();
     } else if (is("cfg_restore_tabs:")) {
         cfg.restore_tabs = msg.substr(17) == "1";
         cfg.save();
