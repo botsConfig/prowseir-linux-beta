@@ -389,9 +389,15 @@ static int run_pkg2_round2_tests() {
         c.import_config_text("startup_url=javascript:alert(1)\n");
         CHECK(c.startup_url.empty(), "B39: an invalid value in the file is dropped");
         const std::string html = horeyeus::build_settings_page_html(a, em, "general", &pm);
+#if defined(__linux__) && !defined(__APPLE__)
+        CHECK(pkg2_has(html, "Open these pages") && pkg2_has(html, "id=\"su-list\"") && pkg2_has(html, "value=\"https://example.org/start\"") &&
+                  pkg2_has(html, "post('cfg_startup_pages:'"),
+              "B39: the settings row has the address field");
+#else
         CHECK(pkg2_has(html, "Open a specific page at start-up") && pkg2_has(html, "id=\"cfg-startup\"") && pkg2_has(html, "value=\"https://example.org/start\"") &&
                   pkg2_has(html, "post('cfg_startup_url:'"),
               "B39: the settings row has the address field");
+#endif
     }
 
     // ---- A41: pop-up blocker maps onto allow_popups ----

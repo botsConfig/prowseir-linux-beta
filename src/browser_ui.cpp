@@ -19,6 +19,7 @@
 #include "ui_sugg.hpp"
 #include "site_prefs.hpp"
 #include "permission_defaults.hpp"
+#include "startup_pages.hpp"
 #include "tools_pages.hpp"
 #include "about_page.hpp"
 #include "tabs_page.hpp"
@@ -4645,9 +4646,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         show_status_toast("RESTORED SESSION (" + std::to_string(privacy_.restored_tabs().size()) +
                           " tabs) — " + std::to_string(extensions_.all().size()) + " extension(s) auto-imported.");
     } else if (!first_run) {
-        // Settings -> General "Open this page at start-up" replaces the home page (reopened tabs still win above).
-        open_tab(!config_.startup_url.empty() && UserConfig::valid_startup_url(config_.startup_url) ? config_.startup_url
-                 : config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
+        // Settings -> General "Open these pages" replaces the home page (reopened tabs still win above).
+        const std::vector<std::string> pages = startup_pages::effective(config_.startup_pages, config_.startup_url);
+        if (pages.empty()) open_tab(config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
+        for (size_t i = 0; i < pages.size(); ++i) open_tab(pages[i], i == 0);
     }
     // At most ONE tab opens by itself next to the tabs the user asked for. First run (fresh install, or first
     // launch after updating from a build without reskins): only the onboarding page, so a fresh start is not busy
@@ -12367,8 +12369,19 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         const std::string v = msg.substr(16);
         if (!v.empty() && !UserConfig::valid_startup_url(v)) { app->show_status_toast("That start-up address is not accepted: use http://, https:// or horeyeus://", 6000); return; }
         app->config_.startup_url = v;
+        app->config_.startup_pages = v;
         app->config_.save();
         app->show_status_toast(v.empty() ? "START-UP PAGE: the usual start" : "START-UP PAGE SAVED");
+    } else if (trusted && msg == "startup-from-tabs" && source_uri.rfind("horeyeus://settings", 0) == 0) {
+        std::vector<startup_pages::OpenTab> open;
+        for (const auto& t : app->tabs_)
+            open.push_back({life_session_address(t.get()), t->isolated || t->tor_enabled || t->udp != nullptr, t.get() == sender});
+        const startup_pages::FromTabs got = startup_pages::from_open_tabs(open, app->config_.tor_whole_browser);
+        app->show_status_toast(startup_pages::result_text(got.urls.size(), got.candidates));
+        if (got.urls.empty()) return;  // the old list stays
+        startup_pages::store(app->config_, startup_pages::serialize(got.urls));
+        app->config_.save();
+        webkit_web_view_reload(sender->web_view);
     } else if (msg.rfind("cfg_spell:", 0) == 0 || msg.rfind("cfg_spell_langs:", 0) == 0) {
         if (msg.rfind("cfg_spell:", 0) == 0) {
             const std::string v = msg.substr(10);
