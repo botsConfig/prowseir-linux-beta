@@ -360,6 +360,9 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; }\n"
         << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
         << "popover.menu-popover combobox button { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: 0px " << px(12) << "px; min-height: " << px(34) << "px; }\n"
+        // Where the keyboard is (Tab in the bookmark window): the outline of the toolbar buttons.
+        << "popover.menu-popover combobox button:focus, popover.menu-popover .plain-btn:focus { outline: 1px solid " << accent << "; outline-offset: -3px; }\n"
+        << "popover.menu-popover .plain-btn.bm-active:focus { outline: 2px solid " << bg << "; outline-offset: -5px; }\n"
         // The AI drop-down: the web view fills the popover, a thin frame keeps its square corners inside the rounded border.
         << "popover.ai-popover { padding: " << px(5) << "px; }\n"
         // Three-dots menu: one scrollable list of grouped rows (icon, label, shortcut or switch).
