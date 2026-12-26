@@ -2594,7 +2594,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "memory saver unload sleep discard idle tabs ram",
                         settings_choice("cfg_unload_minutes", std::to_string(UserConfig::valid_unload_idle_minutes(cfg.unload_idle_tabs_minutes) ? cfg.unload_idle_tabs_minutes : 0),
                                         {{"0", "Off"}, {"15", "After 15 minutes"}, {"30", "After 30 minutes"}, {"60", "After 1 hour"}}, "Free memory from tabs you haven't used"))
-        << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs.",
+        << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs. Prowseir always asks while files are downloading.",
                         "confirm close window tabs ask warn several many",
                         settings_switch("cfg_confirm_close", cfg.confirm_close_tabs, "Ask before closing a window with several tabs"))
         << settings_row("Make websites dark (experimental)", "Darkens pages that only come in a light theme. Some sites may look odd; turn it off if one does.",
