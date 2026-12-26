@@ -155,6 +155,14 @@ public:
 
 private:
     bool persist_saved_sites_index() const;
+    // "Keep history" (history_keep.hpp).
+    std::string keep_setting() const;  // as config.ini beside saved_dir_ says now
+    void keep_new_pages();             // after a visit: write what is not on disk yet, drop what is too old
+    size_t drop_from_memory(const std::function<bool(const std::string&, int64_t)>& drop);
+    size_t forget_history(const std::function<bool(const std::string&, int64_t)>& drop);  // memory and files
+    mutable size_t unwritten_ = 0;  // this many of the newest history_ entries are not in the files yet
+    std::string pruned_for_;        // the setting and the day of the last removal of old pages
+    int64_t pruned_day_ = 0;
     std::string session_dir_;
     std::string cache_dir_;
     std::string data_dir_;

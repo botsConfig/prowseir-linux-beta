@@ -90,6 +90,7 @@ inline const std::vector<Message>& all() {
         {"cfg_startup_pages:", kLinux}, {"startup-from-tabs", kLinux},
         {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
         {"cfg_remember_downloads:", kLinux},
+        {"cfg_history_keep:", kLinux},
         {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},
         {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kLinux}, {"cfg_autofill:", kAll},
         {"cfg_email_links:", kLinux},

@@ -9,6 +9,7 @@
 #include "download_log.hpp"
 #include "external_links.hpp"
 #include "extensions_manager.hpp"
+#include "history_keep.hpp"
 #include "keybinds.hpp"
 #include "page_actions.hpp"
 #include "platform.hpp"
@@ -316,6 +317,13 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         if (download_log::on_switched()) download_log::on_switched()(cfg.remember_downloads);
         if (!cfg.remember_downloads) download_log::forget(data_root);
         r.toast = cfg.remember_downloads ? "Downloads will be remembered" : "Downloads will not be remembered";
+    } else if (is("cfg_history_keep:")) {
+        const std::string v = msg.substr(17);
+        if (!history_keep::valid(v)) return r;
+        cfg.history_keep = v;
+        cfg.history_keep_synced.clear();  // chosen here, so save() writes it
+        cfg.save();
+        history_keep::apply(std::filesystem::path(data_root) / "saved_data", v, static_cast<int64_t>(std::time(nullptr)));
     } else if (is("cfg_store_url:") || is("cfg_forum_url:")) {
         const std::string u = trimmed(msg.substr(14));
         if (u.empty() || u.find_first_of("\r\n") != std::string::npos) return r;

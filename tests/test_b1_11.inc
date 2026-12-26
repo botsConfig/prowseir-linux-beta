@@ -101,7 +101,9 @@ static int run_b1_11_tests() {
         CHECK(has(page, ">4 pages</span>") && has(page, "role=\"status\" aria-live=\"polite\""), "the counter counts rows");
         CHECK(has(page, "(active?n+' of ':'')+total+(total===1?' page':' pages')"), "while searching: 3 of 12 pages");
         CHECK(has(hy::build_history_page_dated_html({{"https://a.example/", day}}, cfg, now, 0), ">1 page</span>"), "one page");
-        CHECK(has(page, "<div class=\"muted\">Isolated and Tor tabs are never recorded.</div>") && !has(page, "The cache is deleted"), "header line");
+        CHECK(has(page, "<div class=\"muted\">Isolated and Tor tabs are never recorded. <span>Forgotten when you close Prowseir.</span>") &&
+                  !has(page, "The cache is deleted"),
+              "header line");
     }
 
     // ---- header: one Export menu, search tips closed, the question ----

@@ -179,7 +179,8 @@ static int run_pkg2_tests() {
     // ---- B3 history wording, B18/A21 toggles, B16 links, B4 search, A9 rows ----
     {
         const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
-        CHECK(pkg2_has(html, "Browsing history is saved on this device (up to 5000 pages). Clear it any time from History."), "B3: the new history text is in the settings page");
+        CHECK(pkg2_has(html, "Pages you visit are forgotten when you close Prowseir.") && !pkg2_has(html, "Browsing history is saved on this device"),
+              "B3: the history text says what happens");
         CHECK(!pkg2_has(html, "this session&rsquo;s history") && !pkg2_has(html, "this session's history"), "B3: the old session-history text is gone");
         CHECK(pkg2_has(html, "Ask before closing a window with several tabs") && pkg2_has(html, "data-post=\"cfg_confirm_close\" checked"),
               "B18: the confirm-close toggle is shown and on by default");
@@ -280,7 +281,8 @@ static int run_pkg2_round2_tests() {
     // ---- item 0: the home History row no longer says "this session" ----
     {
         const std::string home = horeyeus::build_home_page_html(bm, cfg, &pm);
-        CHECK(pkg2_has(home, "pages saved on this device") && !pkg2_has(home, "pages this session"), "0: the home History row says history is saved on this device");
+        CHECK(pkg2_has(home, "0 pages</span>") && !pkg2_has(home, "pages saved on this device") && !pkg2_has(home, "pages this session"),
+              "0: the home History row only counts the pages");
     }
 
     // ---- B29: reset settings ----
