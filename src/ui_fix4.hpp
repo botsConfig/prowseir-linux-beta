@@ -41,7 +41,10 @@ inline bool act_applies_before_answer(const std::vector<std::string>& messages) 
     for (const std::string& m : messages) {
         const bool show = m.size() <= 64 && m.rfind("cfg_home_show:", 0) == 0;
         const bool pin = m.size() <= 8192 && m.rfind("cfg_home_pin:", 0) == 0;  // own start page tiles
-        if (!show && !pin) return false;
+        // Saved sessions: these only change session files, and the page that comes back lists them.
+        const bool session = m.size() <= 8192 && (m.rfind("session-rename:", 0) == 0 || m.rfind("session-drop-tab:", 0) == 0 ||
+                                                  m.rfind("session-save:", 0) == 0 || m.rfind("session-delete:", 0) == 0);
+        if (!show && !pin && !session) return false;
     }
     return true;
 }

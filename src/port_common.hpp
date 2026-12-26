@@ -12,6 +12,7 @@
 #include "page_actions.hpp"
 #include "platform.hpp"
 #include "search_presets.hpp"
+#include "session_edit.hpp"
 #include "site_modes.hpp"
 #include "start_tiles.hpp"
 #include "updater.hpp"
@@ -145,6 +146,9 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
     } else if (is("site_ask:")) {
         rules.ask = msg.substr(9) != "0";
         rules.save(data_root);
+    } else if (is("session-rename:") || is("session-drop-tab:")) {
+        // Saved sessions page (session_edit.hpp): rename a session or take one tab out of it.
+        r.toast = session_edit::apply(msg, (std::filesystem::path(data_root) / "sessions").string());
     } else if (is("cfg_beta:")) {
         // Layout controls (Settings -> Appearance -> Layout): any mix, for everyone.
         const std::string kv = msg.substr(9);
