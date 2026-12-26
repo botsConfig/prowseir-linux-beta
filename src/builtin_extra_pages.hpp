@@ -673,16 +673,34 @@ inline std::string history_day_label(long long ts, long long now, int utc_offset
     return std::to_string(d) + " " + months[m - 1] + " " + std::to_string(y);
 }
 
+}  // namespace horeyeus
+
+#include "history_page_rows.hpp"
+
+namespace horeyeus {
+
 // Entries are oldest first (the order the browser records them); the page shows the newest first. Passing `now` and the
 // utc offset (history_local_utc_offset_sec(now)) groups the rows under day headings; with no time known the list stays flat.
 inline std::string build_history_page_dated_html(const std::vector<HistoryEntry>& entries, const UserConfig& cfg,
                                                  long long now, int utc_offset_sec) {
     const auto pal = cfg.palette();
+    const auto rows = history_page::rows(entries, now, utc_offset_sec);  // newest first, one per day and address
+    const bool none = rows.empty();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         << "<title>History // Prowseir</title><style>"
         << build_extra_page_css(pal)
+        << R"HCSS(
+.hist-row{gap:12px;padding:8px 0}.hist-t{flex:none;width:40px;font-variant-numeric:tabular-nums}
+.hist-m{min-width:0;flex:1}.hist-a{display:block;color:var(--fg);font-weight:500;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hist-a:hover{color:var(--accent)}
+.hist-s{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hist-s a:hover{color:var(--accent)}
+.hist-row>.badge,.hist-row>.btn{flex:none;white-space:nowrap}
+.hist-menu{position:relative}.hist-menu>summary{list-style:none}.hist-menu>summary::-webkit-details-marker{display:none}.hist-menu>summary::after{content:"";width:6px;height:6px;margin-top:-3px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg)}
+.hist-list{position:absolute;right:0;top:calc(100% + 4px);z-index:6;display:grid;gap:4px;min-width:176px;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--e2)}.hist-list .btn{justify-content:flex-start}
+.hist-tips{margin:0 0 12px}.hist-tips>summary{cursor:pointer;width:max-content}.hist-tips>div{margin-top:4px}
+#hist-clear:disabled:hover{background:transparent;color:var(--danger);border-color:var(--border)}
+)HCSS"
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
@@ -712,55 +730,96 @@ function filterHist(){
  var raw=(document.getElementById('hist-q').value||'').trim(),q=histParse(raw),active=!!(q.text||q.site||q.title||q.before||q.after),n=0,rows=document.querySelectorAll('[data-hist]'),total=rows.length;
  rows.forEach(function(el){var ok=!active||histMatch(q,el.dataset.url||'',el.dataset.title||'',parseInt(el.dataset.ts||'0',10)||0);el.style.display=ok?'flex':'none';if(ok)n++;});
  document.querySelectorAll('[data-day-head]').forEach(function(h){var any=false,s=h.nextElementSibling;while(s&&!s.hasAttribute('data-day-head')){if(s.hasAttribute('data-hist')&&s.style.display!=='none'){any=true;break;}s=s.nextElementSibling;}h.style.display=any?'':'none';});
- document.getElementById('hist-cnt').textContent=n+' entries';
+ document.getElementById('hist-cnt').textContent=(active?n+' of ':'')+total+(total===1?' page':' pages');
  document.getElementById('hist-empty').hidden=total>0;
+ var ex=document.getElementById('hist-exp'),clr=document.getElementById('hist-clear');
+ ex.hidden=!total;document.getElementById('hist-exp-off').hidden=total>0;clr.disabled=!total;
+ if(!total){ex.open=false;document.getElementById('hist-ask').hidden=true;clr.setAttribute('aria-expanded','false');}
  var nm=document.getElementById('hist-nomatch');nm.hidden=!(total>0&&n===0);
  if(!nm.hidden)document.getElementById('hist-nomatch-t').textContent='No matches for \u201c'+raw.toLowerCase()+'\u201d';}
 function histSite(a){var i=document.getElementById('hist-q');i.value='site:'+a.dataset.host;filterHist();i.focus();window.scrollTo(0,0);}
 function clearHistSearch(){var i=document.getElementById('hist-q');i.value='';filterHist();i.focus();}
-function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post('history-remove:'+JSON.stringify({url:row.dataset.url}));row.parentNode.removeChild(row);filterHist();}
+/* The browser forgets every visit of the address, so every row of it goes. */
+function histRemove(btn){var row=btn.closest('[data-hist]');if(!row)return;post('history-remove:'+JSON.stringify({url:row.dataset.url}));
+ var all=Array.prototype.slice.call(document.querySelectorAll('[data-hist]')),at=all.indexOf(row),url=row.dataset.url,
+  stays=function(r){return r.dataset.url!==url&&r.style.display!=='none';},
+  next=all.slice(at+1).filter(stays)[0]||all.slice(0,at).reverse().filter(stays)[0];
+ all.filter(function(r){return r.dataset.url===url;}).forEach(function(row){row.parentNode.removeChild(row);});
+ filterHist();(next?next.querySelector('button'):document.getElementById('hist-q')).focus();}
+function histAsk(open){var b=document.getElementById('hist-clear');document.getElementById('hist-ask').hidden=!open;b.setAttribute('aria-expanded',open?'true':'false');
+ (open?document.getElementById('hist-no'):b).focus();}
+function histAskSent(){document.querySelectorAll('#hist-ask .btn').forEach(function(b){if(b.tagName==='A'){b.removeAttribute('href');b.setAttribute('aria-disabled','true');}else b.disabled=true;});}
+document.addEventListener('click',function(e){var m=document.getElementById('hist-exp');if(!m||!m.open)return;
+ if(!m.contains(e.target))m.open=false;else if(e.target.closest('.hist-list button')){m.open=false;m.querySelector('summary').focus();}});
+document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;var m=document.getElementById('hist-exp'),s=document.getElementById('hist-ask');
+ if(m&&m.open){e.preventDefault();m.open=false;m.querySelector('summary').focus();}
+ else if(s&&!s.hidden&&e.target.id!=='hist-q'){e.preventDefault();histAsk(false);}});
 )HJS"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/searching", pal.is_light, 112, 91)
         << "<div><h1>History</h1>"
-        << "<div class=\"muted\">Isolated and Tor tabs are never recorded. The cache is deleted when you close the browser.</div></div></div>"
+        << "<div class=\"muted\">Isolated and Tor tabs are never recorded.</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"post('history-export:csv')\">Export as CSV</button>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"post('history-export:html')\">Export as HTML</button>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('history_clear:')\">Clear history</button></div></header>"
+        // The menu stays outside any .card: "Angled" corners clip cards.
+        << "<details class=\"hist-menu\" id=\"hist-exp\"" << (none ? " hidden" : "") << "><summary class=\"btn\">Export</summary><div class=\"hist-list\">"
+        << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"post('history-export:csv')\">Export as CSV</button>"
+        << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"post('history-export:html')\">Export as HTML</button></div></details>"
+        << "<button type=\"button\" class=\"btn\" id=\"hist-exp-off\" disabled" << (none ? "" : " hidden") << ">Export</button>"
+        << "<button type=\"button\" class=\"btn btn-del\" id=\"hist-clear\" aria-expanded=\"false\" aria-controls=\"hist-ask\""
+        << (none ? " disabled" : "") << " onclick=\"histAsk(document.getElementById('hist-ask').hidden)\">Clear history</button></div></header>"
+        << "<section class=\"card\" id=\"hist-ask\" role=\"group\" aria-labelledby=\"hist-ask-h\" hidden>"
+        << "<h2 id=\"hist-ask-h\">Delete all history? This cannot be undone.</h2><div class=\"actions\">"
+        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('history_clear:');histAskSent()\">Delete all history</button>"
+        << "<a class=\"btn\" href=\"horeyeus://clear-data/?items=history\">Choose a time range</a>"
+        << "<button type=\"button\" class=\"btn\" id=\"hist-no\" onclick=\"histAsk(false)\">Cancel</button></div></section>"
         << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"hist-q\" type=\"search\" autocomplete=\"off\" placeholder=\"Search history\" aria-label=\"Search history\" oninput=\"filterHist()\">"
-        << "<span class=\"badge\" id=\"hist-cnt\" style=\"flex:none;white-space:nowrap\">" << entries.size() << " entries</span></div>"
-        << "<div class=\"muted\" id=\"hist-hint\" style=\"margin:0 0 12px\">Search words, or narrow with site:example.com, title:word, after:2026-01-31 and before:2026-12-31.</div>";
+        << "<span class=\"badge\" id=\"hist-cnt\" role=\"status\" aria-live=\"polite\" style=\"flex:none;white-space:nowrap\">"
+        << rows.size() << (rows.size() == 1 ? " page" : " pages") << "</span></div>"
+        << "<details class=\"hist-tips\"><summary class=\"muted\">Search tips</summary>"
+        << "<div class=\"muted\" id=\"hist-hint\">Search words, or narrow with site:example.com, title:word, after:2026-01-31 and before:2026-12-31.</div></details>";
 
     std::string last_label;
     bool first = true;
-    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-        if (it->ts > 0) {
-            const std::string label = history_day_label(it->ts, now, utc_offset_sec);
+    for (const auto& row : rows) {
+        if (row.ts > 0) {
+            const std::string label = history_day_label(row.ts, now, utc_offset_sec);
             if (first || label != last_label) out << "<h3 class=\"muted\" data-day-head style=\"margin:16px 0 4px\">" << extra_html_escape(label) << "</h3>";
             last_label = label;
         }
         first = false;
-        const std::string safe_u = normalize_browser_input(it->url, cfg);
-        out << "<div class=\"row\" data-hist data-url=\"" << extra_html_escape(it->url) << "\""
-            << (it->ts > 0 ? " data-ts=\"" + std::to_string(it->ts) + "\"" : std::string())
-            << (it->title.empty() ? std::string() : " data-title=\"" + extra_html_escape(it->title) + "\"") << ">"
-            << "<a href=\"" << extra_html_escape(safe_u) << "\" style=\"color:inherit;text-decoration:none;word-break:break-all;flex:1;\">"
-            << extra_html_escape(it->url) << "</a>";
-        // "More from this site": the host fills the search box and filters the list.
-        const std::string host = site_modes::host_of_url(it->url);
-        if (!host.empty())
-            out << "<a class=\"muted\" href=\"#\" data-host=\"" << extra_html_escape(host) << "\" title=\"More from this site\" "
-                << "onclick=\"histSite(this);return false\">" << extra_html_escape(host) << "</a>";
-        out << "<a class=\"btn btn-sm\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
-            << "<button type=\"button\" class=\"btn btn-sm btn-ghost\" aria-label=\"Remove from history\" title=\"Remove from history\" "
+        const std::string safe_u = normalize_browser_input(row.url, cfg);
+        out << "<div class=\"row hist-row\" data-hist data-url=\"" << extra_html_escape(row.url) << "\""
+            << (row.ts > 0 ? " data-ts=\"" + std::to_string(row.ts) + "\"" : std::string())
+            << (row.title.empty() ? std::string() : " data-title=\"" + extra_html_escape(row.title) + "\"") << ">";
+        if (!row.time_text.empty()) out << "<span class=\"muted hist-t\">" << row.time_text << "</span>";
+        out << "<div class=\"hist-m\"><a class=\"hist-a\" href=\"" << extra_html_escape(safe_u) << "\" title=\"" << extra_html_escape(row.url) << "\">"
+            << extra_html_escape(row.link_text) << "</a>";
+        // "More from this site": the site fills the search box and filters the list.
+        const std::string more = row.host.empty() ? std::string()
+            : "href=\"#\" data-host=\"" + extra_html_escape(row.host) + "\" title=\"More from this site\" onclick=\"histSite(this);return false\"";
+        if (!row.second_line.empty()) {
+            const std::string site = history_page::display_site(row.host);
+            out << "<div class=\"muted hist-s\">";
+            if (!site.empty() && row.second_line.compare(0, site.size(), site) == 0)
+                out << "<a class=\"muted\" " << more << ">" << extra_html_escape(site) << "</a><span>"
+                    << extra_html_escape(row.second_line.substr(site.size())) << "</span>";
+            else
+                out << "<span>" << extra_html_escape(row.second_line) << "</span>";
+            out << "</div>";
+        }
+        out << "</div>";
+        if (row.visits > 1) out << "<span class=\"badge\">" << row.visits << " visits</span>";
+        // Titles live in memory only: after a restart there is no second line, so the filter gets a button of its own.
+        if (row.second_line.empty() && !more.empty())
+            out << "<a class=\"btn btn-sm btn-ghost\" aria-label=\"More from this site\" " << more << ">" << art::icon("filter") << "</a>";
+        out << "<button type=\"button\" class=\"btn btn-sm btn-ghost\" aria-label=\"Remove from history\" title=\"Remove from history\" "
             << "onclick=\"histRemove(this)\">&times;</button>"
             << "</div>";
     }
-    out << "<div class=\"empty\" id=\"hist-empty\"" << (entries.empty() ? "" : " hidden") << ">" << art::img("empty/history", pal.is_light, 220, 132)
-        << "<p class=\"empty-title\">No history yet</p><p class=\"muted\">Pages you visit show up here.</p></div>"
+    out << "<div class=\"empty\" id=\"hist-empty\"" << (none ? "" : " hidden") << ">" << art::img("empty/history", pal.is_light, 220, 132)
+        << "<p class=\"empty-title\">No history yet</p><p class=\"muted\">Pages you visit show up here. Isolated and Tor tabs are never recorded.</p></div>"
         << "<div class=\"empty\" id=\"hist-nomatch\" hidden>" << art::img("empty/search", pal.is_light, 220, 132)
         << "<p class=\"empty-title\" id=\"hist-nomatch-t\"></p><p class=\"muted\"><a href=\"#\" onclick=\"clearHistSearch();return false\">Clear search</a></p></div>"
         << "</section><footer><span>Prowseir &middot; History</span><span>by roman a. s. arco</span></footer>"
